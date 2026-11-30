@@ -1,4 +1,6 @@
 import type { Takeoff } from "./takeoff";
+import type { TitleBlock } from "./titleblock";
+import type { JobLink } from "./library";
 import { UNITS, costKey, extended, quantity, scaleFor, summarize } from "./takeoff";
 
 /**
@@ -13,9 +15,22 @@ export type PreconexaExport = {
   warnings: string[];
   summary: { layer: string; kind: string; label: string; items: number; quantity: number | null; unit: string; unitCost: number | null; extendedCost: number | null }[];
   items: { id: string; page: number; layer: string; kind: string; label: string; quantity: number | null; unit: string; status: string | null; comment: string | null }[];
+  /** What the print's title block seems to say (job name, number, address). Preconexa asks before using it. */
+  titleBlock?: TitleBlock | null;
+  /** The print this came from, so the same PDF can be matched when the takeoff is reopened. */
+  source?: { file: string; size: number } | null;
+  /** The Preconexa job this takeoff was last saved to. */
+  job?: JobLink | null;
+  /** The whole takeoff (markups, layers, scales), so it can be reopened later from Preconexa. */
+  takeoff?: Takeoff;
 };
 
-export function toPreconexaJson(t: Takeoff, project: string, now: Date = new Date()): PreconexaExport {
+export type ExportExtras = { titleBlock?: TitleBlock | null; source?: { file: string; size: number } | null; job?: JobLink | null; includeTakeoff?: boolean };
+
+/** Leave the full markups out when the file would be too big to hand over (pictures pasted on the drawing, mostly). */
+export const MAX_HANDOFF_CHARS = 4_500_000;
+
+export function toPreconexaJson(t: Takeoff, project: string, now: Date = new Date(), extras: ExportExtras = {}): PreconexaExport {
   const pagesUsed = [...new Set(t.measurements.filter((m) => m.kind !== "markup").map((m) => m.page))].sort((a, b) => a - b);
   const pages = pagesUsed.map((p) => ({ page: p, feetPerUnit: t.feetPerUnit[p] ?? null, scaleNote: t.scaleNote?.[p] ?? null }));
   const warnings: string[] = [];
@@ -32,5 +47,16 @@ export function toPreconexaJson(t: Takeoff, project: string, now: Date = new Dat
     id: m.id, page: m.page, layer: t.layers.find((l) => l.id === m.layerId)?.name ?? "?", kind: m.kind, label: m.label,
     quantity: round(quantity(m, scaleFor(t, m))), unit: UNITS[m.kind], status: m.status ?? null, comment: m.comment ?? null,
   }));
-  return { schema: "preconexa-takeoff/1", exportedAt: now.toISOString(), project, pages, warnings, summary, items };
+  const out: PreconexaExport = { schema: "preconexa-takeoff/1", exportedAt: now.toISOString(), project, pages, warnings, summary, items };
+  if (extras.titleBlock !== undefined) out.titleBlock = extras.titleBlock;
+  if (extras.source !== undefined) out.source = extras.source;
+  if (extras.job !== undefined) out.job = extras.job;
+  if (extras.includeTakeoff) {
+    out.takeoff = t;
+    if (JSON.stringify(out).length > MAX_HANDOFF_CHARS) {
+      delete out.takeoff;
+      out.warnings = [...warnings, "The markups are too big to keep with this file (usually pictures on the drawing), so it can't be reopened from Preconexa. Keep the takeoff saved in the takeoff tool."];
+    }
+  }
+  return out;
 }

@@ -35,7 +35,11 @@ import { regionPolygon } from "./lib/rasterfill";
 import { annotationsToMarkups, importSummary } from "./lib/pdfannots";
 import type { RawAnnot } from "./lib/pdfannots";
 import { toPreconexaJson } from "./lib/exportjson";
-import { EMBED_MESSAGE, parentOrigin } from "./lib/embed";
+import { EMBED_MESSAGE, READY_MESSAGE, acceptOpenMessage, appOrigin, parentOrigin } from "./lib/embed";
+import { askToKeep, hasPdf, itemCount, keyFor, listSaved, loadPdf, loadTakeoff as loadSaved, removeSaved, savePdf, saveTakeoff } from "./lib/library";
+import type { JobLink, SavedEntry } from "./lib/library";
+import { isEmptyTitleBlock, mergeTitleBlocks, readTitleBlock } from "./lib/titleblock";
+import type { TitleBlock } from "./lib/titleblock";
 import { ocrCanvas, wordsToBoxes } from "./lib/ocr";
 import type { Raster } from "./lib/rasterfill";
 import { findMatchesTpl, templateFrom } from "./lib/automatch";
@@ -125,6 +129,13 @@ export function App() {
   const fileIn = useRef<HTMLInputElement>(null);
   const loadIn = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState("");
+  const [fileSize, setFileSize] = useState(0);
+  const [titleBlock, setTitleBlock] = useState<TitleBlock | null>(null);
+  const [jobLink, setJobLink] = useState<JobLink | null>(null);
+  const [recent, setRecent] = useState<(SavedEntry & { pdf: boolean })[]>([]);
+  const [online, setOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine));
+  /** A saved takeoff waiting for its print to be opened (the print wasn't saved in this browser). */
+  const pending = useRef<{ key: string; name: string; takeoff: Takeoff; job: JobLink | null } | null>(null);
   const [spaceDown, setSpaceDown] = useState(false);
   const [panning, setPanning] = useState(false);
   const [capRect, setCapRect] = useState<{ a: Pt; b: Pt } | null>(null);
@@ -208,21 +219,101 @@ export function App() {
   // ---- document loading, persistence ----
   const openDoc = async (f: File) => {
     const buf = await f.arrayBuffer();
+    const key = keyFor(f.name, f.size);
+    void savePdf(key, new Uint8Array(buf.slice(0))).then((ok) => { if (ok) void askToKeep(); });
+    let over: { takeoff: Takeoff; job: JobLink | null } | null = null;
+    const pend = pending.current;
+    if (pend) {
+      pending.current = null;
+      if (pend.key === key || confirm(`This isn't the print the saved takeoff was made on (${pend.name}). Put the saved takeoff on this print anyway?`)) over = { takeoff: pend.takeoff, job: pend.job };
+    }
+    await openBytes(f.name, f.size, buf, over);
+  };
+  /** Open a print from its bytes. `over` replaces whatever takeoff was saved for it (a reopen from Preconexa). */
+  const openBytes = async (name: string, size: number, buf: ArrayBuffer, over: { takeoff: Takeoff; job: JobLink | null } | null = null) => {
     pdfBytes.current = new Uint8Array(buf.slice(0)); boxCache.current.clear(); setHits([]); setSearched("");
     const d = await pdfjs.getDocument({ data: buf }).promise;
-    const key = `preconexa.takeoff.v1:${f.name}:${f.size}`;
-    const saved = store.get<Takeoff>(key);
-    loaded.current = false;
-    setHist(newHistory(saved ?? empty())); setActiveLayer((saved ?? empty()).layers[0].id);
+    const key = keyFor(name, size);
+    const rec = await loadSaved(key);
+    const saved = over?.takeoff ?? rec?.takeoff ?? store.get<Takeoff>(key);
+    loaded.current = !!over; // a reopened takeoff is saved straight away; a plain open waits for the first change
+    setHist(newHistory(saved ?? empty())); setActiveLayer((saved ?? empty()).layers[0]?.id ?? "l1");
+    setTitleBlock(rec?.titleBlock ?? null); setJobLink(over ? over.job ?? rec?.job ?? null : rec?.job ?? null);
     geoCache.current.clear(); setDetect(null);
-    setHideNative(false); setAnnotsImported(false); setFileName(f.name); setFileKey(key); setDoc(d); setPage(1); setDraft([]); setSelected(null); needFit.current = true;
+    setHideNative(false); setAnnotsImported(false); setFileName(name); setFileSize(size); setFileKey(key); setDoc(d); setPage(1); setDraft([]); setSelected(null); needFit.current = true;
   };
+  /** Open something from the start screen's list: from this browser if the print is saved, otherwise ask for the PDF. */
+  const openSaved = async (e: SavedEntry) => {
+    const bytes = await loadPdf(e.key);
+    if (bytes) { await openBytes(e.name, e.size, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer); return; }
+    const rec = await loadSaved(e.key);
+    if (!rec) { say("That takeoff is no longer saved in this browser."); void refreshRecent(); return; }
+    pending.current = { key: e.key, name: e.name, takeoff: rec.takeoff, job: rec.job };
+    say(`The print isn't saved in this browser. Choose ${e.name} and your takeoff opens on it.`);
+    fileIn.current?.click();
+  };
+  const refreshRecent = async () => {
+    const l = await listSaved();
+    setRecent(await Promise.all(l.slice(0, 30).map(async (x) => ({ ...x, pdf: await hasPdf(x.key) }))));
+  };
+  useEffect(() => { if (!doc) void refreshRecent(); }, [doc]);
+  useEffect(() => {
+    const on = () => setOnline(true), off = () => setOnline(false);
+    window.addEventListener("online", on); window.addEventListener("offline", off);
+    return () => { window.removeEventListener("online", on); window.removeEventListener("offline", off); };
+  }, []);
   useEffect(() => {
     if (!fileKey) return;
     if (!loaded.current) { loaded.current = true; return; }
-    const id = setTimeout(() => { if (!store.set(fileKey, t)) setMsg("Browser storage is full, so this takeoff is not auto-saved. Use File > Save takeoff (JSON) to keep your work."); }, 400);
+    const id = setTimeout(() => {
+      const quick = store.set(fileKey, t);
+      void saveTakeoff({ key: fileKey, name: fileName, size: fileSize, savedAt: new Date().toISOString(), items: itemCount(t), titleBlock, job: jobLink, takeoff: t }).then((ok) => {
+        if (!ok && !quick) setMsg("This browser won't let the takeoff be saved, so it isn't auto-saved. Use File > Save takeoff (JSON) to keep your work.");
+      });
+    }, 400);
     return () => clearTimeout(id);
-  }, [t, fileKey]);
+  }, [t, fileKey, titleBlock, jobLink]);
+
+  // ---- the print's title block (job name, number, address), read once per print from the sheet text ----
+  useEffect(() => {
+    if (!doc || !isEmptyTitleBlock(titleBlock)) return;
+    let dead = false;
+    (async () => {
+      let tb: TitleBlock | null = null;
+      for (let pg = 1; pg <= Math.min(2, doc.numPages); pg++) {
+        try {
+          const p = await doc.getPage(pg), vp = p.getViewport({ scale: 1 }), tc = await p.getTextContent();
+          const items = tc.items.filter((i) => "str" in i) as unknown as TextItem[];
+          const r = readTitleBlock(textBoxes(items, vp.transform as number[]), { w: vp.width, h: vp.height });
+          tb = tb ? mergeTitleBlocks(tb, r) : r;
+          if (tb.project && tb.jobNumber && tb.address) break;
+        } catch { /* no text layer */ }
+      }
+      if (!dead && tb && !isEmptyTitleBlock(tb)) { loaded.current = true; setTitleBlock(tb); }
+    })();
+    return () => { dead = true; };
+  }, [doc]);
+
+  // ---- inside Preconexa: say we're ready, and reopen a saved takeoff when Preconexa asks ----
+  useEffect(() => {
+    const po = parentOrigin(window, window, document.referrer);
+    if (!po) return;
+    const onMsg = (ev: MessageEvent) => {
+      const r = acceptOpenMessage(ev, window.parent, po);
+      if (!r) return;
+      void (async () => {
+        const key = r.file ? keyFor(r.file.name, r.file.size) : null;
+        const bytes = key ? await loadPdf(key) : null;
+        if (bytes && r.file) { await openBytes(r.file.name, r.file.size, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, { takeoff: r.takeoff, job: r.job }); say(`Reopened the takeoff${r.job ? ` saved to ${r.job.name}` : ""}.`); return; }
+        pending.current = { key: key ?? "", name: r.file?.name ?? "the original print", takeoff: r.takeoff, job: r.job };
+        setDoc(null);
+        say(`To reopen this takeoff, choose ${r.file?.name ?? "the print it was made on"}. The print stays on this device.`);
+      })();
+    };
+    window.addEventListener("message", onMsg);
+    window.parent.postMessage({ type: READY_MESSAGE }, po);
+    return () => window.removeEventListener("message", onMsg);
+  }, []);
 
   useEffect(() => { store.set(SNAP_KEY, { on: snapOn, opts: snapOpts }); }, [snapOn, snapOpts]);
   useEffect(() => { store.set(ASK_KEY, askLabel); store.set(LABELS_KEY, showLabels); store.set(ISLANDS_KEY, dynIslands); }, [askLabel, showLabels, dynIslands]);
@@ -971,17 +1062,38 @@ export function App() {
     } catch { say("Couldn't read the markups in this PDF."); }
     setBusy(false);
   };
+  const preconexaJson = () => toPreconexaJson(t, titleBlock?.project ?? fileName.replace(/\.pdf$/i, ""), new Date(), { titleBlock, source: { file: fileName, size: fileSize }, job: jobLink, includeTakeoff: true });
+  const sendWait = useRef<((ev: MessageEvent) => void) | null>(null);
   const exportPreconexa = () => {
     if (!doc) return;
-    const j = toPreconexaJson(t, fileName.replace(/\.pdf$/i, ""));
+    const j = preconexaJson(), text = JSON.stringify(j);
     const po = parentOrigin(window, window, document.referrer);
     if (po) {
-      window.parent.postMessage({ type: EMBED_MESSAGE, name: "preconexa-takeoff.json", text: JSON.stringify(j) }, po);
-      say(j.warnings.length ? "Sent to Preconexa. " + j.warnings.join(" ") : "Sent to Preconexa. Review the rows there before anything is added to an estimate.");
+      window.parent.postMessage({ type: EMBED_MESSAGE, name: "preconexa-takeoff.json", text }, po);
+      say(j.warnings.length ? "Sent to Preconexa. " + j.warnings.join(" ") : "Sent to Preconexa. Pick the job and review the rows there before anything is added to an estimate.");
       return;
     }
+    if (!navigator.onLine) { say("You're offline. This takeoff is saved on this device. When you're back online, choose Send to Preconexa again (or save the Preconexa file now and import it later)."); return; }
+    // Running on its own: open Preconexa in a new window and hand the takeoff over once it says it's ready.
+    const origin = appOrigin(location.search);
+    const w = window.open(`${origin}/takeoff?receive=1`, "preconexa");
+    if (!w) { exportPreconexaFile(); say("Your browser blocked the Preconexa window, so the takeoff was saved as preconexa-takeoff.json. Import it in Preconexa, or allow pop-ups for this site and try again."); return; }
+    if (sendWait.current) window.removeEventListener("message", sendWait.current);
+    const onMsg = (ev: MessageEvent) => {
+      if (ev.origin !== origin || ev.source !== w || (ev.data as { type?: string } | null)?.type !== READY_MESSAGE) return;
+      w.postMessage({ type: EMBED_MESSAGE, name: "preconexa-takeoff.json", text }, origin);
+      window.removeEventListener("message", onMsg); sendWait.current = null;
+      say("Sent to Preconexa. Pick the job and review the rows in the Preconexa window.");
+    };
+    sendWait.current = onMsg; window.addEventListener("message", onMsg);
+    setTimeout(() => { if (sendWait.current === onMsg) { window.removeEventListener("message", onMsg); sendWait.current = null; } }, 15 * 60 * 1000);
+    say("Opening Preconexa. Sign in there if it asks, and the takeoff will come across.");
+  };
+  const exportPreconexaFile = () => {
+    if (!doc) return;
+    const j = preconexaJson();
     download("preconexa-takeoff.json", JSON.stringify(j, null, 1));
-    say(j.warnings.length ? "Saved preconexa-takeoff.json. " + j.warnings.join(" ") : "Saved preconexa-takeoff.json. In Preconexa, open an estimate and use Import takeoff to bring the quantities in.");
+    say(j.warnings.length ? "Saved preconexa-takeoff.json. " + j.warnings.join(" ") : "Saved preconexa-takeoff.json. In Preconexa, use Import takeoff to bring it in.");
   };
   const ocrPage = async () => {
     if (!doc) return;
@@ -991,6 +1103,7 @@ export function App() {
       const words = await ocrCanvas(c, (pr) => say(`Reading this sheet's text… ${Math.round(pr * 100)}%`));
       const boxes = wordsToBoxes(words, s);
       boxCache.current.set(page, boxes);
+      if (isEmptyTitleBlock(titleBlock) && boxes.length) { const tb = readTitleBlock(boxes, pageSize); if (!isEmptyTitleBlock(tb)) setTitleBlock(tb); }
       say(boxes.length ? `Read ${boxes.length} words on this sheet. Search and the text markups now work here. Small drawing text may be misread.` : "No readable text was found on this sheet.");
     } catch { say("Couldn't read this sheet's text. OCR needs an internet connection the first time."); }
     setBusy(false);
@@ -1056,6 +1169,7 @@ export function App() {
       case "export:pdf": void exportPdf(); break;
       case "import:annots": void importAnnots(); break;
       case "export:preconexa": exportPreconexa(); break;
+      case "export:preconexa-file": exportPreconexaFile(); break;
       case "ocr:page": void ocrPage(); break;
       case "copy:pages": copyToPages(); break;
       case "doc:extract": void docOp("extract"); break;
@@ -1215,7 +1329,9 @@ export function App() {
       { label: "Save takeoff (JSON)", shortcut: "Ctrl+S", disabled: !doc, onClick: () => run("save") },
       { label: "Export PDF with markups…", disabled: !doc || busy, onClick: () => run("export:pdf") },
       { label: "Import markups already in this PDF", disabled: !doc || busy, onClick: () => run("import:annots") },
-      { label: "Send quantities to Preconexa (JSON)", disabled: !doc, onClick: () => run("export:preconexa") },
+      { label: "Send to Preconexa", disabled: !doc, onClick: () => run("export:preconexa") },
+      { label: "Save Preconexa file (JSON)", disabled: !doc, onClick: () => run("export:preconexa-file") },
+      { label: "Close this print", disabled: !doc, onClick: () => { setDoc(null); setFileName(""); setFileKey(""); setTitleBlock(null); setJobLink(null); } },
       { label: "Read this scanned sheet (OCR)", disabled: !doc || busy, onClick: () => run("ocr:page") },
       { label: "Compare with an older revision…", disabled: !doc, onClick: () => run("compare:open") }, { label: "Close comparison", disabled: !cmp, onClick: () => run("compare:close") },
       { label: "Export summary (CSV)", disabled: !doc, onClick: () => download("takeoff-summary.csv", summaryCsv(t)) },
@@ -1274,7 +1390,8 @@ export function App() {
     { id: "find", label: "Find text in the sheets", hint: "Ctrl+F", run: () => run("search") }, { id: "bm", label: "Bookmark this page", run: addBookmark }, { id: "ul", label: "Make links from printed web addresses", run: () => void makeUrlLinks() },
     { id: "pdf", label: "Export PDF with markups", run: () => run("export:pdf") },
     { id: "ima", label: "Import markups already in this PDF", run: () => run("import:annots") },
-    { id: "xpc", label: "Send quantities to Preconexa (JSON)", run: () => run("export:preconexa") },
+    { id: "xpc", label: "Send to Preconexa", run: () => run("export:preconexa") },
+    { id: "xpf", label: "Save Preconexa file (JSON)", run: () => run("export:preconexa-file") },
     { id: "ocr", label: "Read this scanned sheet (OCR)", run: () => run("ocr:page") },
     { id: "cp", label: "Copy selected markups to other pages (same spot)", run: () => run("copy:pages") }, { id: "cmp", label: "Compare with an older revision", run: () => run("compare:open") },
     { id: "ext", label: "Extract pages to a new PDF", run: () => run("doc:extract") }, { id: "dpg", label: "Delete pages (new PDF)", run: () => run("doc:delete") }, { id: "rot", label: "Rotate pages (new PDF)", run: () => run("doc:rotate") },
@@ -1585,7 +1702,9 @@ export function App() {
           </div>)}
 
         <div className="center">
-          <div className="tabs"><div className="tab">{fileName || "No document open"}</div></div>
+          <div className="tabs"><div className="tab">{fileName || "No document open"}</div>
+            {doc && (jobLink || titleBlock?.project) && <div className="tab" title={[titleBlock?.jobNumber && `Job no. ${titleBlock.jobNumber}`, titleBlock?.address].filter(Boolean).join(" · ")} style={{ opacity: 0.8 }}>{jobLink ? `Job: ${jobLink.name}` : `From the print: ${titleBlock?.project}`}</div>}
+            {!online && <div className="tab" style={{ color: "#b45309" }}>Offline · saving on this device</div>}</div>
           <div className="viewer">
             {auto && (() => {
               const shown = auto.ms.filter((m) => m.score >= auto.thr), on = shown.filter((m) => !m.off).length;
@@ -1607,9 +1726,22 @@ export function App() {
             <div ref={scroller} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endPan} onPointerCancel={endPan}
               onAuxClick={(e) => e.preventDefault()} onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
               style={{ position: "absolute", inset: 0, overflow: "auto", background: "#c9d1dc", cursor: cursorStyle, touchAction: "none" }}>
-              {!doc && <div style={{ padding: 32, maxWidth: 520 }}><h3 style={{ marginTop: 0 }}>Open a drawing to start</h3>
+              {!doc && <div style={{ padding: 32, maxWidth: 640 }}><h3 style={{ marginTop: 0 }}>Open a drawing to start</h3>
                 <button className="btn" onClick={() => fileIn.current?.click()}><Icon name="open" size={16} />Open PDF…</button>
-                <p className="muted">Scroll to zoom. Press <b>W</b> to make the wheel change pages. Press the wheel and drag (or hold Space and drag) to move the page.</p></div>}
+                <p className="muted">Scroll to zoom. Press <b>W</b> to make the wheel change pages. Press the wheel and drag (or hold Space and drag) to move the page.</p>
+                {recent.length > 0 && <div style={{ marginTop: 18 }}>
+                  <h4 style={{ margin: "0 0 6px" }}>Saved on this device</h4>
+                  <p className="muted" style={{ marginTop: 0 }}>Takeoffs save as you work{online ? "" : ", even offline"}. Pick one to carry on.</p>
+                  <div style={{ display: "grid", gap: 6 }}>{recent.map((e) => (
+                    <div key={e.key} style={{ display: "flex", alignItems: "center", gap: 8, background: "#fff", border: "1px solid #d1d5db", borderRadius: 6, padding: "6px 10px" }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.job?.name ?? e.titleBlock?.project ?? e.name}</div>
+                        <div className="muted" style={{ fontSize: 12 }}>{e.name} · {e.items} item{e.items === 1 ? "" : "s"} · {new Date(e.savedAt).toLocaleString()}{e.job ? " · saved to a job" : ""}{e.pdf ? "" : " · print not saved here"}</div>
+                      </div>
+                      <button className="btn" onClick={() => void openSaved(e)}>Open</button>
+                      <button className="btn" title="Remove from this device" onClick={() => { if (confirm(`Remove the saved takeoff for ${e.name} from this device? Anything already sent to Preconexa stays there.`)) void removeSaved(e.key).then(refreshRecent); }}>Remove</button>
+                    </div>))}</div>
+                </div>}</div>}
               <div style={{ position: "relative", width: pageSize.w * zoom, height: pageSize.h * zoom, margin: 14, display: doc ? "block" : "none", boxShadow: "0 2px 10px #0005", background: "#fff" }}>
                 <canvas ref={canvas} style={{ width: pageSize.w * zoom, height: pageSize.h * zoom, display: "block" }} />
                 {cmp && <canvas ref={cmpCanvas} style={{ position: "absolute", left: 0, top: 0, pointerEvents: "none", mixBlendMode: "multiply", opacity: cmp.op, transform: `translate(${cmp.dx * zoom}px, ${cmp.dy * zoom}px)` }} />}
