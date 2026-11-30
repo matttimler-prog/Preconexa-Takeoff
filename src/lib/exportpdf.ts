@@ -1,4 +1,5 @@
 import type { Takeoff } from "./takeoff";
+import { layerVisible } from "./takeoff";
 import { flattenPage } from "./flatten";
 import type { Op } from "./flatten";
 import { displayTransform } from "./pagexform";
@@ -56,9 +57,21 @@ export async function exportMarkedUpPdf(original: Uint8Array, t: Takeoff, opts?:
   if (opts?.layers) {
     t.layers.forEach((l) => ocgRefs.set(l.id, doc.context.register(doc.context.obj({ Type: "OCG", Name: PDFHexString.fromText(l.name), Intent: "View" }))));
     const refs = t.layers.map((l) => ocgRefs.get(l.id)!);
+    // Nested layers: a layer's ref is followed by an array of the layers inside it (the PDF layer-panel tree).
+    const ids = new Set(t.layers.map((l) => l.id));
+    const orderOf = (parent: string | undefined, seen: Set<string>): unknown[] => {
+      const out: unknown[] = [];
+      for (const l of t.layers) {
+        if ((l.parentId && ids.has(l.parentId) ? l.parentId : undefined) !== parent || seen.has(l.id)) continue;
+        seen.add(l.id); out.push(ocgRefs.get(l.id)!);
+        const kids = orderOf(l.id, seen); if (kids.length) out.push(kids);
+      }
+      return out;
+    };
+    const order = orderOf(undefined, new Set());
     doc.catalog.set(PDFName.of("OCProperties"), doc.context.obj({
       OCGs: refs,
-      D: { Order: refs, ON: t.layers.filter((l) => l.visible).map((l) => ocgRefs.get(l.id)!), OFF: t.layers.filter((l) => !l.visible).map((l) => ocgRefs.get(l.id)!), ListMode: "AllPages" },
+      D: { Order: order as never, ON: t.layers.filter((l) => layerVisible(t, l.id)).map((l) => ocgRefs.get(l.id)!), OFF: t.layers.filter((l) => !layerVisible(t, l.id)).map((l) => ocgRefs.get(l.id)!), ListMode: "AllPages" },
     }));
   }
   const groupsFor = (pageNo: number): Group[] => {

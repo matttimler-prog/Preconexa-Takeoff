@@ -1,5 +1,5 @@
 import type { Takeoff, Measurement } from "./takeoff";
-import { quantity, scaleFor } from "./takeoff";
+import { layerVisible, quantity, scaleFor } from "./takeoff";
 
 /** Editable allowances. The defaults are common estimating habits, not code requirements, so show them to the user. */
 export type PipeSettings = { wastePct: number; dropsPerRun: number; dropFt: number; stickFt: number; strapSpacingFt: number; strapsPerEnd: number };
@@ -41,7 +41,7 @@ export function projectPipe(t: Takeoff, s: PipeSettings = DEFAULT_PIPE): PipeRow
   for (const m of t.measurements) {
     if (!isPipe(m, t)) continue;
     const layer = t.layers.find((l) => l.id === m.layerId);
-    if (layer && !layer.visible) continue; // hidden layers are not part of what the user is looking at
+    if (layer && !layerVisible(t, layer.id)) continue; // hidden layers are not part of what the user is looking at
     const p = parsePipe(m.label);
     const type = p.type ?? "Conduit", size = p.size ?? "size not set";
     const key = `${type}|${size}`;

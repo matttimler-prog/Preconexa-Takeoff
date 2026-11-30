@@ -43,8 +43,12 @@ import type { TitleBlock } from "./lib/titleblock";
 import { ocrCanvas, wordsToBoxes } from "./lib/ocr";
 import { DEFAULT_PIPE, pipeCsv, projectPipe, type PipeSettings } from "./lib/pipe";
 import { findTags, guessTags, looksLikeScheduleSheet } from "./lib/textauto";
+import { isCountable, parseLegend, shortName, type LegendEntry } from "./lib/legendsyms";
+import { attachLabels, circuitSummary, panelSpots } from "./lib/devlabels";
+import { proposeRuns } from "./lib/autopipe";
+import { applySpecToLabel, parseSpecs, type SpecRules } from "./lib/specs";
 import type { Raster } from "./lib/rasterfill";
-import { findMatchesTpl, templateFrom } from "./lib/automatch";
+import { findMatchesTpl, templateFrom, trimTemplate } from "./lib/automatch";
 import type { Img } from "./lib/automatch";
 import { buildEntry, logCsv, summarize as summarizeAutoLog, type AutoCountEntry } from "./lib/autocountlog";
 import { STATUSES, groupRows, markupRows, rowsCsv, sortRows } from "./lib/markuplist";
@@ -53,7 +57,7 @@ import { spaceReport, spacesCsv } from "./lib/spaces";
 import { legendRows, legendSize } from "./lib/legend";
 import { parsePages } from "./lib/pagesel";
 import { History, newHistory, push, redo as redoH, undo as undoH, canRedo, canUndo } from "./lib/history";
-import { Measurement, Takeoff, UNITS, deleteLayer, ensureLayer, costKey, extended, measureLabel, quantity, scaleFor, setScale, shapeOf, summarize, summaryCsv, toCsv } from "./lib/takeoff";
+import { Measurement, Takeoff, UNITS, MAX_LAYER_DEPTH, layerDepth, layerDescendants, layerItems, layerTree, layerVisible, nextSeq, deleteLayer, ensureLayer, costKey, extended, measureLabel, quantity, scaleFor, setScale, shapeOf, summarize, summaryCsv, toCsv } from "./lib/takeoff";
 import { ToolChest, ToolPreset, addTool, defaultChest, newId } from "./lib/toolchest";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -129,7 +133,7 @@ export function App() {
   const [selIds, setSelIds] = useState<string[]>([]);
   const [chest, setChestState] = useState<ToolChest>(() => store.get<ToolChest>(CHEST_KEY) ?? defaultChest());
   const [leftTab, setLeftTab] = useState<"pages" | "chest" | "layers" | "search" | "bookmarks" | null>("pages");
-  const [rightTab, setRightTab] = useState<"props" | "qty" | "markups" | "keys" | "counts" | "spaces" | "compare" | "pipe" | null>("props");
+  const [rightTab, setRightTab] = useState<"props" | "qty" | "markups" | "keys" | "counts" | "spaces" | "compare" | "pipe" | "autotk" | null>("props");
   const fileIn = useRef<HTMLInputElement>(null);
   const loadIn = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState("");
@@ -422,7 +426,7 @@ export function App() {
   const mIdx = useMemo(() => {
     const segs: Seg[] = [], centers: Pt[] = [];
     for (const m of mine) {
-      if (m.id === dragId || !t.layers.find((l) => l.id === m.layerId)?.visible) continue;
+      if (m.id === dragId || !layerVisible(t, m.layerId)) continue;
       const sh = shapeOf(m);
       if (m.kind === "count" || TEXTLIKE.includes(sh)) { centers.push(m.pts[0]); continue; }
       if (MARKS.includes(sh) || sh === "link" || sh === "image" || sh === "whiteout") continue;
@@ -685,7 +689,7 @@ export function App() {
     }
     if (def.kind === "cutout") {
       const c = centroid(outline(def.shape, pts).pts);
-      const par = [...mine].reverse().find((m) => (m.kind === "area" || m.kind === "volume") && layerOf(m.layerId)?.visible && (() => { const o = outline(shapeOf(m), m.pts); return o.closed && inPoly(c, o.pts); })());
+      const par = [...mine].reverse().find((m) => (m.kind === "area" || m.kind === "volume") && layerVisible(t, m.layerId) && (() => { const o = outline(shapeOf(m), m.pts); return o.closed && inPoly(c, o.pts); })());
       if (par) { label = par.label; parentLayer = par.layerId; } else say("There's no area under that cutout, so it will subtract on its own. Draw the area first, then the cutout inside it.");
     }
     const lineWidth = usePreset?.lineWidth, symbol = usePreset?.symbol, layerName = usePreset?.layerName;
@@ -745,7 +749,7 @@ export function App() {
   const hitTest = (p: Pt): { m: Measurement; vertex: number | null; onEdge: boolean } | null => {
     const tol = 8 / zoom;
     for (let i = mine.length - 1; i >= 0; i--) {
-      const m = mine[i]; if (!layerOf(m.layerId)?.visible) continue;
+      const m = mine[i]; if (!layerVisible(t, m.layerId)) continue;
       const pts = m.pts, sh = shapeOf(m);
       if (m.kind === "count") { if (dist(p, pts[0]) <= Math.max(tol, (m.symbol?.size ?? 12) / 2)) return { m, vertex: null, onEdge: false }; continue; }
       const inBox = (b: { x: number; y: number; w: number; h: number }) => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
@@ -800,7 +804,7 @@ export function App() {
     if (!q || !q.moved) return;
     justDragged.current = performance.now();
     const x0 = Math.min(q.a.x, q.b.x), x1 = Math.max(q.a.x, q.b.x), y0 = Math.min(q.a.y, q.b.y), y1 = Math.max(q.a.y, q.b.y);
-    const found = mine.filter((m) => { if (!layerOf(m.layerId)?.visible) return false; const b = bboxOf(m); return b.x <= x1 && b.x + b.w >= x0 && b.y <= y1 && b.y + b.h >= y0; });
+    const found = mine.filter((m) => { if (!layerVisible(t, m.layerId)) return false; const b = bboxOf(m); return b.x <= x1 && b.x + b.w >= x0 && b.y <= y1 && b.y + b.h >= y0; });
     const ids = new Set<string>(q.add ? selIds : []);
     for (const m of found) for (const g of groupOf(m)) ids.add(g);
     setSelIds([...ids]);
@@ -1136,6 +1140,18 @@ export function App() {
     setBusy(false);
   };
   /** Counts every printed tag (LF, TR, EL...) on the plan sheets from the PDF's own text. One layer per tag, so each can be shown or hidden. */
+  /** Number new auto items per layer (page, then top-to-bottom, left-to-right), continuing from any existing numbers, and add a live legend if the sheet has none. */
+  const finishAuto = (tk: Takeoff, add: Measurement[], legendPage: number): Takeoff => {
+    const next = new Map<string, number>(); const out: Measurement[] = [];
+    const sorted = [...add].sort((a, b) => a.page - b.page || (a.pts[0]?.y ?? 0) - (b.pts[0]?.y ?? 0) || (a.pts[0]?.x ?? 0) - (b.pts[0]?.x ?? 0));
+    for (const m of sorted) { const n = next.get(m.layerId) ?? nextSeq(tk, m.layerId); next.set(m.layerId, n + 1); out.push({ ...m, seq: n }); }
+    let res: Takeoff = { ...tk, measurements: [...tk.measurements, ...out] };
+    if (out.some((m) => m.kind === "count") && !res.measurements.some((m) => m.shape === "legend")) {
+      const lay = out.find((m) => m.kind === "count")!.layerId;
+      res = { ...res, measurements: [...res.measurements, { id: newId("m"), layerId: lay, kind: "markup", shape: "legend", page: legendPage, label: "Legend", pts: [{ x: 24, y: 24 }] } as Measurement] };
+    }
+    return res;
+  };
   const autoTags = async () => {
     if (!doc) return;
     setBusy(true);
@@ -1157,16 +1173,130 @@ export function App() {
       if (!anyText) { say("These sheets have no text to read (they're scans). Use the OCR command first."); setBusy(false); return; }
       apply((x) => {
         let tk = x; const add: Measurement[] = [];
+        const par = ensureLayer(tk, "Auto count", "#64748b"); tk = par.takeoff;
         for (const k of tags) {
           const hits = found.get(k); if (!hits) continue;
-          const r = ensureLayer(tk, `Auto: ${k}`, COLORS[(tags.indexOf(k)) % COLORS.length]); tk = r.takeoff;
+          const r = ensureLayer(tk, k, COLORS[(tags.indexOf(k)) % COLORS.length], par.layerId); tk = r.takeoff;
           for (const h of hits) for (const c of h.pts) add.push({ id: newId("m"), layerId: r.layerId, kind: "count", shape: "point", page: h.page, label: k, pts: [c], color: COLORS[tags.indexOf(k) % COLORS.length], lineWidth: 2, symbol: { shape: "ring", size: 10 } });
         }
-        return { ...tk, measurements: [...tk.measurements, ...add] };
+        return finishAuto(tk, add, [...found.values()][0]?.[0]?.page ?? 1);
       });
       const sum = tags.map((k) => `${k} ${(found.get(k) ?? []).reduce((n, h) => n + h.pts.length, 0)}`).join(", ");
       say(`Counted from text: ${sum}. Legend and schedule sheets were skipped (${skippedSheets}). Check the marks: a tag that is also used for something else will be counted too.`);
     } catch { say("Couldn't read the sheet text."); }
+    setBusy(false);
+  };
+
+  type AtkEntry = LegendEntry & { page: number; sel: boolean; name: string };
+  type AtkResult = { rows: { name: string; count: number; note?: string }[]; circuits: { panel: string; circuit: number; devices: number }[]; unlabeled: number; runs: number; runUnits: number; noPanel: string[]; unscaled: number[]; notes: string[] };
+  const [atk, setAtk] = useState<{ entries: AtkEntry[]; pages: string; specs: SpecRules | null; specName: string; useSpec: boolean; conduit: string; result: AtkResult | null } | null>(null);
+  const atkInit = { entries: [] as AtkEntry[], pages: "", specs: null as SpecRules | null, specName: "", useSpec: true, conduit: '3/4" EMT', result: null as AtkResult | null };
+  const readLegend = async () => {
+    if (!doc) return;
+    setBusy(true); say("Reading the legend…");
+    const entries: AtkEntry[] = [];
+    for (let pg = 1; pg <= pageCount; pg++) {
+      let b: TBox[] = []; try { b = await pageBoxes(pg); } catch { continue; }
+      const es = parseLegend(b); if (es.length < 3) continue;
+      for (const e of es) entries.push({ ...e, page: pg, sel: isCountable(e.desc), name: shortName(e.desc) });
+    }
+    setAtk((a) => ({ ...(a ?? atkInit), entries, result: null }));
+    setBusy(false);
+    say(entries.length ? `Found ${entries.length} legend rows on ${new Set(entries.map((e) => e.page)).size} sheet(s). Tick what to count, then press Run.` : "No symbol legend with SYMBOL / DESCRIPTION headings was found in the sheet text. Scanned sheets need OCR first.");
+  };
+  const loadSpecBook = async (f: File) => {
+    setBusy(true); say("Reading the spec book…");
+    try {
+      const d = await pdfjs.getDocument({ data: new Uint8Array(await f.arrayBuffer()) }).promise;
+      let text = "";
+      for (let i = 1; i <= Math.min(d.numPages, 600); i++) {
+        const tc = await (await d.getPage(i)).getTextContent();
+        for (const it of tc.items) if ("str" in it) text += it.str + ((it as { hasEOL?: boolean }).hasEOL ? "\n" : " ");
+        text += "\n\n";
+      }
+      const specs = parseSpecs(text);
+      setAtk((a) => ({ ...(a ?? atkInit), specs, specName: f.name }));
+      say(specs.rules.length ? `Read ${specs.rules.length} rule(s) from ${f.name}. Check them in the Auto takeoff panel before running.` : `No conduit rules were found in ${f.name}. If it is a scan, run OCR on it first.`);
+    } catch { say("Couldn't read that spec book."); }
+    setBusy(false);
+  };
+  const runAutoTakeoff = async () => {
+    if (!doc || !atk) return;
+    const picked = atk.entries.filter((e) => e.sel);
+    if (!picked.length) { say("Tick at least one legend row."); return; }
+    setBusy(true);
+    const pageSet = atk.pages.trim() ? new Set(parsePages(atk.pages, pageCount)) : null;
+    const legendPages = new Set(atk.entries.map((e) => e.page));
+    const notes: string[] = [];
+    try {
+      // Cut each ticked symbol out of its legend sheet.
+      const tpls = new Map<AtkEntry, Img>();
+      for (const pg of [...new Set(picked.map((e) => e.page))]) {
+        const r = await renderRaster(pg);
+        for (const e of picked.filter((x) => x.page === pg)) {
+          const tpl = trimTemplate(templateFrom(r.raster, { x: e.symbol.x * r.s, y: e.symbol.y * r.s, w: e.symbol.w * r.s, h: e.symbol.h * r.s }));
+          if (tpl.w >= 6 && tpl.h >= 6) tpls.set(e, tpl); else notes.push(`${e.name}: symbol too small to match`);
+        }
+      }
+      const found = new Map<AtkEntry, { page: number; pts: Pt[] }[]>();
+      const devices: { page: number; at: Pt; entry: AtkEntry }[] = [];
+      for (let pg = 1; pg <= pageCount; pg++) {
+        if (legendPages.has(pg) || (pageSet && !pageSet.has(pg))) continue;
+        let boxes: TBox[] = []; try { boxes = await pageBoxes(pg); } catch { /* scans */ }
+        if (looksLikeScheduleSheet(boxes)) continue;
+        say(`Counting symbols on page ${pg} of ${pageCount}…`); await new Promise((r) => setTimeout(r, 15));
+        let r: Awaited<ReturnType<typeof renderRaster>>; try { r = await renderRaster(pg); } catch { continue; }
+        for (const [e, tpl] of tpls) {
+          const ms = findMatchesTpl(r.raster, tpl, { threshold: 0.78, rotations: true, maxMatches: 600 });
+          if (!ms.length) continue;
+          const pts = ms.map((m) => ({ x: (m.x + m.w / 2) / r.s, y: (m.y + m.h / 2) / r.s }));
+          found.set(e, [...(found.get(e) ?? []), { page: pg, pts }]);
+          for (const at of pts) devices.push({ page: pg, at, entry: e });
+        }
+      }
+      const rows: AtkResult["rows"] = [];
+      const keep = new Set<AtkEntry>();
+      for (const e of picked) {
+        const n = (found.get(e) ?? []).reduce((a, h) => a + h.pts.length, 0);
+        if (n > 400) rows.push({ name: e.name, count: 0, note: `${n} matches: too generic a shape to trust, left out` });
+        else { rows.push({ name: e.name, count: n }); if (n) keep.add(e); }
+      }
+      // Circuit labels and runs, sheet by sheet.
+      const groups: { page: number; panel: string; circuit: number | null; devices: Pt[] }[] = [], allLabeled: ReturnType<typeof attachLabels> = [];
+      const runsAll: { page: number; run: ReturnType<typeof proposeRuns>["runs"][number] }[] = [], noPanel = new Set<string>();
+      for (let pg = 1; pg <= pageCount; pg++) {
+        const here = devices.filter((d) => d.page === pg && keep.has(d.entry)); if (!here.length) continue;
+        const boxes = await pageBoxes(pg).catch(() => [] as TBox[]);
+        const lab = attachLabels(here.map((d) => d.at), boxes); allLabeled.push(...lab);
+        const m = new Map<string, Pt[]>();
+        lab.forEach((l) => { if (!l.label) return; for (const c of l.label.circuits) { const k = `${l.label.panel}#${c}`; m.set(k, [...(m.get(k) ?? []), l.at]); } });
+        const gs = [...m.entries()].map(([k, ds]) => { const [panel, c] = k.split("#"); return { panel: panel!, circuit: Number(c), devices: ds }; });
+        for (const g of gs) groups.push({ page: pg, ...g });
+        const spots = panelSpots(boxes, gs.map((g) => g.panel));
+        const { runs, noPanel: np } = proposeRuns(gs, spots);
+        runs.forEach((run) => runsAll.push({ page: pg, run })); np.forEach((n) => noPanel.add(`${n} (page ${pg})`));
+      }
+      const sum = circuitSummary(allLabeled);
+      const conduit = atk.useSpec && atk.specs ? applySpecToLabel(atk.conduit, atk.specs) : atk.conduit;
+      const unscaled = [...new Set(runsAll.filter((r) => !t.feetPerUnit[r.page]).map((r) => r.page))];
+      apply((x) => {
+        let tk = x; const add: Measurement[] = [];
+        const parL = ensureLayer(tk, "Auto takeoff", "#64748b"); tk = parL.takeoff;
+        picked.filter((e) => keep.has(e)).forEach((e, i) => {
+          const col = COLORS[i % COLORS.length]!, r = ensureLayer(tk, e.name, col, parL.layerId); tk = r.takeoff;
+          for (const h of found.get(e) ?? []) for (const c of h.pts) add.push({ id: newId("m"), layerId: r.layerId, kind: "count", shape: "point", page: h.page, label: e.name, pts: [c], color: col, lineWidth: 2, symbol: { shape: "ring", size: 10 } });
+        });
+        if (runsAll.length) {
+          const r = ensureLayer(tk, "Proposed runs", "#d97706", parL.layerId); tk = r.takeoff;
+          for (const { page, run } of runsAll) add.push({ id: newId("m"), layerId: r.layerId, kind: "length", shape: "polyline", page, label: conduit, pts: run.pts, color: "#d97706", lineWidth: 2, comment: `${run.panel} circuit ${run.circuit ?? ""}: ${run.devices} device(s), proposed route` });
+        }
+        return finishAuto(tk, add, add.find((m) => m.kind === "count")?.page ?? 1);
+      });
+      if (atk.useSpec && atk.specs?.strapFt) setPipeSet((p) => ({ ...p, strapSpacingFt: atk.specs!.strapFt! }));
+      if (atk.useSpec && atk.specs && conduit !== atk.conduit) notes.push(`Spec raised the default conduit from ${atk.conduit} to ${conduit}.`);
+      setAtk((a) => a && ({ ...a, result: { rows, circuits: sum.rows, unlabeled: sum.unlabeled, runs: runsAll.length, runUnits: runsAll.reduce((n, r) => n + r.run.length, 0), noPanel: [...noPanel], unscaled, notes } }));
+      say(`Auto takeoff done: ${rows.reduce((n, r) => n + r.count, 0)} device(s), ${runsAll.length} proposed run(s). Everything is on layers you can switch off; Undo (Ctrl+Z) removes it all.`);
+    } catch { say("Auto takeoff couldn't finish on this file."); }
     setBusy(false);
   };
   const doSearch = async () => {
@@ -1211,7 +1341,7 @@ export function App() {
       case "copy": copySel(); break;
       case "cut": if (copySel()) removeIds(selIds); break;
       case "paste": pasteAt(); break;
-      case "select:all": setTool("select"); setSelIds(mine.filter((m) => layerOf(m.layerId)?.visible).map((m) => m.id)); break;
+      case "select:all": setTool("select"); setSelIds(mine.filter((m) => layerVisible(t, m.layerId)).map((m) => m.id)); break;
       case "group": groupSel(); break;
       case "ungroup": ungroupSel(); break;
       case "search": setLeftTab("search"); setTimeout(() => document.getElementById("search-q")?.focus(), 30); break;
@@ -1219,6 +1349,7 @@ export function App() {
       case "export:pdf": void exportPdf(); break;
       case "export:pdflayers": void exportPdf(true); break;
       case "autotags": void autoTags(); break;
+      case "autotakeoff": setRightTab("autotk"); break;
       case "import:annots": void importAnnots(); break;
       case "export:preconexa": exportPreconexa(); break;
       case "export:preconexa-file": exportPreconexaFile(); break;
@@ -1381,6 +1512,7 @@ export function App() {
       { label: "Save takeoff (JSON)", shortcut: "Ctrl+S", disabled: !doc, onClick: () => run("save") },
       { label: "Export PDF with markups…", disabled: !doc || busy, onClick: () => run("export:pdf") },
       { label: "Export PDF with switchable layers…", disabled: !doc || busy, onClick: () => run("export:pdflayers") },
+      { label: "Auto takeoff: legend symbols, circuits, runs and specs…", disabled: !doc, onClick: () => run("autotakeoff") },
       { label: "Auto-count tags from the sheet text…", disabled: !doc || busy, onClick: () => run("autotags") },
       { label: "Project pipe footage", disabled: !doc, onClick: () => setRightTab("pipe") },
       { label: "Import markups already in this PDF", disabled: !doc || busy, onClick: () => run("import:annots") },
@@ -1450,7 +1582,7 @@ export function App() {
     { id: "xpc", label: "Send to Preconexa", run: () => run("export:preconexa") },
     { id: "xpf", label: "Save Preconexa file (JSON)", run: () => run("export:preconexa-file") },
     { id: "ocr", label: "Read this scanned sheet (OCR)", run: () => run("ocr:page") },
-    { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
+    { id: "autotakeoff", label: "Auto takeoff: legend symbols, circuits, runs and specs", run: () => run("autotakeoff") }, { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
     { id: "cp", label: "Copy selected markups to other pages (same spot)", run: () => run("copy:pages") }, { id: "cmp", label: "Compare with an older revision", run: () => run("compare:open") },
     { id: "ext", label: "Extract pages to a new PDF", run: () => run("doc:extract") }, { id: "dpg", label: "Delete pages (new PDF)", run: () => run("doc:delete") }, { id: "rot", label: "Rotate pages (new PDF)", run: () => run("doc:rotate") },
     { id: "mrg", label: "Merge another PDF", run: () => run("doc:merge") }, { id: "hdr", label: "Add header / footer / page numbers", run: () => run("doc:stamp") },
@@ -1570,6 +1702,37 @@ export function App() {
   const [pipeSet, setPipeSet] = useState<PipeSettings>(DEFAULT_PIPE);
   const pipeRows = projectPipe(t, pipeSet);
   const pipeNum = (k: keyof PipeSettings, label: string) => <label className="tb-text" style={{ display: "block", marginBottom: 4 }}>{label} <input type="number" min={0} step="any" style={{ width: 64 }} value={pipeSet[k]} onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v >= 0) setPipeSet({ ...pipeSet, [k]: v }); }} /></label>;
+  const autoTakeoffPanel = (() => {
+    const a = atk ?? atkInit, set = (patch: Partial<typeof atkInit>) => setAtk({ ...a, ...patch });
+    return (
+      <>
+        <p className="muted">Reads the symbol legend, counts each ticked symbol on the plan sheets, reads circuit labels next to devices, and proposes conduit runs from each panel. Everything lands on its own layers as a draft to check. Needs sheets with real text (scans need OCR first).</p>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+          <button className="btn" disabled={!doc || busy} onClick={() => void readLegend()}>1. Read the legend</button>
+          <label className="btn">2. Add a spec book (optional)<input type="file" accept="application/pdf,.pdf" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void loadSpecBook(f); }} /></label>
+          <button className="btn" disabled={!doc || busy || !a.entries.some((e) => e.sel)} onClick={() => void runAutoTakeoff()}>3. Run auto takeoff</button>
+        </div>
+        <label className="tb-text" style={{ display: "block", marginBottom: 4 }}>Only these pages (blank = all plan sheets) <input style={{ width: 90 }} value={a.pages} onChange={(e) => set({ pages: e.target.value })} placeholder="e.g. 5-12" /></label>
+        <label className="tb-text" style={{ display: "block", marginBottom: 8 }}>Default conduit for proposed runs <input style={{ width: 90 }} value={a.conduit} onChange={(e) => set({ conduit: e.target.value })} /></label>
+        {a.specs && <div style={{ marginBottom: 8 }}>
+          <label className="tb-text"><input type="checkbox" checked={a.useSpec} onChange={(e) => set({ useSpec: e.target.checked })} /> Follow {a.specName}</label>
+          {a.specs.rules.length ? <table className="qty"><thead><tr><th>Rule found</th><th>From the spec</th></tr></thead><tbody>{a.specs.rules.map((r, i) => <tr key={i}><td>{r.kind === "minConduit" ? `Minimum conduit ${r.value}"` : r.kind === "strap" ? `Support every ${r.value} ft` : r.kind === "minWire" ? `Minimum wire ${r.value}` : `${r.value} for ${r.where}`}</td><td style={{ fontSize: 11 }}>{r.source.slice(0, 160)}</td></tr>)}</tbody></table> : <p className="muted">No rules found.</p>}
+        </div>}
+        {a.entries.length > 0 && <table className="qty"><thead><tr><th /><th>Legend row</th><th>Sheet</th></tr></thead><tbody>{a.entries.map((e, i) => <tr key={i}><td><input type="checkbox" checked={e.sel} onChange={(ev) => set({ entries: a.entries.map((x, j) => j === i ? { ...x, sel: ev.target.checked } : x) })} /></td><td title={e.desc}>{e.name}</td><td>{e.page}</td></tr>)}</tbody></table>}
+        {a.result && <>
+          <h4 style={{ margin: "10px 0 4px" }}>Counted</h4>
+          <table className="qty"><tbody>{a.result.rows.map((r, i) => <tr key={i}><td>{r.name}</td><td><b>{r.count}</b></td><td style={{ fontSize: 11 }}>{r.note ?? ""}</td></tr>)}</tbody></table>
+          <h4 style={{ margin: "10px 0 4px" }}>Circuits read from the labels</h4>
+          {a.result.circuits.length ? <table className="qty"><thead><tr><th>Panel</th><th>Circuit</th><th>Devices</th></tr></thead><tbody>{a.result.circuits.map((c, i) => <tr key={i}><td>{c.panel}</td><td>{c.circuit}</td><td>{c.devices}</td></tr>)}</tbody></table> : <p className="muted">No circuit labels were found beside the devices.</p>}
+          <p className="muted">{a.result.unlabeled} counted device(s) had no circuit label nearby, so they are not in any run.</p>
+          <p className="muted"><b>{a.result.runs}</b> proposed run(s){a.result.unscaled.length ? "" : `, about ${(a.result.runUnits).toFixed(0)} page units`}. Set each page's scale so the footage appears in Pipe footage.{a.result.unscaled.length ? ` No scale on page(s) ${a.result.unscaled.join(", ")}.` : ""}</p>
+          {a.result.noPanel.length > 0 && <p className="muted">Panel not drawn on the same sheet, so no run: {a.result.noPanel.join(", ")}.</p>}
+          {a.result.notes.map((n, i) => <p key={i} className="muted">{n}</p>)}
+        </>}
+        <p className="muted">Runs are proposed in right angles from the panel through each circuit's devices, nearest first. They are a draft estimate, not the installed route. Delete or edit any before you rely on the footage.</p>
+      </>
+    );
+  })();
   const pipePanel = (
     <>
       <p className="muted">Projects the conduit footage you measured: add drops/risers and waste, then see sticks, couplings and straps. A length counts as pipe if its label names a conduit type or size (3/4" EMT) or it sits on a layer named Conduit, Pipe, Raceway, Feeder or Duct. Hidden layers are left out.</p>
@@ -1655,16 +1818,61 @@ export function App() {
     </>
   );
 
+  const [openLayer, setOpenLayer] = useState<string | null>(null);
+  /** Go to a markup: change page, centre it, select it. */
+  const jumpTo = (m: Measurement) => {
+    goPage(m.page); setSelected(m.id);
+    const p0 = m.pts[0]; if (!p0) return;
+    setTimeout(() => { const sc = scroller.current; if (sc) { sc.scrollLeft = Math.max(0, p0.x * zoom - sc.clientWidth / 2); sc.scrollTop = Math.max(0, p0.y * zoom - sc.clientHeight / 2); } }, 60);
+  };
+  const setLayer = (id: string, patch: Partial<Takeoff["layers"][number]>) => apply((x) => ({ ...x, layers: x.layers.map((y) => (y.id === id ? { ...y, ...patch } : y)) }));
+  const addSubLayer = (parentId: string | undefined) => {
+    if (parentId && layerDepth(t, parentId) + 1 >= MAX_LAYER_DEPTH) { setMsg(`Layers can go ${MAX_LAYER_DEPTH} levels deep.`); return; }
+    const name = prompt(parentId ? "Sub-layer name" : "Layer name"); if (!name) return;
+    const id = newId("l");
+    apply((x) => ({ ...x, layers: [...x.layers.map((y) => (y.id === parentId ? { ...y, collapsed: false } : y)), { id, name, color: COLORS[x.layers.length % COLORS.length], visible: true, ...(parentId ? { parentId } : {}) }] }));
+    setActiveLayer(id);
+  };
+  const renumber = (layerId: string, start = 1) => apply((x) => {
+    const items = layerItems(x, layerId); const seqs = new Map(items.map((m, i) => [m.id, start + i]));
+    return { ...x, measurements: x.measurements.map((m) => (seqs.has(m.id) ? { ...m, seq: seqs.get(m.id) } : m)) };
+  });
   const layersPanel = (
     <>
-      {t.layers.map((l) => (
-        <div key={l.id} className={"row" + (activeLayer === l.id ? " on" : "")}>
-          <input type="checkbox" checked={l.visible} title="Show / hide" onChange={() => apply((x) => ({ ...x, layers: x.layers.map((y) => (y.id === l.id ? { ...y, visible: !y.visible } : y)) }))} />
-          <span style={{ color: l.color }}>■</span>
-          <span className="grow" style={{ cursor: "pointer" }} title="Click to draw on this layer" onClick={() => setActiveLayer(l.id)}>{l.name}{activeLayer === l.id ? " (active)" : ""}</span>
-          <button className="tbtn" title="Delete layer and its markups" onClick={() => { if (t.layers.length > 1 && confirm(`Delete layer "${l.name}" and its markups?`)) { const n = deleteLayer(t, l.id); apply(() => n); setActiveLayer(n.layers[0].id); } }}><Icon name="trash" size={16} /></button>
-        </div>))}
-      <button className="btn" style={{ marginTop: 8 }} onClick={() => { const name = prompt("Layer name"); if (name) { const id = newId("l"); apply((x) => ({ ...x, layers: [...x.layers, { id, name, color: COLORS[x.layers.length % COLORS.length], visible: true }] })); setActiveLayer(id); } }}><Icon name="plus" size={16} />New layer</button>
+      {layerTree(t).map(({ layer: l, depth, hasKids }) => {
+        const n = layerItems(t, l.id).length, open = openLayer === l.id;
+        return (
+          <div key={l.id}>
+            <div className={"row" + (activeLayer === l.id ? " on" : "")} style={{ paddingLeft: 4 + depth * 14 }}>
+              <button className="tbtn" title={hasKids ? (l.collapsed ? "Expand" : "Collapse") : "No sub-layers"} disabled={!hasKids} onClick={() => setLayer(l.id, { collapsed: !l.collapsed })}>{hasKids ? (l.collapsed ? "▸" : "▾") : "·"}</button>
+              <input type="checkbox" checked={l.visible} title="Show / hide (with everything inside it)" onChange={() => setLayer(l.id, { visible: !l.visible })} />
+              <span style={{ color: l.color }}>■</span>
+              <span className="grow" style={{ cursor: "pointer" }} title="Click to draw on this layer and list its items" onClick={() => { setActiveLayer(l.id); setOpenLayer(open ? null : l.id); }}>{l.name}{activeLayer === l.id ? " (active)" : ""}</span>
+              <span className="muted">{n}</span>
+              <button className="tbtn" title="Add a sub-layer inside this layer" onClick={() => addSubLayer(l.id)}><Icon name="plus" size={16} /></button>
+              <button className="tbtn" title="Delete layer, its sub-layers and their markups" onClick={() => { if (t.layers.length > 1 && confirm(`Delete layer "${l.name}", its sub-layers and ${n} markup(s)?`)) { const nt = deleteLayer(t, l.id); apply(() => nt); setActiveLayer(nt.layers[0].id); if (openLayer === l.id) setOpenLayer(null); } }}><Icon name="trash" size={16} /></button>
+            </div>
+            {open && (
+              <div style={{ margin: "2px 0 8px", paddingLeft: 10 + depth * 14, borderLeft: "2px solid " + l.color }}>
+                <div className="muted" style={{ margin: "2px 0" }}>{n} item(s) in {layerItems(t, l.id).length ? "this layer and its sub-layers" : "this layer"}. Click one to jump to it.</div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 4 }}>
+                  <button className="btn" onClick={() => { const v = prompt("Number the items starting at", "1"); if (v && +v > 0) renumber(l.id, Math.floor(+v)); }}>Renumber…</button>
+                  <button className="btn" onClick={() => { const it = layerItems(t, l.id).filter((m) => !m.seq); if (it.length) { let k = nextSeq(t, l.id); const ids = new Map(it.map((m) => [m.id, k++])); apply((x) => ({ ...x, measurements: x.measurements.map((m) => (ids.has(m.id) ? { ...m, seq: ids.get(m.id) } : m)) })); } }}>Number the rest</button>
+                </div>
+                {layerItems(t, l.id).map((m) => (
+                  <div key={m.id} className={"row" + (selIds.includes(m.id) ? " on" : "")} style={{ alignItems: "flex-start" }}>
+                    <input style={{ width: 38 }} type="number" title="Item number (edit to renumber)" value={m.seq ?? ""} onChange={(e) => patchM(m.id, { seq: e.target.value ? Math.max(1, Math.floor(+e.target.value)) : undefined })} />
+                    <span className="grow" style={{ cursor: "pointer" }} onClick={() => jumpTo(m)} title="Jump to this item on the sheet">
+                      {m.label || m.kind}<span className="muted"> · p{m.page}{m.layerId !== l.id ? " · " + (layerOf(m.layerId)?.name ?? "") : ""}</span>
+                      {m.comment ? <div className="muted">{m.comment}</div> : null}
+                    </span>
+                    <select title="Status" value={m.status ?? ""} onChange={(e) => patchM(m.id, { status: e.target.value || undefined })}><option value="">–</option>{STATUSES.map((x) => <option key={x} value={x}>{x}</option>)}</select>
+                    <button className="tbtn" title="Add / edit a note" onClick={() => { const c = prompt("Note for this item", m.comment ?? ""); if (c !== null) patchM(m.id, { comment: c || undefined }); }}>✎</button>
+                  </div>))}
+              </div>)}
+          </div>);
+      })}
+      <button className="btn" style={{ marginTop: 8 }} onClick={() => addSubLayer(undefined)}><Icon name="plus" size={16} />New layer</button>
     </>
   );
 
@@ -1695,7 +1903,7 @@ export function App() {
     </>
   );
   const leftTitle = leftTab === "pages" ? "Pages" : leftTab === "chest" ? "Tool Chest" : leftTab === "search" ? "Search" : leftTab === "bookmarks" ? "Bookmarks" : "Layers";
-  const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Compare revisions" : rightTab === "pipe" ? "Pipe footage" : "Keyboard shortcuts";
+  const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Compare revisions" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : "Keyboard shortcuts";
 
   return (
     <div className="app">
@@ -1838,7 +2046,7 @@ export function App() {
                     dragEnd(); capturePointer(e, "up");
                   }} onPointerCancel={() => { penRef.current = null; eraseRef.current = null; marqRef.current = null; setErased([]); setMarq(null); dragCancel(); }}>
                   {mine.map((m) => {
-                    const l = layerOf(m.layerId); if (!l?.visible) return null;
+                    const l = layerOf(m.layerId); if (!l || !layerVisible(t, l.id)) return null;
                     if (erased.includes(m.id)) return null;
                     const c = colorOf(m), isSel = selIds.includes(m.id), hit = tool === "select" ? "visiblePainted" : "none";
                     const mp = liveMods?.[m.id] ?? m.pts, sh = shapeOf(m);
@@ -1909,6 +2117,7 @@ export function App() {
               {rightTab === "spaces" && spacesPanel}
               {rightTab === "compare" && comparePanel}
               {rightTab === "pipe" && pipePanel}
+              {rightTab === "autotk" && autoTakeoffPanel}
               {rightTab === "keys" && <table><tbody>{SHORTCUT_HELP.map(([k, d]) => <tr key={k}><td style={{ paddingRight: 10, whiteSpace: "nowrap", verticalAlign: "top" }}><b>{k}</b></td><td>{d}</td></tr>)}</tbody></table>}
             </div>
           </div>)}

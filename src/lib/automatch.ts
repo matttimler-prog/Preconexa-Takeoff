@@ -182,3 +182,25 @@ export function findMatchesTpl(img: Raster, tpl: Img, opts: MatchOpts = {}): Mat
 export function findMatches(img: Raster, tpl: Box, opts: MatchOpts = {}): Match[] {
   return findMatchesTpl(img, templateFrom(img, tpl), opts);
 }
+
+/**
+ * Cuts a legend cell down to the drawn symbol: the biggest cluster of ink, with the empty paper around it removed.
+ * Separate small marks beside the symbol (a rating like "30", a letter) are left out because they change from one copy to the next.
+ */
+export function trimTemplate(t: Img, inkMin = 0.3, gap = 4, pad = 2): Img {
+  const col = new Float32Array(t.w);
+  for (let y = 0; y < t.h; y++) for (let x = 0; x < t.w; x++) if (t.a[y * t.w + x]! > inkMin) col[x]! += 1;
+  const groups: { x0: number; x1: number; ink: number }[] = [];
+  let cur: { x0: number; x1: number; ink: number } | null = null, blank = 0;
+  for (let x = 0; x < t.w; x++) {
+    if (col[x]! > 0) { if (!cur) cur = { x0: x, x1: x, ink: 0 }; cur.x1 = x; cur.ink += col[x]!; blank = 0; }
+    else if (cur && ++blank > gap) { groups.push(cur); cur = null; blank = 0; }
+  }
+  if (cur) groups.push(cur);
+  const g = groups.sort((a, b) => b.ink - a.ink)[0];
+  if (!g) return t;
+  let y0 = t.h, y1 = -1;
+  for (let y = 0; y < t.h; y++) for (let x = g.x0; x <= g.x1; x++) if (t.a[y * t.w + x]! > inkMin) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  if (y1 < 0) return t;
+  return cropImg(t, { x: Math.max(0, g.x0 - pad), y: Math.max(0, y0 - pad), w: Math.min(t.w, g.x1 + pad + 1) - Math.max(0, g.x0 - pad), h: Math.min(t.h, y1 + pad + 1) - Math.max(0, y0 - pad) });
+}

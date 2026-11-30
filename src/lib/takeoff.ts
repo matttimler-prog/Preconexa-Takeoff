@@ -12,7 +12,9 @@ export const UNITS: Record<Kind, string> = { length: "LF", perimeter: "LF", radi
 /** Default geometry for a kind when a markup has no explicit shape. */
 export const DEFAULT_SHAPE: Record<Kind, Shape> = { length: "polyline", area: "polygon", count: "point", perimeter: "polygon", volume: "polygon", cutout: "polygon", angle: "angle", radius: "circle", diameter: "diameter", markup: "polyline" };
 export const shapeOf = (m: { kind: Kind; shape?: Shape }): Shape => m.shape ?? DEFAULT_SHAPE[m.kind];
-export type Layer = { id: string; name: string; color: string; visible: boolean };
+/** A layer can sit inside another layer (parentId), as deep as MAX_LAYER_DEPTH levels. A hidden parent hides everything inside it. */
+export type Layer = { id: string; name: string; color: string; visible: boolean; parentId?: string; collapsed?: boolean };
+export const MAX_LAYER_DEPTH = 12;
 export type Measurement = {
   id: string; layerId: string; kind: Kind; page: number; label: string; pts: Pt[];
   color?: string; lineWidth?: number; symbol?: SymbolDef; locked?: boolean;
@@ -23,6 +25,8 @@ export type Measurement = {
   groupId?: string;
   /** Workflow status and a note, shown in the Markups list. */
   status?: string; comment?: string;
+  /** Item number within its layer (1, 2, 3 ...), kept and editable so counting can continue. */
+  seq?: number;
   /** An area marked as a room or zone: items inside it are reported per space. */
   isSpace?: boolean;
   /** For viewport markups: the scale (feet per page unit) that applies inside the box. */
@@ -112,8 +116,64 @@ export function toCsv(t: Takeoff): string {
 
 /** Deleting a layer deletes its measurements (nothing else is touched). */
 export function deleteLayer(t: Takeoff, layerId: string): Takeoff {
-  return { ...t, layers: t.layers.filter((l) => l.id !== layerId), measurements: t.measurements.filter((m) => m.layerId !== layerId) };
+  const gone = new Set([layerId, ...layerDescendants(t, layerId)]);
+  return { ...t, layers: t.layers.filter((l) => !gone.has(l.id)), measurements: t.measurements.filter((m) => !gone.has(m.layerId)) };
 }
+
+/** Ids of every layer inside this one, at any depth. */
+export function layerDescendants(t: Takeoff, id: string): string[] {
+  const out: string[] = [], seen = new Set<string>([id]), q = [id];
+  while (q.length) { const cur = q.shift()!; for (const l of t.layers) if (l.parentId === cur && !seen.has(l.id)) { seen.add(l.id); out.push(l.id); q.push(l.id); } }
+  return out;
+}
+
+/** 0 for a top-level layer, 1 for a layer inside it, and so on. */
+export function layerDepth(t: Takeoff, id: string): number {
+  let d = 0, cur = t.layers.find((l) => l.id === id);
+  while (cur?.parentId && d < 50) { cur = t.layers.find((l) => l.id === cur!.parentId); d++; }
+  return d;
+}
+
+/** Shown only if the layer and every layer around it are switched on. */
+export function layerVisible(t: Takeoff, id: string): boolean {
+  let cur = t.layers.find((l) => l.id === id), n = 0;
+  if (!cur) return false;
+  while (cur && n++ < 50) { if (!cur.visible) return false; cur = cur.parentId ? t.layers.find((l) => l.id === cur!.parentId) : undefined; }
+  return true;
+}
+
+/** "Lighting > LF > LF1": the layer's name with the names around it. */
+export function layerPath(t: Takeoff, id: string): string {
+  const names: string[] = []; let cur = t.layers.find((l) => l.id === id), n = 0;
+  while (cur && n++ < 50) { names.unshift(cur.name); cur = cur.parentId ? t.layers.find((l) => l.id === cur!.parentId) : undefined; }
+  return names.join(" > ");
+}
+
+/** Layers in tree order (each one followed by what is inside it), with depth. Collapsed layers hide their contents unless `all`. */
+export function layerTree(t: Takeoff, all = false): { layer: Layer; depth: number; hasKids: boolean }[] {
+  const ids = new Set(t.layers.map((l) => l.id)), out: { layer: Layer; depth: number; hasKids: boolean }[] = [], seen = new Set<string>();
+  const walk = (parent: string | undefined, depth: number) => {
+    for (const l of t.layers) {
+      if ((l.parentId && ids.has(l.parentId) ? l.parentId : undefined) !== parent || seen.has(l.id)) continue;
+      seen.add(l.id);
+      const hasKids = t.layers.some((k) => k.parentId === l.id);
+      out.push({ layer: l, depth, hasKids });
+      if (all || !l.collapsed) walk(l.id, depth + 1);
+    }
+  };
+  walk(undefined, 0);
+  return out;
+}
+
+/** Every item on this layer or inside it, in page then reading order. */
+export function layerItems(t: Takeoff, id: string): Measurement[] {
+  const ids = new Set([id, ...layerDescendants(t, id)]);
+  const pos = (m: Measurement) => m.pts[0] ?? { x: 0, y: 0 };
+  return t.measurements.filter((m) => ids.has(m.layerId)).sort((a, b) => a.page - b.page || (a.seq ?? 1e9) - (b.seq ?? 1e9) || pos(a).y - pos(b).y || pos(a).x - pos(b).x);
+}
+
+/** The next free item number on a layer (one more than the highest used). */
+export const nextSeq = (t: Takeoff, layerId: string): number => t.measurements.reduce((n, m) => (m.layerId === layerId && m.seq && m.seq > n ? m.seq : n), 0) + 1;
 
 export type Summary = { layer: string; kind: Kind; label: string; items: number; qty: number | null; unit: string };
 
@@ -135,11 +195,11 @@ export function summarize(t: Takeoff): Summary[] {
 }
 
 /** Find a layer by name (case-insensitive) or add it. */
-export function ensureLayer(t: Takeoff, name: string, color: string): { takeoff: Takeoff; layerId: string } {
-  const hit = t.layers.find((l) => l.name.toLowerCase() === name.toLowerCase());
+export function ensureLayer(t: Takeoff, name: string, color: string, parentId?: string): { takeoff: Takeoff; layerId: string } {
+  const hit = t.layers.find((l) => l.name.toLowerCase() === name.toLowerCase() && (l.parentId ?? "") === (parentId ?? ""));
   if (hit) return { takeoff: t, layerId: hit.id };
   const id = `l_${Math.random().toString(36).slice(2, 8)}`;
-  return { takeoff: { ...t, layers: [...t.layers, { id, name, color, visible: true }] }, layerId: id };
+  return { takeoff: { ...t, layers: [...t.layers, { id, name, color, visible: true, ...(parentId ? { parentId } : {}) }] }, layerId: id };
 }
 
 /** Apply one calibration to a set of pages (e.g. all pages of a same-scale set). */

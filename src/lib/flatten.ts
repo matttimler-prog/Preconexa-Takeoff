@@ -1,6 +1,6 @@
 import type { Pt } from "./measure";
 import type { Measurement, Takeoff } from "./takeoff";
-import { measureLabel, scaleFor, shapeOf } from "./takeoff";
+import { layerVisible, measureLabel, scaleFor, shapeOf } from "./takeoff";
 import { legendRows, legendSize } from "./legend";
 import { angleArc, arrowHead, circleOf, cloudPath, labelAnchor, outline, textBox } from "./shapes";
 
@@ -28,7 +28,7 @@ export function flattenPage(t: Takeoff, page: number, opts?: { labels?: boolean 
   for (const m of t.measurements) {
     if (m.page !== page || !m.pts.length) continue;
     const layer = t.layers.find((l) => l.id === m.layerId);
-    if (!layer?.visible) continue;
+    if (!layer || !layerVisible(t, layer.id)) continue;
     const color = m.color ?? layer.color ?? DEFAULT_COLOR;
     drawMarkup(ops, m, color, t);
     if (showLabels && !m.hideLabel && m.kind !== "count" && m.kind !== "markup") {
