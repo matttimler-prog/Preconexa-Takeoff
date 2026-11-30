@@ -18,14 +18,17 @@ export function wordsToBoxes(words: OcrWord[], s: number, minConf = 55): TBox[] 
 }
 
 /**
- * Reads the text on a rendered sheet in the browser (tesseract.js, loaded only when you ask for it; it downloads its
- * language data the first time, so it needs an internet connection then). Accuracy on small drawing text is limited.
+ * Reads the text on a rendered sheet in the browser (tesseract.js, loaded only when you ask for it; its engine and English data are saved with the app, so it works offline). Accuracy on small drawing text is limited.
  */
 export async function ocrCanvas(canvas: HTMLCanvasElement, onProgress?: (p: number) => void): Promise<OcrWord[]> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const T: any = await import("tesseract.js");
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const worker: any = await T.createWorker("eng", 1, { logger: (m: { status?: string; progress?: number }) => { if (m.status === "recognizing text" && onProgress && typeof m.progress === "number") onProgress(m.progress); } });
+  const base = new URL("./ocr/", document.baseURI).href;
+  // The engine and English data are saved next to the app, so this works with no internet.
+  const local = { workerPath: base + "worker.min.js", corePath: base, langPath: base, gzip: true };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const worker: any = await T.createWorker("eng", 1, { ...local, logger: (m: { status?: string; progress?: number }) => { if (m.status === "recognizing text" && onProgress && typeof m.progress === "number") onProgress(m.progress); } });
   try {
     const r = await worker.recognize(canvas);
     const words = (r?.data?.words ?? []) as { text: string; confidence: number; bbox: { x0: number; y0: number; x1: number; y1: number } }[];

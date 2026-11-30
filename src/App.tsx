@@ -36,6 +36,8 @@ import { annotationsToMarkups, importSummary } from "./lib/pdfannots";
 import type { RawAnnot } from "./lib/pdfannots";
 import { toPreconexaJson } from "./lib/exportjson";
 import { ocrCanvas, wordsToBoxes } from "./lib/ocr";
+import { DEFAULT_PIPE, pipeCsv, projectPipe, type PipeSettings } from "./lib/pipe";
+import { findTags, guessTags, looksLikeScheduleSheet } from "./lib/textauto";
 import type { Raster } from "./lib/rasterfill";
 import { findMatchesTpl, templateFrom } from "./lib/automatch";
 import type { Img } from "./lib/automatch";
@@ -120,7 +122,7 @@ export function App() {
   const [selIds, setSelIds] = useState<string[]>([]);
   const [chest, setChestState] = useState<ToolChest>(() => store.get<ToolChest>(CHEST_KEY) ?? defaultChest());
   const [leftTab, setLeftTab] = useState<"pages" | "chest" | "layers" | "search" | "bookmarks" | null>("pages");
-  const [rightTab, setRightTab] = useState<"props" | "qty" | "markups" | "keys" | "counts" | "spaces" | "compare" | null>("props");
+  const [rightTab, setRightTab] = useState<"props" | "qty" | "markups" | "keys" | "counts" | "spaces" | "compare" | "pipe" | null>("props");
   const fileIn = useRef<HTMLInputElement>(null);
   const loadIn = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState("");
@@ -988,15 +990,49 @@ export function App() {
     } catch { say("Couldn't read this sheet's text. OCR needs an internet connection the first time."); }
     setBusy(false);
   };
-  const exportPdf = async () => {
+  const exportPdf = async (layers = false) => {
     if (!pdfBytes.current) { say("Open a PDF first."); return; }
     setBusy(true); say("Building the marked-up PDF…");
     try {
       const { exportMarkedUpPdf } = await import("./lib/exportpdf");
-      const r = await exportMarkedUpPdf(pdfBytes.current, t, { labels: showLabels, dropNative: annotsImported });
-      downloadBlob(fileName.replace(/\.pdf$/i, "") + " (marked up).pdf", new Blob([r.bytes as BlobPart], { type: "application/pdf" }));
-      say("Exported. The markups are now part of the PDF pages.");
+      const r = await exportMarkedUpPdf(pdfBytes.current, t, { labels: showLabels, dropNative: annotsImported, layers });
+      downloadBlob(fileName.replace(/\.pdf$/i, "") + (layers ? " (marked up, layers).pdf" : " (marked up).pdf"), new Blob([r.bytes as BlobPart], { type: "application/pdf" }));
+      say(layers ? "Exported. Each layer is a real PDF layer: open the Layers panel in Acrobat, Bluebeam or Edge to switch them on and off. Layers that were hidden here start switched off." : "Exported. The markups are now part of the PDF pages.");
     } catch (err) { say("Couldn't build the PDF: " + (err instanceof Error ? err.message : "unknown error")); }
+    setBusy(false);
+  };
+  /** Counts every printed tag (LF, TR, EL...) on the plan sheets from the PDF's own text. One layer per tag, so each can be shown or hidden. */
+  const autoTags = async () => {
+    if (!doc) return;
+    setBusy(true);
+    try {
+      let guess: string[] = [];
+      for (let pg = 1; pg <= pageCount && !guess.length; pg++) { try { guess = guessTags(await pageBoxes(pg)); } catch { /* no text */ } }
+      const a = prompt("Which tags should be counted from the sheet text? Separate with commas.\n" + (guess.length ? "These were read from a fixture schedule; remove any that are also used as other marks." : "No schedule was found; type the tags yourself (e.g. LF, TR, EL)."), guess.join(", "));
+      if (a === null) { setBusy(false); return; }
+      const tags = [...new Set(a.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean))];
+      if (!tags.length) { setBusy(false); return; }
+      const found = new Map<string, { page: number; pts: Pt[] }[]>(); let skippedSheets = 0, anyText = false;
+      for (let pg = 1; pg <= pageCount; pg++) {
+        let boxes: TBox[] = []; try { boxes = await pageBoxes(pg); } catch { continue; }
+        if (boxes.length) anyText = true;
+        if (looksLikeScheduleSheet(boxes)) { skippedSheets++; continue; }
+        const r = findTags(boxes, tags);
+        for (const k of tags) if (r[k]?.length) found.set(k, [...(found.get(k) ?? []), { page: pg, pts: r[k]! }]);
+      }
+      if (!anyText) { say("These sheets have no text to read (they're scans). Use the OCR command first."); setBusy(false); return; }
+      apply((x) => {
+        let tk = x; const add: Measurement[] = [];
+        for (const k of tags) {
+          const hits = found.get(k); if (!hits) continue;
+          const r = ensureLayer(tk, `Auto: ${k}`, COLORS[(tags.indexOf(k)) % COLORS.length]); tk = r.takeoff;
+          for (const h of hits) for (const c of h.pts) add.push({ id: newId("m"), layerId: r.layerId, kind: "count", shape: "point", page: h.page, label: k, pts: [c], color: COLORS[tags.indexOf(k) % COLORS.length], lineWidth: 2, symbol: { shape: "ring", size: 10 } });
+        }
+        return { ...tk, measurements: [...tk.measurements, ...add] };
+      });
+      const sum = tags.map((k) => `${k} ${(found.get(k) ?? []).reduce((n, h) => n + h.pts.length, 0)}`).join(", ");
+      say(`Counted from text: ${sum}. Legend and schedule sheets were skipped (${skippedSheets}). Check the marks: a tag that is also used for something else will be counted too.`);
+    } catch { say("Couldn't read the sheet text."); }
     setBusy(false);
   };
   const doSearch = async () => {
@@ -1047,6 +1083,8 @@ export function App() {
       case "search": setLeftTab("search"); setTimeout(() => document.getElementById("search-q")?.focus(), 30); break;
       case "save": if (doc) { download("takeoff.json", JSON.stringify(t, null, 1)); say("Saved takeoff.json to your downloads. (It is also saved in this browser as you work.)"); } break;
       case "export:pdf": void exportPdf(); break;
+      case "export:pdflayers": void exportPdf(true); break;
+      case "autotags": void autoTags(); break;
       case "import:annots": void importAnnots(); break;
       case "export:preconexa": exportPreconexa(); break;
       case "ocr:page": void ocrPage(); break;
@@ -1207,6 +1245,9 @@ export function App() {
       { label: "Open PDF…", onClick: () => fileIn.current?.click() }, { label: "Load takeoff…", onClick: () => loadIn.current?.click() }, { sep: true, label: "" },
       { label: "Save takeoff (JSON)", shortcut: "Ctrl+S", disabled: !doc, onClick: () => run("save") },
       { label: "Export PDF with markups…", disabled: !doc || busy, onClick: () => run("export:pdf") },
+      { label: "Export PDF with switchable layers…", disabled: !doc || busy, onClick: () => run("export:pdflayers") },
+      { label: "Auto-count tags from the sheet text…", disabled: !doc || busy, onClick: () => run("autotags") },
+      { label: "Project pipe footage", disabled: !doc, onClick: () => setRightTab("pipe") },
       { label: "Import markups already in this PDF", disabled: !doc || busy, onClick: () => run("import:annots") },
       { label: "Send quantities to Preconexa (JSON)", disabled: !doc, onClick: () => run("export:preconexa") },
       { label: "Read this scanned sheet (OCR)", disabled: !doc || busy, onClick: () => run("ocr:page") },
@@ -1269,6 +1310,7 @@ export function App() {
     { id: "ima", label: "Import markups already in this PDF", run: () => run("import:annots") },
     { id: "xpc", label: "Send quantities to Preconexa (JSON)", run: () => run("export:preconexa") },
     { id: "ocr", label: "Read this scanned sheet (OCR)", run: () => run("ocr:page") },
+    { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
     { id: "cp", label: "Copy selected markups to other pages (same spot)", run: () => run("copy:pages") }, { id: "cmp", label: "Compare with an older revision", run: () => run("compare:open") },
     { id: "ext", label: "Extract pages to a new PDF", run: () => run("doc:extract") }, { id: "dpg", label: "Delete pages (new PDF)", run: () => run("doc:delete") }, { id: "rot", label: "Rotate pages (new PDF)", run: () => run("doc:rotate") },
     { id: "mrg", label: "Merge another PDF", run: () => run("doc:merge") }, { id: "hdr", label: "Add header / footer / page numbers", run: () => run("doc:stamp") },
@@ -1385,6 +1427,20 @@ export function App() {
     return [...rows.values()];
   }, [t.measurements, page]);
   const armCount = (m: Measurement) => { countLabel.current = m.label; arm({ id: newId("tp"), name: m.label, kind: "count", shape: shapeOf(m), color: colorOf(m), lineWidth: m.lineWidth ?? 2, label: m.label, layerName: layerOf(m.layerId)?.name, symbol: m.symbol }); say(`Counting "${m.label}". Click each one. Esc stops.`); };
+  const [pipeSet, setPipeSet] = useState<PipeSettings>(DEFAULT_PIPE);
+  const pipeRows = projectPipe(t, pipeSet);
+  const pipeNum = (k: keyof PipeSettings, label: string) => <label className="tb-text" style={{ display: "block", marginBottom: 4 }}>{label} <input type="number" min={0} step="any" style={{ width: 64 }} value={pipeSet[k]} onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v >= 0) setPipeSet({ ...pipeSet, [k]: v }); }} /></label>;
+  const pipePanel = (
+    <>
+      <p className="muted">Projects the conduit footage you measured: add drops/risers and waste, then see sticks, couplings and straps. A length counts as pipe if its label names a conduit type or size (3/4" EMT) or it sits on a layer named Conduit, Pipe, Raceway, Feeder or Duct. Hidden layers are left out.</p>
+      {pipeNum("wastePct", "Waste %")}{pipeNum("dropsPerRun", "Drops per run")}{pipeNum("dropFt", "Feet per drop")}{pipeNum("stickFt", "Stick length (ft)")}{pipeNum("strapSpacingFt", "Strap every (ft)")}{pipeNum("strapsPerEnd", "Extra straps per end")}
+      {pipeRows.length === 0 ? <p className="muted">No pipe measured yet. Draw a length markup and label it like 3/4" EMT.</p> :
+        <table className="qty"><thead><tr><th>Pipe</th><th>Runs</th><th>Measured</th><th>+ Drops</th><th>+ Waste</th><th>Projected</th><th>Sticks</th><th>Couplings</th><th>Straps</th></tr></thead>
+          <tbody>{pipeRows.map((r) => <tr key={r.key}><td>{r.size === "size not set" ? r.type : `${r.size}" ${r.type}`}{r.unscaled ? <span title="Runs on a sheet with no scale are left out"> ⚠ {r.unscaled} no scale</span> : null}</td><td>{r.runs}</td><td>{r.measuredLf.toFixed(0)}</td><td>{r.dropLf.toFixed(0)}</td><td>{r.wasteLf.toFixed(0)}</td><td><b>{r.projectedLf.toFixed(0)} LF</b></td><td>{r.sticks}</td><td>{r.couplings}</td><td>{r.straps}</td></tr>)}</tbody></table>}
+      <div style={{ marginTop: 8 }}><button className="btn" disabled={!pipeRows.length} onClick={() => download("pipe-footage.csv", pipeCsv(pipeRows, pipeSet))}><Icon name="download" size={16} />Export pipe CSV</button></div>
+      <p className="muted">Drops, waste and strap spacing are estimating allowances you can change, not code rules.</p>
+    </>
+  );
   const countsPanel = (
     <>
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
@@ -1499,7 +1555,7 @@ export function App() {
     </>
   );
   const leftTitle = leftTab === "pages" ? "Pages" : leftTab === "chest" ? "Tool Chest" : leftTab === "search" ? "Search" : leftTab === "bookmarks" ? "Bookmarks" : "Layers";
-  const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Compare revisions" : "Keyboard shortcuts";
+  const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Compare revisions" : rightTab === "pipe" ? "Pipe footage" : "Keyboard shortcuts";
 
   return (
     <div className="app">
@@ -1697,6 +1753,7 @@ export function App() {
               {rightTab === "counts" && countsPanel}
               {rightTab === "spaces" && spacesPanel}
               {rightTab === "compare" && comparePanel}
+              {rightTab === "pipe" && pipePanel}
               {rightTab === "keys" && <table><tbody>{SHORTCUT_HELP.map(([k, d]) => <tr key={k}><td style={{ paddingRight: 10, whiteSpace: "nowrap", verticalAlign: "top" }}><b>{k}</b></td><td>{d}</td></tr>)}</tbody></table>}
             </div>
           </div>)}
@@ -1705,6 +1762,7 @@ export function App() {
           {rail("calc", "Measurements and scale", rightTab === "qty", () => toggle(rightTab, "qty", setRightTab))}
           {rail("space", "Spaces (per room totals)", rightTab === "spaces", () => toggle(rightTab, "spaces", setRightTab))}
           {rail("compare", "Compare revisions", rightTab === "compare", () => toggle(rightTab, "compare", setRightTab))}
+          {rail("pipe", "Pipe footage", rightTab === "pipe", () => toggle(rightTab, "pipe", setRightTab))}
           {rail("count", "Counts", rightTab === "counts", () => toggle(rightTab, "counts", setRightTab))}
           {rail("list", "Markups list", rightTab === "markups", () => toggle(rightTab, "markups", setRightTab))}
           {rail("keys", "Keyboard shortcuts", rightTab === "keys", () => toggle(rightTab, "keys", setRightTab))}

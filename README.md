@@ -66,3 +66,9 @@ Vercel builds on every push to `main` (Vite, output `dist`).
 - **OCR** (File menu: "Read this scanned sheet"): reads the current page's text in the browser (tesseract.js, downloads its language data on first use, so it needs internet then). Makes search and the text markups work on scans. Small drawing text may be misread.
 - **Offline**: a service worker keeps the app itself available without a connection (built app only; PDFs and takeoffs never leave the browser). Install prompts depend on the browser. NOT verified in a real browser by the author.
 - Still not built: crop image, forms and digital signatures, live shared sessions (needs a server), touch-first layout.
+
+## Round 7 additions
+- **Switchable PDF layers:** File > Export PDF with switchable layers. Each layer becomes a real PDF layer (Acrobat, Bluebeam, Edge); layers hidden in the tool start off.
+- **Auto-count tags from the sheet text:** reads tags from a fixture schedule (or type your own), counts them on the plan sheets, one "Auto: TAG" layer each. Legend and schedule sheets are skipped.
+- **Pipe footage:** right panel > Pipe footage. Measured conduit runs plus drops, waste, sticks, couplings, straps (all editable). CSV export.
+- **Offline and download:** the built app is fully offline (service worker caches the app, PDF reader and OCR). `npm run build` then `tools/package.sh` makes `Preconexa-Takeoff-Offline.zip` (app + source + Windows start script). The build uses relative paths, so the `dist` folder drops into Electron/Tauri later.

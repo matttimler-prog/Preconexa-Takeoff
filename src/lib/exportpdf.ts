@@ -24,8 +24,8 @@ const decode = (dataUrl: string): { bytes: Uint8Array; png: boolean } | null => 
  * Rotated pages and pages whose crop box doesn't start at 0,0 are handled by wrapping the drawing in one transform
  * (see pagexform.ts). skippedRotated is kept for compatibility and is always empty now.
  */
-export async function exportMarkedUpPdf(original: Uint8Array, t: Takeoff, opts?: { labels?: boolean; dropNative?: boolean }): Promise<{ bytes: Uint8Array; skippedRotated: number[] }> {
-  const { PDFDocument, StandardFonts, rgb, degrees, pushGraphicsState, popGraphicsState, concatTransformationMatrix } = await import("pdf-lib");
+export async function exportMarkedUpPdf(original: Uint8Array, t: Takeoff, opts?: { labels?: boolean; dropNative?: boolean; layers?: boolean }): Promise<{ bytes: Uint8Array; skippedRotated: number[] }> {
+  const { PDFDocument, StandardFonts, rgb, degrees, pushGraphicsState, popGraphicsState, concatTransformationMatrix, PDFName, PDFDict, PDFHexString, PDFOperator } = await import("pdf-lib");
   const doc = await PDFDocument.load(original, { ignoreEncryption: true });
   const font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
   const col = (c: string | undefined) => { const k = hex(c); return k ? rgb(k[0], k[1], k[2]) : undefined; };
@@ -49,15 +49,43 @@ export async function exportMarkedUpPdf(original: Uint8Array, t: Takeoff, opts?:
       node.set(PDFName.of("Annots"), doc.context.obj(keep));
     }
   }
+  // Real PDF layers: one optional-content group per takeoff layer, so any viewer can switch them on and off.
+  // Without `layers`, the visible layers are drawn flat (the old behavior).
+  type Group = { name: string | null; ops: Op[] };
+  const ocgRefs = new Map<string, import("pdf-lib").PDFRef>();
+  if (opts?.layers) {
+    t.layers.forEach((l) => ocgRefs.set(l.id, doc.context.register(doc.context.obj({ Type: "OCG", Name: PDFHexString.fromText(l.name), Intent: "View" }))));
+    const refs = t.layers.map((l) => ocgRefs.get(l.id)!);
+    doc.catalog.set(PDFName.of("OCProperties"), doc.context.obj({
+      OCGs: refs,
+      D: { Order: refs, ON: t.layers.filter((l) => l.visible).map((l) => ocgRefs.get(l.id)!), OFF: t.layers.filter((l) => !l.visible).map((l) => ocgRefs.get(l.id)!), ListMode: "AllPages" },
+    }));
+  }
+  const groupsFor = (pageNo: number): Group[] => {
+    if (!opts?.layers) return [{ name: null, ops: flattenPage(t, pageNo, opts) }];
+    const allOn = t.layers.map((l) => ({ ...l, visible: true }));
+    return t.layers.map((l) => ({ name: l.id, ops: flattenPage({ ...t, layers: allOn, measurements: t.measurements.filter((m) => m.layerId === l.id) }, pageNo, opts) })).filter((g) => g.ops.length);
+  };
+  const openGroup = (page: import("pdf-lib").PDFPage, name: string | null, idx: number) => {
+    if (!name) return;
+    const res = page.node.normalizedEntries().Resources;
+    let props = res.lookupMaybe(PDFName.of("Properties"), PDFDict);
+    if (!props) { props = doc.context.obj({}); res.set(PDFName.of("Properties"), props); }
+    props.set(PDFName.of(`OC${idx}`), ocgRefs.get(name)!);
+    page.pushOperators(PDFOperator.of("BDC" as never, [PDFName.of("OC"), PDFName.of(`OC${idx}`)]));
+  };
+  const closeGroup = (page: import("pdf-lib").PDFPage, name: string | null) => { if (name) page.pushOperators(PDFOperator.of("EMC" as never)); };
   const pageTransform = (page: { getRotation: () => { angle: number }; getCropBox: () => { x: number; y: number; width: number; height: number } }) => displayTransform(page.getRotation().angle, page.getCropBox());
 
   doc.getPages().forEach((page, i) => {
-    const ops: Op[] = flattenPage(t, i + 1, opts);
-    if (!ops.length) return;
+    const groups = groupsFor(i + 1);
+    if (!groups.some((g) => g.ops.length)) return;
     const dt = pageTransform(page);
     const H = dt.height;
     page.pushOperators(pushGraphicsState(), concatTransformationMatrix(...dt.matrix));
-    for (const op of ops) {
+    groups.forEach((g, gi) => {
+    openGroup(page, g.name, gi);
+    for (const op of g.ops) {
       try {
         const stroke = "stroke" in op ? col(op.stroke) : undefined;
         const fill = "fill" in op ? col(op.fill) : undefined;
@@ -92,6 +120,8 @@ export async function exportMarkedUpPdf(original: Uint8Array, t: Takeoff, opts?:
         }
       } catch { /* one bad markup must not abort the export */ }
     }
+    closeGroup(page, g.name);
+    });
     page.pushOperators(popGraphicsState());
   });
 
@@ -100,16 +130,20 @@ export async function exportMarkedUpPdf(original: Uint8Array, t: Takeoff, opts?:
   for (let i = 0; i < pages.length; i++) {
     const page = pages[i];
     const dt = pageTransform(page), H = dt.height;
-    const imgs = flattenPage(t, i + 1, opts).filter((op) => op.t === "image");
-    if (!imgs.length) continue;
+    const igroups = groupsFor(i + 1).map((g) => ({ ...g, ops: g.ops.filter((op) => op.t === "image") })).filter((g) => g.ops.length);
+    if (!igroups.length) continue;
     page.pushOperators(pushGraphicsState(), concatTransformationMatrix(...dt.matrix));
-    for (const op of imgs) {
-      if (op.t !== "image") continue;
-      try {
-        const d = decode(op.dataUrl); if (!d) continue;
-        const img = d.png ? await doc.embedPng(d.bytes) : await doc.embedJpg(d.bytes);
-        page.drawImage(img, { x: op.x, y: H - op.y - op.h, width: op.w, height: op.h });
-      } catch { /* skip an unreadable picture */ }
+    for (const [gi, g] of igroups.entries()) {
+      openGroup(page, g.name, 1000 + gi);
+      for (const op of g.ops) {
+        if (op.t !== "image") continue;
+        try {
+          const d = decode(op.dataUrl); if (!d) continue;
+          const img = d.png ? await doc.embedPng(d.bytes) : await doc.embedJpg(d.bytes);
+          page.drawImage(img, { x: op.x, y: H - op.y - op.h, width: op.w, height: op.h });
+        } catch { /* skip an unreadable picture */ }
+      }
+      closeGroup(page, g.name);
     }
     page.pushOperators(popGraphicsState());
   }

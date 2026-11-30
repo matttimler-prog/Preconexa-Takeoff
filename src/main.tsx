@@ -5,5 +5,5 @@ createRoot(document.getElementById("root")!).render(<App />);
 
 // Offline support: only in the built app, never while developing.
 if ("serviceWorker" in navigator && (import.meta as unknown as { env?: { PROD?: boolean } }).env?.PROD) {
-  window.addEventListener("load", () => { navigator.serviceWorker.register("/sw.js").catch(() => { /* offline mode is optional */ }); });
+  window.addEventListener("load", () => { navigator.serviceWorker.register("./sw.js").catch(() => { /* offline mode is optional */ }); });
 }
