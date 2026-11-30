@@ -33,3 +33,25 @@ describe("preconexa export", () => {
     expect(j.pages.find((p) => p.page === 2)!.feetPerUnit).toBeNull();
   });
 });
+
+describe("preconexa export extras", () => {
+  const tb = { project: "Clinic", jobNumber: "24-1", address: null, client: null, projectGuessed: false };
+  it("adds the title block, source, job and the whole takeoff when asked", () => {
+    const j = toPreconexaJson(t, "x", new Date("2026-10-27T12:00:00Z"), { titleBlock: tb, source: { file: "a.pdf", size: 9 }, job: { id: "j1", name: "Clinic" }, includeTakeoff: true });
+    expect(j.titleBlock).toEqual(tb);
+    expect(j.source).toEqual({ file: "a.pdf", size: 9 });
+    expect(j.job).toEqual({ id: "j1", name: "Clinic" });
+    expect(j.takeoff).toBe(t);
+  });
+  it("leaves the extras out unless given", () => {
+    const j = toPreconexaJson(t, "x", new Date("2026-10-27T12:00:00Z"));
+    expect("takeoff" in j).toBe(false);
+    expect("titleBlock" in j).toBe(false);
+  });
+  it("drops the whole takeoff when it is too big, with a warning", () => {
+    const big: typeof t = { ...t, measurements: [...t.measurements, { id: "img", layerId: "L", kind: "markup", page: 1, label: "pic", pts: [{ x: 0, y: 0 }], image: "x".repeat(4_600_000) }] };
+    const j = toPreconexaJson(big, "x", new Date("2026-10-27T12:00:00Z"), { includeTakeoff: true });
+    expect("takeoff" in j).toBe(false);
+    expect(j.warnings.some((w) => w.includes("too big"))).toBe(true);
+  });
+});

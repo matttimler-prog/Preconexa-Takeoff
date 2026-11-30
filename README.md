@@ -64,7 +64,10 @@ Vercel builds on every push to `main` (Vite, output `dist`).
 - **Rotated pages export correctly** (and crop boxes that don't start at 0,0): markups are drawn through one transform (`lib/pagexform.ts`, tested for all four rotations).
 - **Dynamic Fill islands** (Measure menu: "Dynamic Fill cuts out columns and islands", off by default): solid blocks inside the filled space become Cutout markups you can delete. Fixtures drawn as closed shapes would also be cut out, which is why it is off by default.
 - **OCR** (File menu: "Read this scanned sheet"): reads the current page's text in the browser (tesseract.js, downloads its language data on first use, so it needs internet then). Makes search and the text markups work on scans. Small drawing text may be misread.
-- **Offline**: a service worker keeps the app itself available without a connection (built app only; PDFs and takeoffs never leave the browser). Install prompts depend on the browser. NOT verified in a real browser by the author.
+- **Offline**: on the first online visit the service worker saves the whole built app (PDF reader included, from `precache.json`), so it opens and measures without a connection. Scan reading (OCR) works offline only after it has been used once online. PDFs and takeoffs never leave the browser.
+- **Saved on this device**: every takeoff autosaves to the browser's IndexedDB with its print, and the start screen lists them to reopen. Inside Preconexa the tool's storage is kept separately by the browser, so takeoffs made in the standalone copy show only there (send them to Preconexa to have them on a job).
+- **Title block**: the job name, number, address and owner are read from the sheet text of pages 1-2 (or after OCR) and sent with the takeoff so Preconexa can suggest the job.
+- **Send to Preconexa**: inside Preconexa it hands over directly; in the standalone copy it opens Preconexa in a new window and hands over there (`?app=` can point at a Preconexa test address).
 - Still not built: crop image, forms and digital signatures, live shared sessions (needs a server), touch-first layout.
 
 ## Round 7 additions
