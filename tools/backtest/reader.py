@@ -1,4 +1,4 @@
-# Experimental multi-page run reader (see docstring). Needs inputs prepared in /tmp/bt: allwords.json (pdftotext -bbox per page), F.json, feeder_pts.json, rows.json (from the E202 Bluebeam markups). Python: pymupdf.
+# Experimental reader (stores route points for pair detection). Needs inputs in /tmp/bt; see docstring.
 """Experimental conduit-run reader for a multi-page plan set (one area broken into pages).
  1. registers pages 2-5 (2x segments) onto the overall sheet using grid-line labels
  2. merges colored linework from all pages into one network per pipe color (no T-joins; bends = L-corners; gaps = passes under)
@@ -233,10 +233,10 @@ for fid,info in F.items():
                 cov=sum(1 for q in anc if dist_to_poly(q,pts)<40)/len(anc) if anc else 0.5
                 ratio=tot/max(straight,1)
                 score=cov*3 - (da_+db_)/100 - 2*max(0,ratio-1.3) - 0.02*bends(pts)
-                cands.append((score,c,tot+da_+db_,cov,False))
+                cands.append((score,c,tot+da_+db_,cov,False,pts))
     if not cands: why['no route']+=1; continue
     cands.sort(reverse=True); best=cands[0]
-    res.append(dict(id=fid,ft=round(best[2]*FEET,1),hand=hand,color=best[1],cov=best[3],bridged=best[4],kind=kind,ncand=len(cands)))
+    res.append(dict(id=fid,ft=round(best[2]*FEET,1),hand=hand,color=best[1],cov=best[3],bridged=best[4],kind=kind,ncand=len(cands),pts=[(round(p[0],1),round(p[1],1)) for p in best[5][::4]]+[(round(best[5][-1][0],1),round(best[5][-1][1],1))]))
 print('attempted',len([1 for f in F if (rows[f]['ft'] or 99)>=10]),'routed',len(res),dict(why))
 json.dump([{'id':r['id'],'ft':r['ft']} for r in res],open('/tmp/bt/rauto.json','w')); json.dump([{'id':r['id'],'ft':r['hand']} for r in res],open('/tmp/bt/rref.json','w')); json.dump(res,open('/tmp/bt/rres.json','w'))
 print('end points from:',dict(collections.Counter(r['kind'] for r in res)),'| bridged:',sum(r['bridged'] for r in res),'| anchors >=50%:',sum(1 for r in res if r['cov']>=0.5))
