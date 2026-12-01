@@ -46,6 +46,7 @@ import { findTags, guessTags, looksLikeScheduleSheet } from "./lib/textauto";
 import { isCountable, parseLegend, shortName, type LegendEntry } from "./lib/legendsyms";
 import { attachLabels, circuitSummary, panelSpots } from "./lib/devlabels";
 import { proposeRuns } from "./lib/autopipe";
+import { labelText, placeLabels, splitId } from "./lib/idlabels";
 import { applySpecToLabel, parseSpecs, type SpecRules } from "./lib/specs";
 import type { Raster } from "./lib/rasterfill";
 import { findMatchesTpl, templateFrom, trimTemplate } from "./lib/automatch";
@@ -1187,6 +1188,32 @@ export function App() {
     setBusy(false);
   };
 
+  /** Adds a callout label ("F1220 - 473 ft") with a leader touching each measured length on this page, kept clear of sheet text and of each other. */
+  const idLabels = async () => {
+    if (!doc) return;
+    const fpu = t.feetPerUnit[page];
+    if (!fpu) { say("Set the scale on this sheet first so lengths can be read."); return; }
+    const runs = t.measurements.filter((m) => m.page === page && m.kind === "length" && m.shape !== "callout" && m.pts.length >= 2 && m.label.trim());
+    if (!runs.length) { say("There are no measured, named lengths on this sheet to label."); return; }
+    let boxes: TBox[] = []; try { boxes = await pageBoxes(page); } catch { /* no text layer */ }
+    const items = runs.map((m) => ({ m, ft: quantity(m, fpu) ?? 0, ...splitId(m.label) }));
+    // parallel runs (same base ID, A/B suffix, same length) share one label
+    const groups = new Map<string, typeof items>();
+    for (const it of items) { const k = it.suffix ? `${it.base}|${Math.round(it.ft)}` : it.m.id; groups.set(k, [...(groups.get(k) ?? []), it]); }
+    const list = [...groups.values()].map((g) => ({ g, text: labelText(g.map((i) => ({ id: i.m.label.trim(), ft: i.ft }))), pts: g[0]!.m.pts }));
+    const obstacles = boxes.map((b) => ({ x0: b.x, y0: b.y, x1: b.x + b.w, y1: b.y + b.h }));
+    const existing = t.measurements.filter((m) => m.page === page && m.shape === "callout").flatMap((m) => m.pts.slice(1).map((p) => ({ x0: p.x, y0: p.y, x1: p.x + 120, y1: p.y + 16 })));
+    const placed = placeLabels(list.map((l) => ({ text: l.text, pts: l.pts })), [...obstacles, ...existing], { fontSize: 11 });
+    apply((x) => {
+      const r = ensureLayer(x, "Conduit ID labels", "#ef4444");
+      const add: Measurement[] = [];
+      placed.forEach((pl, i) => { if (pl) add.push({ id: newId("m"), layerId: r.layerId, kind: "markup", shape: "callout", page, label: list[i]!.text, text: list[i]!.text, pts: [pl.tip, { x: pl.box.x0, y: pl.box.y0 }], color: "#ef4444", lineWidth: 1 } as Measurement); });
+      return { ...r.takeoff, measurements: [...r.takeoff.measurements, ...add] };
+    });
+    const miss = placed.filter((p) => !p).length;
+    say(`Labelled ${placed.length - miss} of ${list.length} run(s) on this sheet. ${miss ? `${miss} had no free spot; zoom in and add those by hand.` : "Each leader touches its run."} Undo (Ctrl+Z) removes them.`);
+  };
+
   type AtkEntry = LegendEntry & { page: number; sel: boolean; name: string };
   type AtkResult = { rows: { name: string; count: number; note?: string }[]; circuits: { panel: string; circuit: number; devices: number }[]; unlabeled: number; runs: number; runUnits: number; noPanel: string[]; unscaled: number[]; notes: string[] };
   const [atk, setAtk] = useState<{ entries: AtkEntry[]; pages: string; specs: SpecRules | null; specName: string; useSpec: boolean; conduit: string; result: AtkResult | null } | null>(null);
@@ -1349,6 +1376,7 @@ export function App() {
       case "export:pdf": void exportPdf(); break;
       case "export:pdflayers": void exportPdf(true); break;
       case "autotags": void autoTags(); break;
+      case "idlabels": void idLabels(); break;
       case "autotakeoff": setRightTab("autotk"); break;
       case "import:annots": void importAnnots(); break;
       case "export:preconexa": exportPreconexa(); break;
@@ -1514,6 +1542,7 @@ export function App() {
       { label: "Export PDF with switchable layers…", disabled: !doc || busy, onClick: () => run("export:pdflayers") },
       { label: "Auto takeoff: legend symbols, circuits, runs and specs…", disabled: !doc, onClick: () => run("autotakeoff") },
       { label: "Auto-count tags from the sheet text…", disabled: !doc || busy, onClick: () => run("autotags") },
+      { label: "Label measured runs with IDs and lengths (this sheet)", disabled: !doc || busy, onClick: () => run("idlabels") },
       { label: "Project pipe footage", disabled: !doc, onClick: () => setRightTab("pipe") },
       { label: "Import markups already in this PDF", disabled: !doc || busy, onClick: () => run("import:annots") },
       { label: "Send to Preconexa", disabled: !doc, onClick: () => run("export:preconexa") },
@@ -1582,7 +1611,7 @@ export function App() {
     { id: "xpc", label: "Send to Preconexa", run: () => run("export:preconexa") },
     { id: "xpf", label: "Save Preconexa file (JSON)", run: () => run("export:preconexa-file") },
     { id: "ocr", label: "Read this scanned sheet (OCR)", run: () => run("ocr:page") },
-    { id: "autotakeoff", label: "Auto takeoff: legend symbols, circuits, runs and specs", run: () => run("autotakeoff") }, { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
+    { id: "autotakeoff", label: "Auto takeoff: legend symbols, circuits, runs and specs", run: () => run("autotakeoff") }, { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "idlabels", label: "Label measured runs with IDs and lengths", run: () => run("idlabels") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
     { id: "cp", label: "Copy selected markups to other pages (same spot)", run: () => run("copy:pages") }, { id: "cmp", label: "Compare with an older revision", run: () => run("compare:open") },
     { id: "ext", label: "Extract pages to a new PDF", run: () => run("doc:extract") }, { id: "dpg", label: "Delete pages (new PDF)", run: () => run("doc:delete") }, { id: "rot", label: "Rotate pages (new PDF)", run: () => run("doc:rotate") },
     { id: "mrg", label: "Merge another PDF", run: () => run("doc:merge") }, { id: "hdr", label: "Add header / footer / page numbers", run: () => run("doc:stamp") },
