@@ -36,6 +36,7 @@ import { annotationsToMarkups, importSummary } from "./lib/pdfannots";
 import type { RawAnnot } from "./lib/pdfannots";
 import { toPreconexaJson } from "./lib/exportjson";
 import { EMBED_MESSAGE, READY_MESSAGE, acceptOpenMessage, appOrigin, parentOrigin } from "./lib/embed";
+import { exportEverything, restoreEverything } from "./lib/backup";
 import { askToKeep, hasPdf, itemCount, keyFor, listSaved, loadPdf, loadTakeoff as loadSaved, removeSaved, savePdf, saveTakeoff } from "./lib/library";
 import type { JobLink, SavedEntry } from "./lib/library";
 import { isEmptyTitleBlock, mergeTitleBlocks, readTitleBlock } from "./lib/titleblock";
@@ -264,6 +265,19 @@ export function App() {
   const refreshRecent = async () => {
     const l = await listSaved();
     setRecent(await Promise.all(l.slice(0, 30).map(async (x) => ({ ...x, pdf: await hasPdf(x.key) }))));
+  };
+  const restoreIn = useRef<HTMLInputElement>(null);
+  const backupAll = async (withPrints: boolean) => {
+    const { bytes, count } = await exportEverything(withPrints);
+    if (!count) { say("Nothing saved on this device yet."); return; }
+    const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/zip" }));
+    const a = document.createElement("a"); a.href = url; a.download = `takeoff-device-backup-${new Date().toISOString().slice(0, 10)}${withPrints ? "-with-prints" : ""}.zip`; a.click(); URL.revokeObjectURL(url);
+    say(`Backed up ${count} takeoff${count === 1 ? "" : "s"}${withPrints ? " with their prints" : ""}. Keep the file somewhere safe.`);
+  };
+  const restoreFrom = async (f: File | undefined) => {
+    if (!f) return;
+    const n = await restoreEverything(new Uint8Array(await f.arrayBuffer()));
+    say(n == null ? "That file is not a takeoff backup." : `Restored ${n} takeoff${n === 1 ? "" : "s"}.`); void refreshRecent();
   };
   useEffect(() => { if (!doc) void refreshRecent(); }, [doc]);
   useEffect(() => {
@@ -2038,6 +2052,12 @@ export function App() {
               {!doc && <div style={{ padding: 32, maxWidth: 640 }}><h3 style={{ marginTop: 0 }}>Open a drawing to start</h3>
                 <button className="btn" onClick={() => fileIn.current?.click()}><Icon name="open" size={16} />Open PDF…</button>
                 <p className="muted">Scroll to zoom. Press <b>W</b> to make the wheel change pages. Press the wheel and drag (or hold Space and drag) to move the page.</p>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", margin: "10px 0" }}>
+                  <button className="btn" onClick={() => void backupAll(false)} title="Takeoffs only, small file">Back up takeoffs</button>
+                  <button className="btn" onClick={() => void backupAll(true)} title="Takeoffs and the prints saved on this device">Back up with prints</button>
+                  <button className="btn" onClick={() => restoreIn.current?.click()}>Restore a backup…</button>
+                  <input ref={restoreIn} type="file" accept=".zip" style={{ display: "none" }} onChange={(e) => { void restoreFrom(e.target.files?.[0]); e.target.value = ""; }} />
+                </div>
                 {recent.length > 0 && <div style={{ marginTop: 18 }}>
                   <h4 style={{ margin: "0 0 6px" }}>Saved on this device</h4>
                   <p className="muted" style={{ marginTop: 0 }}>Takeoffs save as you work{online ? "" : ", even offline"}. Pick one to carry on.</p>
