@@ -1,0 +1,229 @@
+import { dilate, simplify, traceContour, wallMask, type Raster } from "../rasterfill";
+import { classify, detectRegions, inferOpenings, regionsToRooms, roomsFromPlan, type Region, type TextBit } from "./detect";
+import type { Pt, Room, RoomType } from "./types";
+
+/**
+ * Label-anchored room finding. A room label on the plan ("KITCHEN", "PRIMARY BEDROOM") says a room is there and roughly where, so every label
+ * starts a room and the rooms grow outward at the same speed until they meet a wall or each other. The outside of the house is one more
+ * competitor, so a doorway or an open porch hands the leak to "outside" instead of turning the whole envelope into one big room.
+ *
+ * Walls on a real print are the heavy strokes. Dimension chains, dashed outlines, fixtures and lettering are thin, so walls are taken from an
+ * opening of the ink (erode then dilate) when that leaves a believable amount of wall, and from all the ink otherwise.
+ */
+
+export type Seed = { x: number; y: number; type: RoomType; text: string };
+
+const erode = (m: Uint8Array, w: number, h: number, r: number): Uint8Array => {
+  const inv = new Uint8Array(m.length); for (let i = 0; i < m.length; i++) inv[i] = m[i] ? 0 : 1;
+  const d = dilate(inv, w, h, r); for (let i = 0; i < d.length; i++) d[i] = d[i] ? 0 : 1; return d;
+};
+
+const count = (m: Uint8Array) => { let c = 0; for (let i = 0; i < m.length; i++) if (m[i]) c++; return c; };
+
+/** Words that sit on a plan next to a room name but are not rooms (fixtures, appliances, notes). */
+const NOT_ROOMS = /\b(shower|tub|bathing|toilet|washer|dryer|vanity|lav|sink|range|oven|fridge|refrigerator|dishwasher|archer|acrylic|door|glass|above|raised|portion|attic|access|outline|room above|ceiling|vaulted|truss(es)?|down|up|countertop|pot|filler|island|detail|ref)\b/i;
+
+/** Group the words of a page into labels: neighbours on one line, or stacked one line under another, belong together. Needs word sizes. */
+export function labelClusters(texts: TextBit[]): { str: string; x: number; y: number }[] {
+  const t = texts.filter((b) => b.str.trim());
+  const n = t.length, parent = t.map((_, i) => i);
+  const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const hOf = (b: TextBit) => b.h ?? 12, wOf = (b: TextBit) => b.w ?? b.str.length * (b.h ?? 12) * 0.6;
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    const a = t[i], b = t[j], h = Math.max(hOf(a), hOf(b));
+    if (Math.abs(hOf(a) - hOf(b)) > h * 0.35) continue; // same lettering size
+    const dy = Math.abs(a.y - b.y), dx = Math.abs(a.x - b.x);
+    const gap = dx - (wOf(a) + wOf(b)) / 2;
+    const sameLine = dy < h * 0.6 && gap < h * 1.6;
+    const stacked = dy > h * 0.6 && dy < h * 2.1 && dx < Math.max(wOf(a), wOf(b)) * 0.75;
+    if (sameLine || stacked) parent[find(i)] = find(j);
+  }
+  const groups = new Map<number, TextBit[]>();
+  t.forEach((b, i) => { const r = find(i); (groups.get(r) ?? groups.set(r, []).get(r)!).push(b); });
+  const out: { str: string; x: number; y: number }[] = [];
+  for (const g of groups.values()) {
+    if (g.length > 5) continue; // a paragraph of notes, not a label
+    g.sort((a, b) => (Math.abs(a.y - b.y) < hOf(a) * 0.6 ? a.x - b.x : a.y - b.y));
+    out.push({ str: g.map((b) => b.str.trim()).join(" "), x: g.reduce((s, b) => s + b.x, 0) / g.length, y: g.reduce((s, b) => s + b.y, 0) / g.length });
+  }
+  return out;
+}
+
+/** The labels on a page that name a room, with the point each one starts from. */
+export function roomSeeds(texts: TextBit[]): Seed[] {
+  const seeds: Seed[] = [];
+  for (const c of labelClusters(texts)) {
+    if (c.str.length > 40 || NOT_ROOMS.test(c.str)) continue;
+    const k = classify(c.str);
+    if (k) seeds.push({ x: c.x, y: c.y, type: k.type, text: c.str });
+  }
+  return seeds;
+}
+
+export type GrowOpts = { doorPx: number; wallOpenPx: number; envPx?: number; speckPx?: number; minAreaPx: number; maxAreaPx: number; threshold?: number; simplifyEps?: number };
+export type GrowResult = { regions: (Region & { seed: number })[]; walls: Uint8Array; heavy: boolean; claimed: Uint8Array };
+
+/** Opening: drop every stroke thinner than 2r+1 pixels. */
+const open = (m: Uint8Array, w: number, h: number, r: number) => dilate(erode(m, w, h, r), w, h, r);
+
+/** Drop ink blobs smaller than `minPx` across: lettering, dimension digits and arrowheads that survive the opening are not walls. */
+export function dropSpecks(m: Uint8Array, w: number, h: number, minPx: number): Uint8Array {
+  const out = m.slice(), seen = new Uint8Array(m.length), stack = new Int32Array(m.length);
+  for (let s = 0; s < m.length; s++) {
+    if (!m[s] || seen[s]) continue;
+    let sp = 0, x0 = w, y0 = h, x1 = 0, y1 = 0; const members: number[] = [];
+    stack[sp++] = s; seen[s] = 1;
+    while (sp) {
+      const i = stack[--sp], x = i % w, y = (i - x) / w; members.push(i);
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue; const nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        const j = ny * w + nx; if (m[j] && !seen[j]) { seen[j] = 1; stack[sp++] = j; }
+      }
+    }
+    if (Math.max(x1 - x0, y1 - y0) < minPx) for (const i of members) out[i] = 0;
+  }
+  return out;
+}
+
+export function wallsOf(img: Raster, wallOpenPx: number, threshold = 170, minSpanPx = 0): { walls: Uint8Array; heavy: boolean } {
+  const all = wallMask(img, threshold);
+  if (wallOpenPx < 1) return { walls: all, heavy: false };
+  let hv = open(all, img.w, img.h, wallOpenPx);
+  if (minSpanPx > 0) hv = dropSpecks(hv, img.w, img.h, minSpanPx);
+  const a = count(all), b = count(hv);
+  // thin single-line walls vanish under the opening; only trust the heavy mask when it keeps a real share of the ink
+  return b > 200 && b >= a * 0.12 ? { walls: hv, heavy: true } : { walls: all, heavy: false };
+}
+
+export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
+  const { w, h } = img, n = w * h;
+  const { walls, heavy } = wallsOf(img, o.wallOpenPx, o.threshold ?? 170, o.speckPx ?? 0);
+  const Rbig = Math.max(1, Math.round(o.doorPx / 2));
+  const q = new Int32Array(n), L = new Int16Array(n);
+  const nbrs = (i: number, x: number) => [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i >= w ? i - w : -1, i < n - w ? i + w : -1];
+
+  // the outside: whatever the border reaches once the walls are closed by a few feet, so a window gap in an outside wall is not a way out
+  let env = walls;
+  if (o.envPx && o.envPx > 0) {
+    // close on a padded copy: a tight crop leaves less than the closing radius of paper around the house, and the outside would be filled in
+    const pad = o.envPx + 2, pw = w + 2 * pad, ph = h + 2 * pad, big = new Uint8Array(pw * ph);
+    for (let y = 0; y < h; y++) big.set(walls.subarray(y * w, y * w + w), (y + pad) * pw + pad);
+    const closedBig = erode(dilate(big, pw, ph, o.envPx), pw, ph, o.envPx);
+    env = new Uint8Array(n);
+    for (let y = 0; y < h; y++) env.set(closedBig.subarray((y + pad) * pw + pad, (y + pad) * pw + pad + w), y * w);
+  }
+  const outside = new Uint8Array(n);
+  { let t = 0; const add = (c: number) => { if (!env[c] && !outside[c]) { outside[c] = 1; q[t++] = c; } };
+    for (let x = 0; x < w; x++) { add(x); add((h - 1) * w + x); } for (let y = 0; y < h; y++) { add(y * w); add(y * w + w - 1); }
+    for (let hd = 0; hd < t; hd++) { const i = q[hd], x = i % w; for (const j of nbrs(i, x)) if (j >= 0 && !env[j] && !outside[j]) { outside[j] = 1; q[t++] = j; } } }
+
+  const claimed = new Uint8Array(n);
+  const regions: (Region & { seed: number })[] = [];
+  let pending = seeds.map((_, i) => i);
+  // big doorway radius first so a doorway cannot join two rooms; then smaller radii for the small rooms the big one erased (a W/C, a closet)
+  const tiers = [...new Set([Rbig, Math.max(1, Math.round(Rbig * 0.28)), Math.max(1, Math.round(Rbig * 0.09))])];
+  for (const R of tiers) {
+    if (!pending.length) break;
+    const blocked = new Uint8Array(n); const near = dilate(claimed, w, h, 1);
+    for (let i = 0; i < n; i++) blocked[i] = walls[i] | near[i];
+    const closed = dilate(blocked, w, h, R);
+    const free = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h && !closed[y * w + x] && !outside[y * w + x];
+    const start = new Map<number, number>();
+    for (const si of pending) {
+      const sx = Math.round(seeds[si].x), sy = Math.round(seeds[si].y); let hit = -1;
+      for (let r = 0; r <= R * 2 + 6 && hit < 0; r++) for (let dy = -r; dy <= r && hit < 0; dy++) for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue; if (free(sx + dx, sy + dy)) { hit = (sy + dy) * w + sx + dx; break; }
+      }
+      if (hit >= 0) start.set(si, hit);
+    }
+    // labels of one kind in one unbroken space name one room (WASHER and DRYER beside LAUNDRY)
+    const placed: number[] = []; const typeSeen = new Map<RoomType, Uint8Array>();
+    for (const si of pending) {
+      const c = start.get(si); if (c === undefined) continue;
+      const t = seeds[si].type; let vis = typeSeen.get(t);
+      if (vis && vis[c]) continue;
+      if (!vis) { vis = new Uint8Array(n); typeSeen.set(t, vis); }
+      let tl = 0; q[tl++] = c; vis[c] = 1;
+      for (let hd = 0; hd < tl; hd++) { const i = q[hd], x = i % w; for (const j of nbrs(i, x)) if (j >= 0 && !closed[j] && !vis[j]) { vis[j] = 1; q[tl++] = j; } }
+      placed.push(si);
+    }
+    typeSeen.clear();
+    if (!placed.length) continue;
+    L.fill(-1);
+    let head = 0, tail = 0;
+    placed.forEach((si, k) => { const c = start.get(si)!; L[c] = k + 1; q[tail++] = c; });
+    for (let i = 0; i < n; i++) if (outside[i]) L[i] = 0;
+    const spread = (block: Uint8Array, maxDepth: number) => {
+      let layerEnd = tail, depth = 0;
+      while (head < tail && depth < maxDepth) {
+        while (head < layerEnd) {
+          const i = q[head++], x = i % w, id = L[i];
+          if (x > 0 && !block[i - 1] && L[i - 1] < 0) { L[i - 1] = id; q[tail++] = i - 1; }
+          if (x < w - 1 && !block[i + 1] && L[i + 1] < 0) { L[i + 1] = id; q[tail++] = i + 1; }
+          if (i >= w && !block[i - w] && L[i - w] < 0) { L[i - w] = id; q[tail++] = i - w; }
+          if (i < n - w && !block[i + w] && L[i + w] < 0) { L[i + w] = id; q[tail++] = i + w; }
+        }
+        layerEnd = tail; depth++;
+      }
+    };
+    spread(closed, 1 << 30);
+    // give back the margin the doorway closing ate (square closing, so a corner is up to twice R away by 4-connected steps). Rooms only.
+    head = 0; tail = 0;
+    for (let i = 0; i < n; i++) if (L[i] > 0) q[tail++] = i;
+    spread(blocked, 2 * R + 4);
+
+    const done = new Set<number>();
+    placed.forEach((si, k) => {
+      const id = k + 1; let x0 = w, y0 = h, x1 = 0, y1 = 0, areaPx = 0;
+      for (let i = 0; i < n; i++) if (L[i] === id) { const x = i % w, y = (i - x) / w; areaPx++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      if (areaPx < o.minAreaPx || areaPx > o.maxAreaPx) return;
+      const pad = 2, bx0 = Math.max(0, x0 - pad), by0 = Math.max(0, y0 - pad), bx1 = Math.min(w - 1, x1 + pad), by1 = Math.min(h - 1, y1 + pad);
+      const cw = bx1 - bx0 + 1, ch = by1 - by0 + 1; let m = new Uint8Array(cw * ch);
+      for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) if (L[(y + by0) * w + x + bx0] === id) m[y * cw + x] = 1;
+      // trim thin spurs left where the territory leaked a little way down a doorway
+      const trim = Math.max(1, Math.round(R * 0.4));
+      m = dilate(erode(m, cw, ch, trim), cw, ch, trim);
+      const ring = simplify(traceContour(m, cw, ch), o.simplifyEps ?? Math.max(2, Math.round(Rbig * 0.06)));
+      if (ring.length < 3) return;
+      for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) if (m[y * cw + x]) claimed[(y + by0) * w + x + bx0] = 1;
+      regions.push({ poly: ring.map((p) => ({ x: p.x + bx0, y: p.y + by0 })), areaPx, bbox: { x0: bx0, y0: by0, x1: bx1, y1: by1 }, radiusPx: R, seed: si });
+      done.add(si);
+    });
+    pending = pending.filter((si) => !done.has(si) && !placed.includes(si));
+  }
+  return { regions, walls, heavy, claimed };
+}
+
+/** The part of a sheet that holds the floor plan: the biggest cluster of room labels, plus a margin for the walls and dimension strings.
+ *  A sheet often carries a second, larger drawing (a kitchen detail) whose labels would otherwise pull the plan area across the page. Page units. */
+export function planArea(texts: TextBit[], marginPu: number, linkPu: number): { x0: number; y0: number; x1: number; y1: number } | null {
+  const seeds = roomSeeds(texts); if (!seeds.length) return null;
+  const parent = seeds.map((_, i) => i); const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  for (let i = 0; i < seeds.length; i++) for (let j = i + 1; j < seeds.length; j++) if (Math.hypot(seeds[i].x - seeds[j].x, seeds[i].y - seeds[j].y) < linkPu) parent[find(i)] = find(j);
+  const groups = new Map<number, Seed[]>(); seeds.forEach((s, i) => { const r = find(i); (groups.get(r) ?? groups.set(r, []).get(r)!).push(s); });
+  const best = [...groups.values()].sort((a, b) => b.length - a.length)[0];
+  return { x0: Math.min(...best.map((s) => s.x)) - marginPu, y0: Math.min(...best.map((s) => s.y)) - marginPu, x1: Math.max(...best.map((s) => s.x)) + marginPu, y1: Math.max(...best.map((s) => s.y)) + marginPu };
+}
+
+/**
+ * Rooms for one rendered floor plan. Label-anchored growth first (every room label starts a room); then closed spaces that carry no label
+ * (halls, closets) are picked up with the closed-shape method over what is left. Falls back to the closed-shape method alone when the plan has
+ * fewer than two room labels. `origin` is where the raster's top-left sits on the sheet, in feet.
+ */
+export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number, opts: { minSqFt?: number; maxSqFt?: number; doorFt?: number; origin?: Pt } = {}): { rooms: Room[]; labelled: number } {
+  const origin = opts.origin ?? { x: 0, y: 0 };
+  const seeds = roomSeeds(texts);
+  const shift = (rooms: Room[]) => (origin.x || origin.y ? rooms.map((r) => ({ ...r, poly: r.poly.map((p) => ({ x: p.x + origin.x, y: p.y + origin.y })) })) : rooms);
+  if (seeds.length < 2) return { rooms: shift(roomsFromPlan(img, texts, feetPerPx, opts).rooms), labelled: 0 };
+  const ppf = 1 / feetPerPx, pxPerSqFt = ppf * ppf, door = opts.doorFt ?? 3.4;
+  const px = (ft: number) => Math.max(1, Math.round(ft * ppf));
+  const g = growRooms(img, seeds, { doorPx: px(door), wallOpenPx: Math.max(1, Math.round(0.0185 * ppf)), envPx: px(4), speckPx: px(1.2), minAreaPx: Math.round((opts.minSqFt ?? 8) * pxPerSqFt), maxAreaPx: Math.round((opts.maxSqFt ?? 2500) * pxPerSqFt) });
+  const taken = new Uint8Array(img.w * img.h); const dil = dilate(g.claimed, img.w, img.h, 2);
+  for (let i = 0; i < taken.length; i++) taken[i] = dil[i];
+  // the outside of the house stays outside: block everything the border reaches in the same wall mask
+  const leftovers = detectRegions(img, { radiiPx: [...new Set([door / 3.4, 0.45, 0.12].map(px))], minAreaPx: Math.round(10 * pxPerSqFt), maxAreaPx: Math.round(300 * pxPerSqFt), walls: g.walls, taken });
+  const regions: Region[] = [...g.regions, ...leftovers];
+  const forced = [...g.regions.map((r) => { const s = seeds[r.seed]; const k = classify(s.text); return k ? { type: k.type, name: k.name } : undefined; }), ...leftovers.map(() => undefined)];
+  return { rooms: inferOpenings(regionsToRooms(regions, texts, feetPerPx, forced, origin)), labelled: g.regions.length };
+}

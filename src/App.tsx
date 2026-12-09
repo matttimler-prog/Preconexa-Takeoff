@@ -6,7 +6,8 @@ import { ToolChestPanel } from "./components/ToolChestPanel";
 import { Icon } from "./components/Icons";
 import type { IconName } from "./components/Icons";
 import { useResi } from "./components/Resi";
-import { eraseBoxes, roomsFromPlan } from "./lib/resi/detect";
+import { eraseBoxes } from "./lib/resi/detect";
+import { planArea, roomsFromSheet } from "./lib/resi/grow";
 import type { AiMessage } from "./lib/resi/aiops";
 import { MenuBar } from "./components/MenuBar";
 import type { Menu } from "./components/MenuBar";
@@ -1973,11 +1974,32 @@ export function App() {
     window.parent.postMessage({ type: AI_REQUEST, id, messages }, po);
   });
   const detectRooms = async () => {
-    const { raster, s } = await renderRaster(page);
+    // Walk the room labels first: they say where the floor plan is on a busy sheet (a detail drawing at another scale sits beside it) and
+    // where each room starts. The plan area is then redrawn at a sharp scale so thin lines and heavy walls can be told apart.
     const boxes = await pageBoxes(page);
-    const texts = boxes.map((b) => ({ str: b.str, x: (b.x + b.w / 2) * s, y: (b.y + b.h / 2) * s }));
+    const ft = fpu ?? 1;
+    const asText = (b: { str: string; x: number; y: number; w: number; h: number }) => ({ str: b.str, x: b.x + b.w / 2, y: b.y + b.h / 2, w: b.w, h: b.h });
+    const area = planArea(boxes.map(asText), 12 / ft, 45 / ft);
+    if (area) {
+      const p = await doc!.getPage(page), base = p.getViewport({ scale: 1 });
+      const x0 = Math.max(0, area.x0), y0 = Math.max(0, area.y0), x1 = Math.min(base.width, area.x1), y1 = Math.min(base.height, area.y1);
+      const s = Math.min(54 * ft, 3600 / Math.max(x1 - x0, y1 - y0), 4);
+      const vp = p.getViewport({ scale: s });
+      const c = document.createElement("canvas"); c.width = Math.ceil((x1 - x0) * s); c.height = Math.ceil((y1 - y0) * s);
+      const cx = c.getContext("2d"); if (!cx) throw new Error("no canvas");
+      cx.fillStyle = "#fff"; cx.fillRect(0, 0, c.width, c.height);
+      await p.render({ canvasContext: cx, viewport: vp, transform: [1, 0, 0, 1, -x0 * s, -y0 * s] }).promise;
+      const im = cx.getImageData(0, 0, c.width, c.height);
+      const inside = boxes.filter((b) => b.x + b.w > x0 && b.x < x1 && b.y + b.h > y0 && b.y < y1);
+      const px = inside.map((b) => ({ x: (b.x - x0) * s, y: (b.y - y0) * s, w: b.w * s, h: b.h * s }));
+      const clean = eraseBoxes({ w: im.width, h: im.height, data: im.data }, px);
+      const texts = inside.map((b) => ({ str: b.str, x: (b.x + b.w / 2 - x0) * s, y: (b.y + b.h / 2 - y0) * s, w: b.w * s, h: b.h * s }));
+      return roomsFromSheet(clean, texts, ft / s, { origin: { x: x0 * ft, y: y0 * ft } }).rooms;
+    }
+    const { raster, s } = await renderRaster(page);
+    const texts = boxes.map((b) => ({ str: b.str, x: (b.x + b.w / 2) * s, y: (b.y + b.h / 2) * s, w: b.w * s, h: b.h * s }));
     const clean = eraseBoxes(raster, boxes.map((b) => ({ x: b.x * s, y: b.y * s, w: b.w * s, h: b.h * s })));
-    return roomsFromPlan(clean, texts, (fpu ?? 1) / s).rooms;
+    return roomsFromSheet(clean, texts, ft / s).rooms;
   };
   const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, embedded: !!parentOrigin(window, window, document.referrer), askAI, projectName: fileName.replace(/\.pdf$/i, "") });
 

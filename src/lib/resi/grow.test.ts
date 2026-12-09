@@ -1,0 +1,86 @@
+import { describe, expect, it } from "vitest";
+import type { Raster } from "../rasterfill";
+import { area } from "./geom";
+import { growRooms, labelClusters, planArea, roomSeeds, roomsFromSheet } from "./grow";
+import type { TextBit } from "./detect";
+
+/** 10 px per foot. Walls are 5 px black bars, thin lines are 1 px, doors and windows are gaps. */
+function plan(W: number, H: number, ink: [number, number, number, number][], gaps: [number, number, number, number][] = []): Raster {
+  const data = new Uint8ClampedArray(W * H * 4).fill(255);
+  const fill = (x0: number, y0: number, x1: number, y1: number, v: number) => { for (let y = Math.max(0, y0); y < Math.min(H, y1); y++) for (let x = Math.max(0, x0); x < Math.min(W, x1); x++) { const i = (y * W + x) * 4; data[i] = data[i + 1] = data[i + 2] = v; } };
+  for (const r of ink) fill(...r, 0);
+  for (const r of gaps) fill(...r, 255);
+  return { w: W, h: H, data };
+}
+const T = 5;
+const box = (x0: number, y0: number, x1: number, y1: number): [number, number, number, number][] => [[x0, y0, x1, y0 + T], [x0, y1 - T, x1, y1], [x0, y0, x0 + T, y1], [x1 - T, y0, x1, y1]];
+const word = (str: string, x: number, y: number): TextBit => ({ str, x, y, w: str.length * 7, h: 10 });
+
+// living (left top), kitchen (right top), bedroom 1 (left bottom), bath, bedroom 2, and a 5 ft closet inside bedroom 1
+const walls: [number, number, number, number][] = [
+  ...box(20, 20, 420, 320),
+  [217, 20, 222, 320], [20, 167, 420, 172], [317, 170, 322, 320],
+  [20, 267, 70, 272], [67, 267, 72, 320],
+];
+const gaps: [number, number, number, number][] = [
+  [215, 60, 224, 90], [40, 165, 70, 174], [340, 165, 370, 174], [215, 230, 224, 260], [65, 280, 74, 310],
+  [150, 18, 200, 27], // a 5 ft window gap in the outside wall of the living room
+];
+// things that are not walls: a dimension line through the living room, dimension digits, a note in the kitchen
+const noise: [number, number, number, number][] = [[25, 100, 215, 101], [100, 95, 106, 101], [300, 60, 304, 64]];
+const texts: TextBit[] = [word("LIVING", 120, 120), word("KITCHEN", 320, 120), word("BEDROOM", 80, 200), word("1", 120, 200), word("BATH", 270, 245), word("BEDROOM", 370, 245), word("2", 410, 245), word("CLOSET", 45, 295)];
+const img = plan(440, 340, [...walls, ...noise], gaps);
+const sf = (poly: { x: number; y: number }[]) => area(poly.map((p) => ({ x: p.x * 0.1, y: p.y * 0.1 })));
+
+describe("labels", () => {
+  it("joins the words of one label and keeps the number", () => {
+    const c = labelClusters(texts).map((x) => x.str);
+    expect(c).toContain("BEDROOM 1"); expect(c).toContain("BEDROOM 2"); expect(c).toContain("LIVING");
+  });
+  it("ignores fixture and note text", () => {
+    const s = roomSeeds([word("DOG", 10, 10), word("SHOWER", 50, 10), word("WASHER", 10, 80), word("PRIMARY", 10, 150), word("BATH", 55, 150), word("W/C", 10, 220)]);
+    expect(s.map((x) => x.type).sort()).toEqual(["bath", "halfbath"]);
+  });
+  it("picks the cluster with most rooms as the plan area, not a lone label far away", () => {
+    const a = planArea([word("KITCHEN", 100, 100), word("BEDROOM", 300, 100), word("BATH", 200, 300), word("KITCHEN", 3000, 100)], 50, 600);
+    expect(a!.x1).toBeLessThan(1000);
+  });
+});
+
+describe("growRooms", () => {
+  const seeds = roomSeeds(texts);
+  const g = growRooms(img, seeds, { doorPx: 34, wallOpenPx: 1, envPx: 40, speckPx: 12, minAreaPx: 800, maxAreaPx: 250000 });
+  const byName = (t: string) => g.regions.find((r) => seeds[r.seed].text.startsWith(t));
+  it("starts a room from every label, closet included", () => expect(g.regions.length).toBe(6));
+  it("uses the heavy strokes as walls", () => expect(g.heavy).toBe(true));
+  it("fills each room to its walls (living is 19.2 x 14.2 ft)", () => {
+    expect(sf(byName("LIVING")!.poly)).toBeGreaterThan(272 * 0.93);
+    expect(sf(byName("LIVING")!.poly)).toBeLessThan(272 * 1.03);
+  });
+  it("a window gap, a dimension line and a note do not change the room", () => {
+    const living = byName("LIVING")!;
+    expect(living.bbox.y0).toBeGreaterThan(14); // stopped at the wall line, did not walk out of the window
+    expect(living.bbox.y1).toBeLessThan(176); // may enter the door gap, never the next room
+  });
+  it("finds the small closet the doorway closing erased", () => {
+    const c = byName("CLOSET")!; expect(sf(c.poly)).toBeGreaterThan(18); expect(sf(c.poly)).toBeLessThan(30);
+  });
+  it("nothing is claimed outside the house", () => {
+    const outside = (x: number, y: number) => g.claimed[y * 440 + x];
+    for (const [x, y] of [[5, 5], [430, 330], [10, 170], [200, 10]]) expect(outside(x, y)).toBe(0);
+  });
+});
+
+describe("roomsFromSheet", () => {
+  it("names the rooms from their labels and shifts them to the sheet origin", () => {
+    const r = roomsFromSheet(img, texts, 0.1, { origin: { x: 100, y: 50 } });
+    expect(r.labelled).toBe(6);
+    expect(r.rooms.map((x) => x.name)).toEqual(expect.arrayContaining(["Living", "Kitchen", "Bedroom 1", "Bedroom 2", "Bath", "Closet"]));
+    const living = r.rooms.find((x) => x.name === "Living")!;
+    expect(Math.min(...living.poly.map((p) => p.x))).toBeGreaterThan(100);
+  });
+  it("falls back to closed shapes when the plan has fewer than two room labels", () => {
+    const r = roomsFromSheet(img, [word("LIVING", 120, 120)], 0.1);
+    expect(r.labelled).toBe(0); expect(r.rooms.length).toBeGreaterThan(3);
+  });
+});

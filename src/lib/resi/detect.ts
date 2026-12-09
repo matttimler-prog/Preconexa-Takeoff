@@ -15,10 +15,10 @@ const erode = (m: Uint8Array, w: number, h: number, r: number): Uint8Array => {
  * the closets and small rooms the big radius swallowed (their doorway now opens onto a blocked room, so they are closed).
  * Regions that touch the image border (the outside) or are too small or too big are skipped.
  */
-export function detectRegions(img: Raster, opts: { radiiPx: number[]; minAreaPx: number; maxAreaPx: number; threshold?: number; simplifyEps?: number }): Region[] {
+export function detectRegions(img: Raster, opts: { radiiPx: number[]; minAreaPx: number; maxAreaPx: number; threshold?: number; simplifyEps?: number; walls?: Uint8Array; taken?: Uint8Array }): Region[] {
   const { w, h } = img, n = w * h;
-  const walls = wallMask(img, opts.threshold ?? 170);
-  const taken = new Uint8Array(n);
+  const walls = opts.walls ?? wallMask(img, opts.threshold ?? 170);
+  const taken = opts.taken ? opts.taken.slice() : new Uint8Array(n);
   const out: Region[] = [];
   const label = new Int32Array(n), q = new Int32Array(n);
   for (const R of [...opts.radiiPx].sort((a, b) => b - a)) {
@@ -82,7 +82,7 @@ export function rectify(poly: Pt[], tol: number): Pt[] {
 
 /** Keyword table for naming rooms from the plan's own text. First match wins, so order matters. */
 const NAMES: [RegExp, RoomType][] = [
-  [/\b(powder|half\s*bath|1\/2\s*bath|wc|toilet|lav)\b/, "halfbath"],
+  [/(\b(powder|half\s*bath|1\/2\s*bath|wc|toilet|lav)\b|\bw\/c\b)/, "halfbath"],
   [/\b(master\s*bath|m\.?\s*bath|bath(room)?|ba|bth|shower|tub)\b/, "bath"],
   [/\b(kitchen|kit|kitchenette)\b/, "kitchen"],
   [/\b(dining|din|nook|breakfast|eat[\s-]*in)\b/, "dining"],
@@ -117,7 +117,7 @@ const inPoly = (p: Pt, poly: Pt[]) => {
   return c;
 };
 
-export type TextBit = { str: string; x: number; y: number };
+export type TextBit = { str: string; x: number; y: number; w?: number; h?: number };
 
 /** Paint over text boxes (pixel coordinates) so room labels and dimensions are not mistaken for walls. A label in a narrow hall would otherwise
  *  close the hall in two once the gaps are bridged. Any wall a box happens to clip is a small gap the doorway closing repairs. Works on a copy. */
@@ -132,7 +132,7 @@ export function eraseBoxes(img: Raster, rects: { x: number; y: number; w: number
 }
 
 /** Turn detected regions into rooms in feet, named from the text inside them. `feetPerPx` converts the raster to feet. */
-export function regionsToRooms(regions: Region[], texts: TextBit[], feetPerPx: number): Room[] {
+export function regionsToRooms(regions: Region[], texts: TextBit[], feetPerPx: number, forced?: ({ type: RoomType; name: string } | undefined)[], origin: Pt = { x: 0, y: 0 }): Room[] {
   const rooms: Room[] = [];
   const counts: Partial<Record<RoomType, number>> = {};
   regions.forEach((r, i) => {
@@ -140,22 +140,22 @@ export function regionsToRooms(regions: Region[], texts: TextBit[], feetPerPx: n
     const inside = texts.filter((t) => inPoly({ x: t.x, y: t.y }, poly)).sort((a, b) => a.y - b.y || a.x - b.x);
     // the first text line that names a room wins; dimension strings are ignored
     const label = inside.map((t) => t.str.trim()).filter((s) => s && !/^[\d'"\-xX\s.]+$/.test(s));
-    let found: { type: RoomType; name: string } | null = null;
+    let found: { type: RoomType; name: string } | null = forced?.[i] ?? null;
     // two different room names in one closed space means an open plan (living room and kitchen with no wall between)
     const singles: { type: RoomType; name: string }[] = [];
     for (const l of label) { const c = classify(l); if (c && !singles.some((x) => x.type === c.type)) singles.push(c); }
     let merged: string[] | undefined;
-    if (singles.length >= 2) {
+    if (!found && singles.length >= 2) {
       const lead = singles.find((x) => x.type === "kitchen") ?? singles[0];
       found = { type: lead.type, name: singles.map((x) => x.name).join(" / ") };
       merged = singles.map((x) => x.name);
-    } else {
+    } else if (!found) {
       for (let k = 0; k < label.length && !found; k++) found = classify(label[k] + (label[k + 1] ? " " + label[k + 1] : "")) ?? classify(label[k]);
     }
     const type: RoomType = found?.type ?? "other";
     counts[type] = (counts[type] ?? 0) + 1;
     const fallback = `${type === "other" ? "Room" : titleCase(type)} ${counts[type]}`;
-    const ft = rectify(poly.map((p) => ({ x: p.x * feetPerPx, y: p.y * feetPerPx })), 0.35);
+    const ft = rectify(poly.map((p) => ({ x: p.x * feetPerPx + origin.x, y: p.y * feetPerPx + origin.y })), 0.35);
     rooms.push({ id: `r${i + 1}`, name: found && found.name.length <= 40 ? found.name : fallback, type, poly: ft, openings: [], sleeping: type === "bedroom" || undefined, merged });
   });
   return rooms;
