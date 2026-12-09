@@ -1,0 +1,465 @@
+import { useMemo, useRef, useState } from "react";
+import type { ReactNode, RefObject } from "react";
+import type { Takeoff } from "../lib/takeoff";
+import type { Pt } from "../lib/measure";
+import type { Circuit, DeviceKind, Layout, Opening, Room, RoomType } from "../lib/resi/types";
+import { defaultAssumptions } from "../lib/resi/types";
+import { newLayout } from "../lib/resi/rules";
+import { applyOps, ASSUMPTION_PATHS, DEVICE_KINDS, ROOM_TYPES, unassigned, type Op } from "../lib/resi/ops";
+import { loadCalc } from "../lib/resi/loadcalc";
+import { buildDirectory, directoryText } from "../lib/resi/directory";
+import { DEVICE_LABEL, layoutOutputs, outputsCsv } from "../lib/resi/output";
+import { applyToTakeoff, isResi } from "../lib/resi/takeoffmap";
+import { buildMessages, parseReply, previewOps, type AiMessage, type Preview } from "../lib/resi/aiops";
+import { area } from "../lib/resi/geom";
+import { panelOf } from "../lib/resi/circuits";
+
+type Mode =
+  | { k: "none" } | { k: "add"; kind: DeviceKind } | { k: "room" } | { k: "trace"; pts: Pt[] }
+  | { k: "door"; kind: Opening["kind"] } | { k: "counter" } | { k: "homerun"; circuitId: string } | { k: "tie"; circuitId: string; moving?: string };
+type Tab = "rooms" | "devices" | "circuits" | "service" | "panel" | "output" | "ask" | "setup";
+
+const GLYPH: Record<DeviceKind, [string, string]> = {
+  receptacle: ["R", "#2563eb"], "receptacle-gfci": ["G", "#2563eb"], "receptacle-240": ["240", "#7c3aed"], "receptacle-weatherproof": ["WP", "#2563eb"], "receptacle-dedicated": ["D", "#7c3aed"],
+  switch: ["S", "#16a34a"], "switch-3way": ["S3", "#16a34a"], "switch-dimmer": ["Sd", "#16a34a"],
+  light: ["L", "#d97706"], "light-recessed": ["RL", "#d97706"], "light-exterior": ["EL", "#d97706"], "fan-exhaust": ["F", "#d97706"], "fan-ceiling": ["CF", "#d97706"],
+  smoke: ["SA", "#e11d48"], "smoke-co": ["SC", "#e11d48"], co: ["CO", "#e11d48"], panel: ["P", "#0891b2"], disconnect: ["DC", "#7c3aed"], junction: ["J", "#64748b"],
+  data: ["DT", "#64748b"], tv: ["TV", "#64748b"], thermostat: ["T", "#64748b"], doorbell: ["DB", "#64748b"],
+};
+const PALETTE: DeviceKind[] = ["receptacle", "receptacle-gfci", "receptacle-weatherproof", "receptacle-240", "receptacle-dedicated", "switch", "switch-3way", "switch-dimmer", "light", "light-recessed", "light-exterior", "fan-exhaust", "fan-ceiling", "smoke", "smoke-co", "co", "disconnect", "junction", "data", "tv", "thermostat", "doorbell", "panel"];
+const CIRCUIT_COLORS = ["#e11d48", "#2563eb", "#16a34a", "#d97706", "#7c3aed", "#0891b2", "#be185d", "#4d7c0f", "#b45309", "#1d4ed8"];
+
+export type ResiArgs = {
+  t: Takeoff; apply: (f: (t: Takeoff) => Takeoff) => void; page: number; fpu: number | undefined; zoom: number;
+  svgRef: RefObject<SVGSVGElement | null>; tool: string; say: (s: string) => void;
+  detectRooms: () => Promise<Room[]>; embedded: boolean; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
+};
+
+const dist = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
+function segDist(p: Pt, a: Pt, b: Pt): { d: number; t: number } {
+  const dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy || 1;
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / L2));
+  return { d: Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy)), t };
+}
+function nearestEdge(rooms: Room[], p: Pt, tol: number, only?: (r: Room) => boolean) {
+  let best: { room: Room; edge: number; offset: number; d: number } | null = null;
+  for (const r of rooms) {
+    if (only && !only(r)) continue;
+    for (let e = 0; e < r.poly.length; e++) {
+      const a = r.poly[e], b = r.poly[(e + 1) % r.poly.length], s = segDist(p, a, b);
+      if (s.d <= tol && (!best || s.d < best.d)) best = { room: r, edge: e, offset: s.t * dist(a, b), d: s.d };
+    }
+  }
+  return best;
+}
+const download = (name: string, text: string) => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" })); a.download = name; a.click(); URL.revokeObjectURL(a.href); };
+
+export function useResi(a: ResiArgs) {
+  const { t, apply, page, fpu, zoom, svgRef, say } = a;
+  const layout: Layout | null = t.resi ?? null;
+  const [mode, setMode] = useState<Mode>({ k: "none" });
+  const [tab, setTab] = useState<Tab>("rooms");
+  const [selDev, setSelDev] = useState<string | null>(null);
+  const [selCircuit, setSelCircuit] = useState<string | null>(null);
+  const [selRoom, setSelRoom] = useState<string | null>(null);
+  const [showWires, setShowWires] = useState<"selected" | "all" | "none">("selected");
+  const [busy, setBusy] = useState(false);
+  const [drag, setDrag] = useState<{ id: string; at: Pt; moved: boolean } | null>(null);
+  const [chat, setChat] = useState<{ role: "user" | "assistant"; content: string }[]>([]);
+  const [draft, setDraft] = useState("");
+  const [proposal, setProposal] = useState<{ ops: Op[]; preview: Preview; dropped: string[] } | null>(null);
+  const detected = useRef<{ key: string; rooms: Room[] } | null>(null);
+
+  const syncOn = t.measurements.some(isResi);
+  const setLayout = (next: Layout) => apply((x) => {
+    const withLayout: Takeoff = { ...x, resi: next };
+    return syncOn && fpu ? applyToTakeoff(withLayout, next, page, fpu) : withLayout;
+  });
+  const run = (ops: Op[]): Layout | null => {
+    if (!layout) return null;
+    const r = applyOps(layout, ops);
+    if (r.errors.length) say(r.errors.join(" "));
+    if (r.applied) setLayout(r.layout);
+    return r.layout;
+  };
+  const toFt = (e: { clientX: number; clientY: number }): Pt | null => {
+    const el = svgRef.current; if (!el || !fpu) return null;
+    const r = el.getBoundingClientRect();
+    return { x: ((e.clientX - r.left) / zoom) * fpu, y: ((e.clientY - r.top) / zoom) * fpu };
+  };
+  const pageToFt = (p: Pt): Pt => ({ x: p.x * (fpu ?? 1), y: p.y * (fpu ?? 1) });
+  const ftToPage = (p: Pt): Pt => ({ x: p.x / (fpu ?? 1), y: p.y / (fpu ?? 1) });
+  const tolFt = (px: number) => (px / zoom) * (fpu ?? 1);
+
+  const makeLayout = (rooms: Room[]) => setLayout(newLayout(rooms, layout?.assumptions ?? defaultAssumptions()));
+
+  async function findRooms(replace: boolean) {
+    if (!fpu) { say("Set the sheet's scale first, so rooms come out in real feet."); return; }
+    setBusy(true); say("Looking for rooms…");
+    try {
+      const key = `${page}#${fpu}`;
+      const rooms = detected.current?.key === key ? detected.current.rooms : await a.detectRooms();
+      detected.current = { key, rooms };
+      if (!rooms.length) { say("No closed rooms were found. If the walls have gaps, trace rooms by hand or draw the missing wall line."); return; }
+      if (replace) {
+        if (layout && layout.devices.some((d) => d.edited) && !confirm("Replace the rooms and rebuild the layout? Devices you added, moved or edited will be lost.")) return;
+        makeLayout(rooms); say(`Found ${rooms.length} rooms. Doors and exterior doors are guesses: check them in Rooms.`);
+      }
+      return rooms;
+    } catch { say("Could not read this page to find rooms."); } finally { setBusy(false); }
+  }
+
+  async function addRoomAt(ft: Pt) {
+    const rooms = await findRooms(false); if (!rooms) return;
+    const hit = rooms.find((r) => inside(ft, r.poly));
+    if (!hit) { say("That spot is not inside a closed space. Close the gap with a line, or trace the room."); return; }
+    if (layout?.rooms.some((r) => inside(centroidOf(hit.poly), r.poly))) { say("That room is already in the layout."); return; }
+    const id = `r${Math.max(0, ...(layout?.rooms ?? []).map((r) => Number(r.id.slice(1)) || 0)) + 1}`;
+    const room = { ...hit, id };
+    if (!layout) makeLayout([room]); else run([{ op: "addRoom", room }]);
+    setSelRoom(id); say(`Added ${room.name}.`);
+  }
+
+  // ---- plan clicks, called by the page's click handler while a mode is active ----
+  const active = mode.k !== "none" && mode.k !== "homerun" && mode.k !== "tie";
+  function onPlanClick(p: Pt) {
+    const ft = pageToFt(p);
+    if (mode.k === "add") {
+      if (!layout) { say("Make a layout first (Rooms tab)."); return; }
+      const r = run([{ op: "addDevice", kind: mode.kind, at: ft }]); if (r) setSelDev(r.devices.find((d) => d.id.startsWith("m-") && !layout.devices.some((x) => x.id === d.id))?.id ?? null); return;
+    }
+    if (mode.k === "room") { void addRoomAt(ft); return; }
+    if (mode.k === "trace") {
+      const first = mode.pts[0];
+      if (first && mode.pts.length >= 3 && dist(ft, first) < tolFt(10)) { finishTrace(mode.pts); return; }
+      setMode({ k: "trace", pts: [...mode.pts, ft] }); return;
+    }
+    if (!layout) return;
+    if (mode.k === "door") {
+      const hit = nearestEdge(layout.rooms, ft, tolFt(14)); if (!hit) { say("Click on a wall of a room."); return; }
+      const width = mode.kind === "garage-overhead" ? 16 : mode.kind === "opening" ? 6 : 3;
+      const mk = (r: Room, edge: number, offset: number): Op => ({ op: "updateRoom", roomId: r.id, patch: { openings: [...r.openings, { edge, offset: Math.max(0, Math.round((offset - width / 2) * 10) / 10), width, kind: mode.kind }] } });
+      const ops: Op[] = [mk(hit.room, hit.edge, hit.offset)];
+      if (mode.kind === "door" || mode.kind === "opening") {
+        const other = nearestEdge(layout.rooms.filter((r) => r.id !== hit.room.id), ft, 1.6);
+        if (other) ops.push(mk(other.room, other.edge, other.offset));
+      }
+      run(ops); return;
+    }
+    if (mode.k === "counter") {
+      const hit = nearestEdge(layout.rooms, ft, tolFt(14), (r) => r.type === "kitchen"); if (!hit) { say("Click a wall of the kitchen where the countertop runs."); return; }
+      const L = dist(hit.room.poly[hit.edge], hit.room.poly[(hit.edge + 1) % hit.room.poly.length]), cur = hit.room.counters ?? [];
+      const has = cur.some((c) => c.edge === hit.edge);
+      run([{ op: "updateRoom", roomId: hit.room.id, patch: { counters: has ? cur.filter((c) => c.edge !== hit.edge) : [...cur, { edge: hit.edge, from: 0, to: L }] } }]);
+      say(has ? "Counter removed from that wall." : "Counter added along that whole wall. Click again to remove."); return;
+    }
+  }
+  function finishTrace(pts: Pt[]) {
+    const n = (layout?.rooms.length ?? 0) + 1, id = `r${Math.max(n, ...(layout?.rooms ?? []).map((r) => (Number(r.id.slice(1)) || 0) + 1))}`;
+    const room: Room = { id, name: `Room ${n}`, type: "other", poly: pts, openings: [] };
+    if (!layout) makeLayout([room]); else run([{ op: "addRoom", room }]);
+    setMode({ k: "none" }); setSelRoom(id); say("Room added. Name it and set its type in Rooms.");
+  }
+
+  // ---- overlay drawn inside the page's svg ----
+  const overlay: ReactNode = useMemo(() => {
+    if (!layout || !fpu) return mode.k === "trace" && mode.pts.length && fpu ? <g pointerEvents="none"><polyline points={mode.pts.map((q) => `${q.x / fpu},${q.y / fpu}`).join(" ")} fill="none" stroke="#0891b2" strokeWidth={2 / zoom} /></g> : null;
+    const k = 1 / fpu, r = 7 / zoom, fs = 8 / zoom;
+    const pt = (p: Pt) => `${p.x * k},${p.y * k}`;
+    const devs = new Map(layout.devices.map((d) => [d.id, d]));
+    const panel = panelOf(layout);
+    const wires = layout.circuits.filter((c) => showWires === "all" || (showWires === "selected" && c.id === selCircuit));
+    const pe = (tool: string) => (tool === "select" || mode.k !== "none") ? "all" : "none";
+    const canClickDevices = mode.k === "none" || mode.k === "homerun" || mode.k === "tie";
+    return (
+      <g>
+        {layout.rooms.map((rm) => {
+          const c = centroidOf(rm.poly);
+          return (<g key={rm.id} pointerEvents="none">
+            <polygon points={rm.poly.map(pt).join(" ")} fill={rm.id === selRoom ? "#0891b233" : "#0891b210"} stroke="#0891b2" strokeWidth={1.2 / zoom} strokeDasharray={`${4 / zoom} ${3 / zoom}`} />
+            <text x={c.x * k} y={c.y * k} fontSize={fs * 1.3} textAnchor="middle" fill="#0e7490" style={{ paintOrder: "stroke" }} stroke="#fff" strokeWidth={2 / zoom}>{rm.name}</text>
+            {rm.openings.map((o, i) => { const A = rm.poly[o.edge], B = rm.poly[(o.edge + 1) % rm.poly.length], L = dist(A, B) || 1, ux = (B.x - A.x) / L, uy = (B.y - A.y) / L;
+              const p0 = { x: A.x + ux * o.offset, y: A.y + uy * o.offset }, p1 = { x: A.x + ux * (o.offset + o.width), y: A.y + uy * (o.offset + o.width) };
+              return <line key={i} x1={p0.x * k} y1={p0.y * k} x2={p1.x * k} y2={p1.y * k} stroke={o.kind === "exterior" ? "#dc2626" : o.kind === "garage-overhead" ? "#6b7280" : "#92400e"} strokeWidth={3 / zoom} />; })}
+            {rm.counters?.map((cn, i) => { const A = rm.poly[cn.edge], B = rm.poly[(cn.edge + 1) % rm.poly.length]; return <line key={`c${i}`} x1={A.x * k} y1={A.y * k} x2={B.x * k} y2={B.y * k} stroke="#7c3aed" strokeWidth={4 / zoom} strokeOpacity={0.5} />; })}
+          </g>);
+        })}
+        {wires.map((c, i) => {
+          const ids = c.deviceIds.filter((id) => devs.has(id)); if (!ids.length) return null;
+          const col = CIRCUIT_COLORS[(Number(c.id.slice(1)) || i) % CIRCUIT_COLORS.length];
+          const route: Pt[] = [panel?.at ?? devs.get(ids[0])!.at];
+          for (const id of ids) { const q = devs.get(id)!.at, p0 = route[route.length - 1]; if (p0.x !== q.x && p0.y !== q.y) route.push({ x: q.x, y: p0.y }); route.push(q); }
+          return (<g key={c.id} pointerEvents="none">
+            <polyline points={route.map(pt).join(" ")} fill="none" stroke={col} strokeWidth={1.8 / zoom} strokeOpacity={0.85} />
+            <line x1={route[0].x * k} y1={route[0].y * k} x2={route[1] ? route[1].x * k : route[0].x * k} y2={route[1] ? route[1].y * k : route[0].y * k} stroke={col} strokeWidth={3.2 / zoom} strokeDasharray={`${6 / zoom} ${3 / zoom}`} />
+          </g>);
+        })}
+        {layout.devices.map((d) => {
+          const [txt, col] = GLYPH[d.kind], at = drag?.id === d.id ? drag.at : d.at, sel = d.id === selDev;
+          const circ = layout.circuits.find((c) => c.deviceIds.includes(d.id));
+          const isHome = circ?.homeRunDeviceId === d.id;
+          const live = mode.k === "homerun" || mode.k === "tie";
+          const target = (mode.k === "homerun" || mode.k === "tie") && circ?.id === (mode as { circuitId: string }).circuitId;
+          return (
+            <g key={d.id} transform={`translate(${at.x * k},${at.y * k})`} style={{ cursor: canClickDevices ? "pointer" : "default" }}
+              pointerEvents={canClickDevices && pe(a.tool) === "all" ? "all" : "none"}
+              onPointerDown={(e) => { if (mode.k !== "none" || e.button !== 0) return; e.stopPropagation(); (e.currentTarget as Element).setPointerCapture(e.pointerId); setSelDev(d.id); setSelCircuit(circ?.id ?? null); setDrag({ id: d.id, at: d.at, moved: false }); }}
+              onPointerMove={(e) => { if (drag?.id !== d.id) return; const p = toFt(e); if (p) setDrag({ id: d.id, at: p, moved: drag.moved || dist(p, d.at) > tolFt(3) }); }}
+              onPointerUp={() => { if (drag?.id !== d.id) return; const moved = drag.moved, to = drag.at; setDrag(null); if (moved) run([{ op: "moveDevice", id: d.id, at: to }]); }}
+              onClick={(e) => {
+                if (mode.k === "homerun") { e.stopPropagation(); if (circ?.id === mode.circuitId) { run([{ op: "setHomeRun", circuitId: mode.circuitId, deviceId: d.id }]); setMode({ k: "none" }); say("Home run set. The cable now lands on that device first."); } else say("Pick a device on the circuit you chose."); return; }
+                if (mode.k === "tie") { e.stopPropagation(); if (circ?.id !== mode.circuitId) { say("Pick devices on the circuit you chose."); return; }
+                  if (!mode.moving) { setMode({ ...mode, moving: d.id }); say("Now click the device it should be tied in after."); }
+                  else if (mode.moving !== d.id) { run([{ op: "tieIn", circuitId: mode.circuitId, deviceId: mode.moving, after: d.id }]); setMode({ k: "tie", circuitId: mode.circuitId }); say("Tied in. Click another device to move, or press Done."); } return; }
+                if (mode.k === "none") { e.stopPropagation(); setSelDev(d.id); setSelCircuit(circ?.id ?? null); }
+              }}>
+              <title>{`${DEVICE_LABEL[d.kind]}${d.label ? ` (${d.label})` : ""}\n${d.reason}${d.cite ? `\n${d.cite}` : ""}${circ ? `\nCircuit ${circ.id}: ${circ.name}` : ""}`}</title>
+              <circle r={r} fill="#fff" stroke={target || sel ? "#111827" : col} strokeWidth={(sel || target ? 2.4 : 1.4) / zoom} strokeDasharray={d.assumed ? `${2.5 / zoom} ${2 / zoom}` : undefined} />
+              {isHome && <circle r={r * 1.45} fill="none" stroke="#e11d48" strokeWidth={1.8 / zoom} />}
+              {d.edited && <circle r={r * 0.28} cx={r * 0.85} cy={-r * 0.85} fill="#111827" />}
+              <text textAnchor="middle" dy={fs * 0.36} fontSize={txt.length > 2 ? fs * 0.78 : fs} fontWeight={700} fill={col}>{txt}</text>
+              {live && false}
+            </g>
+          );
+        })}
+        {mode.k === "trace" && mode.pts.length > 0 && <g pointerEvents="none"><polyline points={mode.pts.map(pt).join(" ")} fill="none" stroke="#0891b2" strokeWidth={2 / zoom} />{mode.pts.map((q, i) => <circle key={i} cx={q.x * k} cy={q.y * k} r={(i === 0 ? 5 : 3) / zoom} fill="#0891b2" />)}</g>}
+      </g>
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layout, fpu, zoom, mode, selDev, selCircuit, selRoom, showWires, drag, a.tool]);
+
+  // ---------------------------------------------------------------- panel
+  const Tabs = (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 3, marginBottom: 8 }}>
+      {([["rooms", "Rooms"], ["devices", "Devices"], ["circuits", "Circuits"], ["service", "Service"], ["panel", "Panel"], ["output", "Estimate"], ["ask", "Ask"], ["setup", "Settings"]] as [Tab, string][]).map(([k, n]) => (
+        <button key={k} className={`tbtn${tab === k ? " on" : ""}`} style={{ height: 26, padding: "0 8px" }} onClick={() => { setTab(k); setMode({ k: "none" }); }}>{n}</button>))}
+    </div>
+  );
+
+  const modeBar = mode.k !== "none" && (
+    <div style={{ background: "#fef3c7", border: "1px solid #f59e0b", borderRadius: 4, padding: "5px 8px", margin: "0 0 8px", display: "flex", gap: 8, alignItems: "center" }}>
+      <span className="grow">{mode.k === "add" ? `Click the plan to place: ${DEVICE_LABEL[mode.kind]}` : mode.k === "room" ? "Click inside a room to add it" : mode.k === "trace" ? `Click the room's corners (${mode.pts.length}). Click the first corner again to close.` : mode.k === "door" ? "Click a wall to add the opening" : mode.k === "counter" ? "Click kitchen walls where the countertop runs" : mode.k === "homerun" ? "Click the device the home run lands on" : mode.moving ? "Click the device to tie it in after" : "Click the device to move in the cable order"}</span>
+      {mode.k === "trace" && mode.pts.length >= 3 && <button className="btn" onClick={() => finishTrace(mode.pts)}>Finish</button>}
+      <button className="btn" onClick={() => setMode({ k: "none" })}>Done</button>
+    </div>
+  );
+
+  const roomsTab = (
+    <div>
+      {!fpu && <p style={{ color: "#b45309" }}>This sheet has no scale yet. Set it first (calibrate on a known dimension, or type the printed scale) so the rooms and cable lengths come out in feet.</p>}
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+        <button className="btn" disabled={busy || !fpu} onClick={() => void findRooms(true)}>{busy ? "Working…" : layout ? "Find rooms again" : "Find rooms on this page"}</button>
+        <button className={`btn${mode.k === "room" ? " on" : ""}`} disabled={!fpu} onClick={() => setMode({ k: "room" })}>Click a room</button>
+        <button className="btn" disabled={!fpu} onClick={() => setMode({ k: "trace", pts: [] })}>Trace a room</button>
+        <button className="btn" disabled={!layout} onClick={() => setMode({ k: "door", kind: "door" })}>Add a door</button>
+        <button className="btn" disabled={!layout} onClick={() => setMode({ k: "counter" })}>Mark counters</button>
+      </div>
+      <p className="muted" style={{ margin: "6px 0" }}>Rooms are found where walls close, named from the plan's own text. Doors, exterior doors and counters are guesses until you check them.</p>
+      {layout && layout.questions.length > 0 && <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: 4, padding: 6, margin: "6px 0" }}><b>Check these</b>{layout.questions.map((q) => <div key={q.id} style={{ marginTop: 3 }}>• {q.text}</div>)}</div>}
+      {layout?.rooms.map((r) => (
+        <div key={r.id} className={`row${selRoom === r.id ? " on" : ""}`} style={{ display: "block", cursor: "pointer" }} onClick={() => setSelRoom(r.id)}>
+          <div style={{ display: "flex", gap: 4 }}>
+            <input style={{ flex: 1, minWidth: 0 }} value={r.name} onChange={(e) => run([{ op: "updateRoom", roomId: r.id, patch: { name: e.target.value } }])} />
+            <select value={r.type} onChange={(e) => run([{ op: "setRoomType", roomId: r.id, type: e.target.value as RoomType }])}>{ROOM_TYPES.map((x) => <option key={x}>{x}</option>)}</select>
+            <button className="tbtn" title="Delete room" onClick={() => run([{ op: "deleteRoom", roomId: r.id }])}>✕</button>
+          </div>
+          <div className="muted">{Math.round(area(r.poly))} sq ft · {r.openings.length} openings{r.type === "garage" ? " · bays " : ""}{r.type === "garage" && <input type="number" min={1} max={4} style={{ width: 40 }} value={r.bays ?? Math.max(1, Math.round(area(r.poly) / 200))} onChange={(e) => run([{ op: "updateRoom", roomId: r.id, patch: { bays: Number(e.target.value) || 1 } }])} />}</div>
+          {selRoom === r.id && r.openings.map((o, i) => (
+            <div key={i} style={{ display: "flex", gap: 4, marginTop: 2 }}>
+              <select value={o.kind} onChange={(e) => run([{ op: "updateRoom", roomId: r.id, patch: { openings: r.openings.map((x, j) => (j === i ? { ...x, kind: e.target.value as Opening["kind"] } : x)) } }])}>{["door", "opening", "exterior", "garage-overhead"].map((x) => <option key={x}>{x}</option>)}</select>
+              <span className="muted grow">wall {o.edge + 1}, {o.width} ft</span>
+              <button className="tbtn" onClick={() => run([{ op: "updateRoom", roomId: r.id, patch: { openings: r.openings.filter((_, j) => j !== i) } }])}>✕</button>
+            </div>))}
+        </div>))}
+      {layout && <div style={{ marginTop: 8 }}><button className="btn" onClick={() => run([{ op: "regenerate" }])}>Rebuild devices from the rooms</button></div>}
+    </div>
+  );
+
+  const selDevice = layout?.devices.find((d) => d.id === selDev);
+  const selDeviceCircuit = layout?.circuits.find((c) => c.deviceIds.includes(selDev ?? ""));
+  const free = layout ? unassigned(layout) : [];
+  const devicesTab = !layout ? <p className="muted">Find rooms first, then devices are placed from them.</p> : (
+    <div>
+      <h4 className="sec" style={{ marginTop: 0 }}>Add a device</h4>
+      <div style={{ display: "flex", gap: 3, flexWrap: "wrap" }}>{PALETTE.map((k) => <button key={k} className={`btn${mode.k === "add" && mode.kind === k ? " on" : ""}`} style={{ height: 24, padding: "0 6px" }} onClick={() => setMode({ k: "add", kind: k })} title={DEVICE_LABEL[k]}>{GLYPH[k][0]}</button>)}</div>
+      <p className="muted">Pick a type, then click the plan. Drag any device to move it. Click one to edit.</p>
+      {selDevice ? (
+        <div style={{ border: "1px solid var(--line)", borderRadius: 4, padding: 6 }}>
+          <b>{DEVICE_LABEL[selDevice.kind]}</b> <span className="muted">in {layout.rooms.find((r) => r.id === selDevice.roomId)?.name}</span>
+          <div className="muted" style={{ margin: "2px 0 6px" }}>{selDevice.reason}{selDevice.cite ? ` (${selDevice.cite})` : ""}{selDevice.assumed ? " · assumed" : ""}</div>
+          <div className="field"><label>Type</label><select value={selDevice.kind} onChange={(e) => run([{ op: "updateDevice", id: selDevice.id, patch: { kind: e.target.value as DeviceKind } }])}>{DEVICE_KINDS.map((k) => <option key={k} value={k}>{DEVICE_LABEL[k]}</option>)}</select></div>
+          <div className="field"><label>Label</label><input value={selDevice.label ?? ""} placeholder="Range, Dryer, Fridge…" onChange={(e) => run([{ op: "updateDevice", id: selDevice.id, patch: { label: e.target.value } }])} /></div>
+          <div className="field"><label>Circuit</label><select value={selDeviceCircuit?.id ?? ""} onChange={(e) => run([{ op: "moveToCircuit", deviceId: selDevice.id, circuitId: e.target.value }])}><option value="">(none)</option>{layout.circuits.map((c) => <option key={c.id} value={c.id}>{c.id} {c.name}</option>)}<option value="new">New circuit</option></select></div>
+          <div style={{ display: "flex", gap: 6 }}><button className="btn" onClick={() => { run([{ op: "deleteDevice", id: selDevice.id }]); setSelDev(null); }}>Delete device</button></div>
+        </div>) : <p className="muted">Nothing selected.</p>}
+      {free.length > 0 && <p style={{ color: "#b45309" }}>{free.length} device{free.length === 1 ? " is" : "s are"} not on a circuit. <button className="btn" onClick={() => run([{ op: "autoCircuits" }])}>Auto circuits</button></p>}
+      <p className="muted">{layout.devices.length} devices · {layout.devices.filter((d) => d.assumed).length} depend on an assumption (dashed ring)</p>
+    </div>
+  );
+
+  const circuitsTab = !layout ? <p className="muted">Find rooms first.</p> : (
+    <div>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+        <button className="btn" onClick={() => { if (layout.circuits.some((c) => c.orderLocked || c.nameEdited) && !confirm("Rebuild all circuits? Your tie-in orders and names will be lost.")) return; run([{ op: "autoCircuits" }]); }}>Auto circuits</button>
+        <select value={showWires} onChange={(e) => setShowWires(e.target.value as typeof showWires)}><option value="selected">Show selected circuit's cable</option><option value="all">Show all cable</option><option value="none">Hide cable</option></select>
+      </div>
+      <p className="muted" style={{ margin: "6px 0" }}>Pick a circuit, then choose where its home run lands or change the order it is tied in. Cable length updates as you go.</p>
+      {layout.circuits.map((c) => <CircuitRow key={c.id} c={c} layout={layout} sel={selCircuit === c.id} onSel={() => setSelCircuit(c.id)} run={run} setMode={setMode} mode={mode} setSelDev={setSelDev} />)}
+    </div>
+  );
+
+  const lc = layout ? loadCalc(layout) : null;
+  const dir = layout && lc ? buildDirectory(layout.circuits, lc.panelSpaces) : null;
+  const serviceTab = !layout || !lc ? <p className="muted">Find rooms first.</p> : (
+    <div>
+      <table className="qty"><tbody>
+        {lc.lines.map((x) => <tr key={x.label} title={`${x.note} (${x.cite})`}><td>{x.label}</td><td style={{ textAlign: "right" }}>{x.va.toLocaleString()} VA</td></tr>)}
+        <tr><td><b>Total connected</b></td><td style={{ textAlign: "right" }}><b>{lc.subtotalVA.toLocaleString()} VA</b></td></tr>
+        <tr><td>First 10 kVA at 100%</td><td style={{ textAlign: "right" }}>{lc.first10kVA.toLocaleString()}</td></tr>
+        <tr><td>Remainder at 40%</td><td style={{ textAlign: "right" }}>{Math.round(lc.remainderVA).toLocaleString()}</td></tr>
+        <tr><td><b>Demand</b></td><td style={{ textAlign: "right" }}><b>{lc.demandVA.toLocaleString()} VA = {lc.demandAmps} A</b></td></tr>
+        <tr><td><b>Service size</b></td><td style={{ textAlign: "right" }}><b>{lc.serviceAmps} A</b></td></tr>
+        <tr><td>Panel spaces</td><td style={{ textAlign: "right" }}>{lc.spacesUsed} used of {lc.panelSpaces}</td></tr>
+      </tbody></table>
+      {lc.notes.map((n, i) => <p key={i} className="muted" style={{ margin: "6px 0" }}>{n}</p>)}
+      <p className="muted">Based on {lc.areaSf} sq ft. Change fixtures and appliances in Settings; the load, service size and panel update.</p>
+    </div>
+  );
+
+  const panelTab = !layout || !dir ? <p className="muted">Find rooms first.</p> : (
+    <div>
+      <p className="muted">Built from the circuits as they are tied together. Two-pole breakers sit at the top, taking two slots on one side.</p>
+      <table className="qty" style={{ fontSize: 12 }}><tbody>
+        {dir.rows.slice(0, Math.max(...dir.slots.filter((s) => s.circuitId).map((s) => Math.ceil(s.n / 2)), 1) + 2).map((r) => (
+          <tr key={r.row}>{[r.left, r.right].map((s, i) => (
+            <td key={i} style={{ width: "50%", color: s.circuitId ? undefined : "#94a3b8", fontStyle: s.continued ? "italic" : undefined }}>
+              <b>{s.n}</b> {s.circuitId ? (s.continued ? "↓ 2-pole" : `${s.amps}A ${s.label}${s.protection !== "Standard" ? ` [${s.protection}]` : ""}`) : "SPARE"}</td>))}</tr>))}
+      </tbody></table>
+      <p className="muted">{dir.used} of {dir.spaces} spaces used · {dir.spare} spare</p>
+      <div style={{ display: "flex", gap: 6 }}>
+        <button className="btn" onClick={() => void navigator.clipboard?.writeText(directoryText(dir))}>Copy directory</button>
+        <button className="btn" onClick={() => download("panel-directory.txt", directoryText(dir))}>Download</button>
+      </div>
+    </div>
+  );
+
+  const out = layout ? layoutOutputs(layout) : null;
+  const outputTab = !layout || !out ? <p className="muted">Find rooms first.</p> : (
+    <div>
+      {out.warnings.slice(0, 6).map((w, i) => <p key={i} style={{ color: "#b45309", margin: "2px 0" }}>{w}</p>)}
+      {(["Devices", "Boxes and plates", "Wire", "Breakers", "Panel"] as const).map((s) => (
+        <div key={s}><h4 className="sec">{s}</h4><table className="qty"><tbody>{out.rows.filter((r) => r.section === s).map((r) => <tr key={r.label} title={r.note}><td>{r.label}</td><td style={{ textAlign: "right" }}>{r.qty.toLocaleString()} {r.unit}</td></tr>)}</tbody></table></div>))}
+      <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
+        <button className="btn" disabled={!fpu} onClick={() => { if (!fpu) return; apply((x) => applyToTakeoff(x, layout, page, fpu)); say(`Quantities are now takeoff markups on layers named Residential. They update as you edit. Use Send to Preconexa to bring them into an estimate.`); }}>{syncOn ? "Refresh takeoff markups" : "Put quantities on the takeoff"}</button>
+        <button className="btn" onClick={() => download(`${a.projectName || "residential"}-estimate-quantities.csv`, outputsCsv(out))}>Download CSV</button>
+      </div>
+      <p className="muted" style={{ marginTop: 6 }}>{syncOn ? "Takeoff markups are on and follow your edits." : "Not on the takeoff yet."} Quantities: devices, boxes, cable footage (plan run + vertical drops + waste), breakers and the panel. Review the rows in Preconexa before they go into an estimate.</p>
+    </div>
+  );
+
+  async function send() {
+    const text = draft.trim(); if (!text || !layout || busy) return;
+    setDraft(""); setBusy(true); setProposal(null);
+    const mine = [...chat, { role: "user" as const, content: text }]; setChat(mine);
+    try {
+      const reply = await a.askAI(buildMessages(layout, text, chat));
+      const parsed = parseReply(reply);
+      setChat([...mine, { role: "assistant", content: parsed.message || "(no message)" }]);
+      if (parsed.ops.length) setProposal({ ops: parsed.ops, preview: previewOps(layout, parsed.ops), dropped: parsed.dropped }); else if (parsed.dropped.length) say(parsed.dropped.join(" "));
+    } catch (e) { setChat([...mine, { role: "assistant", content: `I could not reach the assistant: ${(e as Error).message}` }]); } finally { setBusy(false); }
+  }
+  const askTab = !layout ? <p className="muted">Find rooms first.</p> : (
+    <div>
+      {!a.embedded && <p style={{ color: "#b45309" }}>The chat runs through Preconexa's AI connection, so open this tool from the Takeoff page inside Preconexa (an organization with the AI Connect add-on and a saved key).</p>}
+      <p className="muted">Ask about the layout or the code, or tell it what to change: "make the garage three bays", "add an EV charger", "put the panel in the garage", "gas range and dryer", "move the dryer circuit's home run to the laundry". It proposes changes; nothing is applied until you accept.</p>
+      <div style={{ maxHeight: 260, overflow: "auto", border: "1px solid var(--line)", borderRadius: 4, padding: 6, background: "#fff" }}>
+        {chat.length === 0 && <span className="muted">No messages yet.</span>}
+        {chat.map((m, i) => <div key={i} style={{ margin: "4px 0", textAlign: m.role === "user" ? "right" : "left" }}><span style={{ display: "inline-block", maxWidth: "92%", background: m.role === "user" ? "#dbe7ff" : "#f1f5f9", borderRadius: 6, padding: "4px 8px", textAlign: "left", whiteSpace: "pre-wrap" }}>{m.content}</span></div>)}
+        {busy && <div className="muted">Thinking…</div>}
+      </div>
+      {proposal && (
+        <div style={{ border: "1px solid #f59e0b", background: "#fffbeb", borderRadius: 4, padding: 6, marginTop: 6 }}>
+          <b>Proposed change</b> ({proposal.ops.length} step{proposal.ops.length === 1 ? "" : "s"}): {proposal.preview.summary.join(", ")}
+          {proposal.preview.errors.map((e, i) => <div key={i} style={{ color: "#b91c1c" }}>• {e}</div>)}
+          {proposal.dropped.map((e, i) => <div key={i} className="muted">• ignored: {e}</div>)}
+          <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+            <button className="btn" disabled={proposal.preview.applied === 0} onClick={() => { run(proposal.ops); setProposal(null); say("Applied. Undo (Ctrl+Z) reverses it."); }}>Apply</button>
+            <button className="btn" onClick={() => setProposal(null)}>Discard</button>
+          </div>
+        </div>)}
+      <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+        <textarea style={{ flex: 1, minHeight: 54, border: "1px solid var(--line)", borderRadius: 4, padding: 4, font: "inherit" }} value={draft} placeholder="Ask or tell it what to change…" onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }} />
+        <button className="btn" disabled={busy || !draft.trim() || !a.embedded} onClick={() => void send()}>Send</button>
+      </div>
+    </div>
+  );
+
+  const setSet = (key: string, value: string | number | boolean) => run([{ op: "setAssumption", key, value }]);
+  const A = layout?.assumptions;
+  const sel = (key: string, label: string, val: string, opts: string[]) => <div className="field" key={key}><label>{label}</label><select value={val} onChange={(e) => setSet(key, e.target.value)}>{opts.map((o) => <option key={o}>{o}</option>)}</select></div>;
+  const chk = (key: string, label: string, val: boolean) => <label key={key} style={{ display: "block", margin: "3px 0" }}><input type="checkbox" checked={val} onChange={(e) => setSet(key, e.target.checked)} /> {label}</label>;
+  const num = (key: string, label: string, val: number) => <div className="field" key={key}><label>{label}</label><input type="number" value={val} onChange={(e) => { const n = Number(e.target.value); if (Number.isFinite(n)) setSet(key, n); }} /></div>;
+  const setupTab = !layout || !A ? <p className="muted">Find rooms first.</p> : (
+    <div>
+      <p className="muted">Every setting is an assumption. Change one and the layout, circuits, load and quantities update.</p>
+      {sel("edition", "NEC edition", A.edition, ["2023", "2020", "2017"])}
+      {sel("range", "Range", A.range, ["electric", "gas", "none"])}{sel("dryer", "Dryer", A.dryer, ["electric", "gas", "none"])}{sel("waterHeater", "Water heater", A.waterHeater, ["electric", "gas", "heat-pump"])}
+      {sel("generalAmps", "General circuits", String(A.generalAmps), ["15", "20"])}{sel("wire", "Cable", A.wire, ["nm", "mc"])}
+      <div className="field"><label>Panel in</label><select value={A.panelRoomId ?? ""} onChange={(e) => setSet("panelRoomId", e.target.value)}><option value="">(automatic)</option>{layout.rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></div>
+      {chk("hvac.condenser", "A/C condenser", A.hvac.condenser)}{chk("hvac.furnace", "Furnace", A.hvac.furnace)}{chk("hvac.heatPumpOrElectricHeat", "Heat pump or electric heat", A.hvac.heatPumpOrElectricHeat)}
+      {chk("ev", "EV charger", A.ev)}{chk("dishwasher", "Dishwasher", A.dishwasher)}{chk("disposal", "Disposal", A.disposal)}{chk("microwave", "Microwave circuit", A.microwave)}{chk("sumpPump", "Sump pump", A.sumpPump)}{chk("recessedKitchen", "Recessed kitchen lights", A.recessedKitchen)}
+      {chk("outdoorReceptacles.front", "Front outdoor receptacle", A.outdoorReceptacles.front)}{chk("outdoorReceptacles.rear", "Rear outdoor receptacle", A.outdoorReceptacles.rear)}
+      {num("ceilingFt", "Ceiling ft", A.ceilingFt)}{num("evAmps", "EV breaker A", A.evAmps)}{num("wasteFraction", "Waste (0.1 = 10%)", A.wasteFraction)}{num("outsideAreaFactor", "Outside area ×", A.outsideAreaFactor)}
+      <h4 className="sec">Load assumptions (VA)</h4>
+      {(["range", "dryer", "waterHeater", "dishwasher", "disposal", "microwave", "furnaceFan", "acVA", "heatKw", "sump"] as const).map((k) => num(`loads.${k}`, k === "heatKw" ? "Electric heat kW" : k, A.loads[k]))}
+      <p className="muted">{ASSUMPTION_PATHS.length} settings. The chat box can change these too.</p>
+    </div>
+  );
+
+  const panel: ReactNode = (
+    <div style={{ fontSize: 12.5 }}>
+      {Tabs}{modeBar}
+      {tab === "rooms" && roomsTab}{tab === "devices" && devicesTab}{tab === "circuits" && circuitsTab}{tab === "service" && serviceTab}{tab === "panel" && panelTab}{tab === "output" && outputTab}{tab === "ask" && askTab}{tab === "setup" && setupTab}
+      <p className="muted" style={{ marginTop: 10, borderTop: "1px solid var(--line)", paddingTop: 6 }}>A proposed layout for a licensed electrician to review. Code sections are paraphrased pointers. Check the adopted code edition, local amendments and the utility's rules before building from it.</p>
+    </div>
+  );
+
+  return { panel, overlay, onPlanClick, active, hasLayout: !!layout, cancel: () => setMode({ k: "none" }), mode };
+}
+
+function CircuitRow({ c, layout, sel, onSel, run, setMode, mode, setSelDev }: { c: Circuit; layout: Layout; sel: boolean; onSel: () => void; run: (o: Op[]) => Layout | null; setMode: (m: Mode) => void; mode: Mode; setSelDev: (id: string | null) => void }) {
+  const devs = new Map(layout.devices.map((d) => [d.id, d]));
+  const name = (id: string) => { const d = devs.get(id); return d ? `${DEVICE_LABEL[d.kind]} · ${layout.rooms.find((r) => r.id === d.roomId)?.name ?? ""}` : id; };
+  const move = (i: number, by: number) => { const ids = [...c.deviceIds], j = i + by; if (j < 0 || j >= ids.length) return; [ids[i], ids[j]] = [ids[j], ids[i]]; run([{ op: "reorder", circuitId: c.id, deviceIds: ids }]); };
+  return (
+    <div className={`row${sel ? " on" : ""}`} style={{ display: "block", cursor: "pointer", borderTop: "1px solid #e5eaf1" }} onClick={onSel}>
+      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+        <b>{c.id}</b>
+        <input style={{ flex: 1, minWidth: 0 }} value={c.name} onChange={(e) => run([{ op: "setCircuit", circuitId: c.id, patch: { name: e.target.value } }])} />
+        <select value={c.amps} disabled={c.kind === "dedicated" && c.volts === 240 && false} onChange={(e) => run([{ op: "setCircuit", circuitId: c.id, patch: { amps: Number(e.target.value) } }])}>{[15, 20, 30, 40, 50, 60].map((n) => <option key={n} value={n}>{n}A</option>)}</select>
+        <button className="tbtn" title="Delete circuit (devices become unassigned)" onClick={() => run([{ op: "deleteCircuit", circuitId: c.id }])}>✕</button>
+      </div>
+      <div className="muted">{c.wire} · {c.poles}-pole · {c.protection} · {c.deviceIds.length} devices · {c.lengthFt ?? 0} ft{c.homeRunDeviceId ? " · home run set" : ""}</div>
+      {(c.warnings ?? []).map((w, i) => <div key={i} style={{ color: "#b45309" }}>{w}</div>)}
+      {sel && (
+        <div style={{ marginTop: 4 }}>
+          <div style={{ display: "flex", gap: 6, marginBottom: 4, flexWrap: "wrap" }}>
+            <button className={`btn${mode.k === "homerun" && mode.circuitId === c.id ? " on" : ""}`} onClick={(e) => { e.stopPropagation(); setMode({ k: "homerun", circuitId: c.id }); }}>Pick home run on plan</button>
+            <button className={`btn${mode.k === "tie" && mode.circuitId === c.id ? " on" : ""}`} disabled={c.kind === "dedicated"} onClick={(e) => { e.stopPropagation(); setMode({ k: "tie", circuitId: c.id }); }}>Tie in on plan</button>
+            {c.orderLocked && <button className="btn" onClick={(e) => { e.stopPropagation(); run([{ op: "autoCircuits" }]); }} title="Rebuilds all circuits">Reset order</button>}
+          </div>
+          {c.deviceIds.map((id, i) => (
+            <div key={id} style={{ display: "flex", gap: 4, alignItems: "center" }}>
+              <span className="muted" style={{ width: 22 }}>{i === 0 ? "HR" : i + 1}</span>
+              <span className="grow" style={{ cursor: "pointer" }} onClick={(e) => { e.stopPropagation(); setSelDev(id); }}>{name(id)}</span>
+              <button className="tbtn" title="Home run lands here" disabled={i === 0} onClick={(e) => { e.stopPropagation(); run([{ op: "setHomeRun", circuitId: c.id, deviceId: id }]); }}>⌂</button>
+              <button className="tbtn" disabled={i === 0 || c.kind === "dedicated"} onClick={(e) => { e.stopPropagation(); move(i, -1); }}>↑</button>
+              <button className="tbtn" disabled={i === c.deviceIds.length - 1 || c.kind === "dedicated"} onClick={(e) => { e.stopPropagation(); move(i, 1); }}>↓</button>
+            </div>))}
+        </div>)}
+    </div>
+  );
+}
+
+const inside = (p: Pt, poly: Pt[]) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) if ((poly[i].y > p.y) !== (poly[j].y > p.y) && p.x < ((poly[j].x - poly[i].x) * (p.y - poly[i].y)) / (poly[j].y - poly[i].y) + poly[i].x) c = !c; return c; };
+const centroidOf = (poly: Pt[]): Pt => ({ x: poly.reduce((s, q) => s + q.x, 0) / poly.length, y: poly.reduce((s, q) => s + q.y, 0) / poly.length });

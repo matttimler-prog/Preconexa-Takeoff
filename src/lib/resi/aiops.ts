@@ -51,11 +51,17 @@ export function summarizeLayout(l: Layout, maxDevices = 260) {
   };
 }
 
+/** The provider caps one message at 20000 characters, so the device list shrinks until the summary fits. */
+export function fittedSummary(l: Layout, limit = 17000): string {
+  for (let n = 260; n >= 0; n = n > 40 ? n - 40 : n - 10) { const j = JSON.stringify(summarizeLayout(l, Math.max(0, n))); if (j.length <= limit || n === 0) return j; }
+  return "{}";
+}
+
 export function buildMessages(l: Layout, userText: string, history: AiMessage[] = []): AiMessage[] {
   const recent = history.filter((m) => m.role !== "system").slice(-6).map((m) => ({ ...m, content: m.content.slice(0, 1500) }));
   return [
     { role: "system", content: SYSTEM_PROMPT },
-    { role: "user", content: `Current layout (JSON):\n${JSON.stringify(summarizeLayout(l))}` },
+    { role: "user", content: `Current layout (JSON):\n${fittedSummary(l)}` },
     { role: "assistant", content: '{"message":"Got it. What would you like to change or ask?","ops":[]}' },
     ...recent,
     { role: "user", content: userText.slice(0, 2000) },

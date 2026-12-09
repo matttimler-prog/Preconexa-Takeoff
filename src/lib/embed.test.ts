@@ -43,3 +43,18 @@ describe("reopen messages and the send address", () => {
     expect(appOrigin("?app=http://localhost:3000")).toBe("https://app.preconexa.com");
   });
 });
+
+import { acceptAiReply, AI_REPLY } from "./embed";
+describe("acceptAiReply", () => {
+  const win = {};
+  const ok = (data: unknown, o = { origin: "https://app.preconexa.com", source: win }) => acceptAiReply({ ...o, data }, win, "https://app.preconexa.com");
+  it("accepts a text or error reply from the parent only", () => {
+    expect(ok({ type: AI_REPLY, id: "a", text: "hi" })).toEqual({ id: "a", text: "hi", error: undefined });
+    expect(ok({ type: AI_REPLY, id: "a", error: "no" })?.error).toBe("no");
+    expect(ok({ type: AI_REPLY, id: "a", text: "hi" }, { origin: "https://evil.example", source: win })).toBeNull();
+    expect(ok({ type: AI_REPLY, id: "a", text: "hi" }, { origin: "https://app.preconexa.com", source: {} })).toBeNull();
+    expect(ok({ type: AI_REPLY, text: "hi" })).toBeNull();
+    expect(ok({ type: "other", id: "a", text: "hi" })).toBeNull();
+    expect(ok({ type: AI_REPLY, id: "a" })).toBeNull();
+  });
+});

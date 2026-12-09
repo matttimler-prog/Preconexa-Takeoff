@@ -58,3 +58,20 @@ export function acceptOpenMessage(ev: { origin: string; source: unknown; data: u
   const job = j && typeof j === "object" && typeof j["id"] === "string" && typeof j["name"] === "string" ? { id: j["id"] as string, name: (j["name"] as string).slice(0, 200) } : null;
   return { takeoff: t as unknown as OpenRequest["takeoff"], file, job };
 }
+
+/** The tool asks the embedding Preconexa page to run one assistant request through the organization's AI connection. */
+export const AI_REQUEST = "preconexa-takeoff:ai-request";
+/** Preconexa's answer to an AI_REQUEST. */
+export const AI_REPLY = "preconexa-takeoff:ai-reply";
+export type AiWire = { role: "system" | "user" | "assistant"; content: string };
+
+/** An assistant reply, only from the embedding window and origin, with the id of a request we sent. */
+export function acceptAiReply(ev: { origin: string; source: unknown; data: unknown }, from: unknown, origin: string | null): { id: string; text?: string; error?: string } | null {
+  if (!origin || ev.origin !== origin || !from || ev.source !== from) return null;
+  const d = ev.data as Record<string, unknown> | null;
+  if (!d || typeof d !== "object" || d["type"] !== AI_REPLY || typeof d["id"] !== "string") return null;
+  const text = typeof d["text"] === "string" ? (d["text"] as string).slice(0, 60000) : undefined;
+  const error = typeof d["error"] === "string" ? (d["error"] as string).slice(0, 500) : undefined;
+  if (text === undefined && error === undefined) return null;
+  return { id: d["id"] as string, text, error };
+}

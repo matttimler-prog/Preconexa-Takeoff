@@ -16,6 +16,7 @@ export type Room = {
   islandFt?: number; // kitchen island or peninsula length
   bays?: number; // garage car bays
   sleeping?: boolean;
+  merged?: string[]; // detection found more than one room name inside one open space
 };
 
 export type Assumptions = {

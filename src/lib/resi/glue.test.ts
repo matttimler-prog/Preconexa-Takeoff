@@ -44,6 +44,10 @@ describe("prompt", () => {
     expect(s.devices.length).toBeLessThanOrEqual(260); expect(s.load.serviceAmps).toBeGreaterThan(0);
   });
   it("caps devices for a big house", () => { const l = L(); const big = { ...l, devices: Array.from({ length: 900 }, (_, i) => ({ ...l.devices[0], id: `d${i}` })) }; const s = summarizeLayout(big); expect(s.devices.length).toBe(260); expect(s.devicesTotal).toBe(900); });
+  it("every message fits the provider's 20000 character cap even for a big house", () => {
+    const l = L(); const big = { ...l, devices: Array.from({ length: 900 }, (_, i) => ({ ...l.devices[i % l.devices.length], id: `d${i}`, label: "Some long dedicated label" })) };
+    for (const m of buildMessages(big, "x".repeat(5000))) expect(m.content.length).toBeLessThanOrEqual(20000);
+  });
   it("history is trimmed and the user text is last", () => {
     const m = buildMessages(L(), "add an EV charger", Array.from({ length: 20 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `m${i}` }) as const));
     expect(m[m.length - 1]).toEqual({ role: "user", content: "add an EV charger" }); expect(m.length).toBe(3 + 6 + 1); expect(m[0].role).toBe("system");

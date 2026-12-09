@@ -179,6 +179,7 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
   const halls = rooms.filter((r) => r.type === "hall");
   const target = halls.length ? halls : bedrooms.length ? [bedrooms[0]] : [];
   target.forEach((r) => add(c, r, "smoke-co", centroid(r.poly), "Smoke and CO alarm outside the sleeping areas (CO needed with fuel-burning appliances or an attached garage).", "IRC R314.3, R315.2", { assumed: true }));
+  for (const r of rooms) if (r.merged?.length) c.questions.push({ id: `${r.id}-merged`, text: `${r.merged.join(" and ")} are drawn as one open space with no wall between. I treated it as one ${r.type} room, so all of it gets kitchen-style or room-style rules together. To split them, use Trace a room for each and delete this one.`, assumptionKey: "rooms" });
   if (rooms.length) c.questions.push({ id: "levels", text: "How many floors does the house have? Alarms, panels and 3-way stair switches were placed for the floors drawn only.", assumptionKey: "levels" });
 
   // Panel

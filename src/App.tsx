@@ -5,6 +5,9 @@ import { SymbolMark } from "./components/SymbolMark";
 import { ToolChestPanel } from "./components/ToolChestPanel";
 import { Icon } from "./components/Icons";
 import type { IconName } from "./components/Icons";
+import { useResi } from "./components/Resi";
+import { eraseBoxes, roomsFromPlan } from "./lib/resi/detect";
+import type { AiMessage } from "./lib/resi/aiops";
 import { MenuBar } from "./components/MenuBar";
 import type { Menu } from "./components/MenuBar";
 import { Thumbs } from "./components/Thumbs";
@@ -35,7 +38,7 @@ import { regionPolygon } from "./lib/rasterfill";
 import { annotationsToMarkups, importSummary } from "./lib/pdfannots";
 import type { RawAnnot } from "./lib/pdfannots";
 import { toPreconexaJson } from "./lib/exportjson";
-import { EMBED_MESSAGE, READY_MESSAGE, acceptOpenMessage, appOrigin, parentOrigin } from "./lib/embed";
+import { EMBED_MESSAGE, READY_MESSAGE, acceptOpenMessage, appOrigin, parentOrigin, AI_REQUEST, acceptAiReply } from "./lib/embed";
 import { exportEverything, restoreEverything } from "./lib/backup";
 import { askToKeep, hasPdf, itemCount, keyFor, listSaved, loadPdf, loadTakeoff as loadSaved, removeSaved, savePdf, saveTakeoff } from "./lib/library";
 import type { JobLink, SavedEntry } from "./lib/library";
@@ -135,7 +138,7 @@ export function App() {
   const [selIds, setSelIds] = useState<string[]>([]);
   const [chest, setChestState] = useState<ToolChest>(() => store.get<ToolChest>(CHEST_KEY) ?? defaultChest());
   const [leftTab, setLeftTab] = useState<"pages" | "chest" | "layers" | "search" | "bookmarks" | null>("pages");
-  const [rightTab, setRightTab] = useState<"props" | "qty" | "markups" | "keys" | "counts" | "spaces" | "compare" | "pipe" | "autotk" | null>("props");
+  const [rightTab, setRightTab] = useState<"props" | "qty" | "markups" | "keys" | "counts" | "spaces" | "compare" | "pipe" | "autotk" | "resi" | null>("props");
   const fileIn = useRef<HTMLInputElement>(null);
   const loadIn = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState("");
@@ -955,6 +958,7 @@ export function App() {
   const onSvgClick = (e: React.MouseEvent<SVGSVGElement>) => {
     if (panStart.current?.moved || performance.now() - justDragged.current < 300) return;
     if (auto) return;
+    if (resi.active) { resi.onPlanClick(resolve(e, true).p); return; }
     if (tool === "select") { setSelIds([]); return; }
     if (tool === "pan") { const h = hitTest(resolve(e, true).p); if (h && shapeOf(h.m) === "link") openLink(h.m); return; }
     if (tool === "capture" || tool === "eraser") return;
@@ -1392,6 +1396,7 @@ export function App() {
       case "autotags": void autoTags(); break;
       case "idlabels": void idLabels(); break;
       case "autotakeoff": setRightTab("autotk"); break;
+      case "resi": setRightTab("resi"); break;
       case "import:annots": void importAnnots(); break;
       case "export:preconexa": exportPreconexa(); break;
       case "export:preconexa-file": exportPreconexaFile(); break;
@@ -1555,6 +1560,7 @@ export function App() {
       { label: "Export PDF with markups…", disabled: !doc || busy, onClick: () => run("export:pdf") },
       { label: "Export PDF with switchable layers…", disabled: !doc || busy, onClick: () => run("export:pdflayers") },
       { label: "Auto takeoff: legend symbols, circuits, runs and specs…", disabled: !doc, onClick: () => run("autotakeoff") },
+      { label: "Residential layout: rooms, devices, circuits, panel…", disabled: !doc, onClick: () => run("resi") },
       { label: "Auto-count tags from the sheet text…", disabled: !doc || busy, onClick: () => run("autotags") },
       { label: "Label measured runs with IDs and lengths (this sheet)", disabled: !doc || busy, onClick: () => run("idlabels") },
       { label: "Project pipe footage", disabled: !doc, onClick: () => setRightTab("pipe") },
@@ -1625,7 +1631,7 @@ export function App() {
     { id: "xpc", label: "Send to Preconexa", run: () => run("export:preconexa") },
     { id: "xpf", label: "Save Preconexa file (JSON)", run: () => run("export:preconexa-file") },
     { id: "ocr", label: "Read this scanned sheet (OCR)", run: () => run("ocr:page") },
-    { id: "autotakeoff", label: "Auto takeoff: legend symbols, circuits, runs and specs", run: () => run("autotakeoff") }, { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "idlabels", label: "Label measured runs with IDs and lengths", run: () => run("idlabels") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
+    { id: "autotakeoff", label: "Auto takeoff: legend symbols, circuits, runs and specs", run: () => run("autotakeoff") }, { id: "resi", label: "Residential layout: rooms, devices, circuits, panel", run: () => run("resi") }, { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "idlabels", label: "Label measured runs with IDs and lengths", run: () => run("idlabels") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
     { id: "cp", label: "Copy selected markups to other pages (same spot)", run: () => run("copy:pages") }, { id: "cmp", label: "Compare with an older revision", run: () => run("compare:open") },
     { id: "ext", label: "Extract pages to a new PDF", run: () => run("doc:extract") }, { id: "dpg", label: "Delete pages (new PDF)", run: () => run("doc:delete") }, { id: "rot", label: "Rotate pages (new PDF)", run: () => run("doc:rotate") },
     { id: "mrg", label: "Merge another PDF", run: () => run("doc:merge") }, { id: "hdr", label: "Add header / footer / page numbers", run: () => run("doc:stamp") },
@@ -1946,7 +1952,36 @@ export function App() {
     </>
   );
   const leftTitle = leftTab === "pages" ? "Pages" : leftTab === "chest" ? "Tool Chest" : leftTab === "search" ? "Search" : leftTab === "bookmarks" ? "Bookmarks" : "Layers";
-  const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Compare revisions" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : "Keyboard shortcuts";
+  // ---- residential layout: rooms, devices, circuits, load, panel directory, estimate quantities, chat ----
+  const aiWait = useRef(new Map<string, (r: { text?: string; error?: string }) => void>());
+  useEffect(() => {
+    const po = parentOrigin(window, window, document.referrer);
+    if (!po) return;
+    const h = (ev: MessageEvent) => {
+      const r = acceptAiReply(ev, window.parent, po); if (!r) return;
+      const f = aiWait.current.get(r.id); if (f) { aiWait.current.delete(r.id); f(r); }
+    };
+    window.addEventListener("message", h);
+    return () => window.removeEventListener("message", h);
+  }, []);
+  const askAI = (messages: AiMessage[]) => new Promise<string>((resolve, reject) => {
+    const po = parentOrigin(window, window, document.referrer);
+    if (!po) { reject(new Error("Open this tool from the Takeoff page inside Preconexa to use the assistant.")); return; }
+    const id = newId("ai");
+    const timer = setTimeout(() => { aiWait.current.delete(id); reject(new Error("The assistant took too long to answer.")); }, 90000);
+    aiWait.current.set(id, (r) => { clearTimeout(timer); if (r.error) reject(new Error(r.error)); else resolve(r.text ?? ""); });
+    window.parent.postMessage({ type: AI_REQUEST, id, messages }, po);
+  });
+  const detectRooms = async () => {
+    const { raster, s } = await renderRaster(page);
+    const boxes = await pageBoxes(page);
+    const texts = boxes.map((b) => ({ str: b.str, x: (b.x + b.w / 2) * s, y: (b.y + b.h / 2) * s }));
+    const clean = eraseBoxes(raster, boxes.map((b) => ({ x: b.x * s, y: b.y * s, w: b.w * s, h: b.h * s })));
+    return roomsFromPlan(clean, texts, (fpu ?? 1) / s).rooms;
+  };
+  const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, embedded: !!parentOrigin(window, window, document.referrer), askAI, projectName: fileName.replace(/\.pdf$/i, "") });
+
+  const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Compare revisions" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : rightTab === "resi" ? "Residential layout" : "Keyboard shortcuts";
 
   return (
     <div className="app">
@@ -2140,6 +2175,7 @@ export function App() {
                   {tool === "count" && cursor && preset?.symbol && <g opacity={0.5}><SymbolMark symbol={preset.symbol} cx={cursor.x} cy={cursor.y} color={preset.color} /></g>}
                   {hits.find((h) => h.page === page)?.rects.map((r, i) => <rect key={"hl" + i} x={r.x} y={r.y} width={r.w} height={r.h} fill="#facc15" fillOpacity={0.45} stroke="#ca8a04" strokeWidth={1} vectorEffect="non-scaling-stroke" pointerEvents="none" />)}
                   {auto && auto.ms.map((m, i) => m.score >= auto.thr && <rect key={"am" + i} x={m.cx - m.w / 2} y={m.cy - m.h / 2} width={m.w} height={m.h} fill="#16a34a22" stroke={m.off ? "#dc2626" : "#16a34a"} strokeWidth={2} strokeDasharray={m.off ? "4 3" : undefined} vectorEffect="non-scaling-stroke" style={{ cursor: "pointer", pointerEvents: "all" }} onClick={(e) => { e.stopPropagation(); setAuto({ ...auto, ms: auto.ms.map((x, j) => (j === i ? { ...x, off: !x.off } : x)) }); }}><title>{`match ${Math.round(m.score * 100)}%. Click to ${m.off ? "include" : "exclude"}`}</title></rect>)}
+                  {resi.overlay}
                   {marq && <rect x={Math.min(marq.a.x, marq.b.x)} y={Math.min(marq.a.y, marq.b.y)} width={Math.abs(marq.b.x - marq.a.x)} height={Math.abs(marq.b.y - marq.a.y)} fill="#2563eb18" stroke="#2563eb" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" pointerEvents="none" />}
                   {capRect && <rect x={Math.min(capRect.a.x, capRect.b.x)} y={Math.min(capRect.a.y, capRect.b.y)} width={Math.abs(capRect.b.x - capRect.a.x)} height={Math.abs(capRect.b.y - capRect.a.y)} fill="#2563eb22" stroke="#2563eb" strokeDasharray="4" vectorEffect="non-scaling-stroke" />}
                   {snapHit && (TOOL_BY_ID[tool] != null || tool === "calibrate" || liveMods) && (() => {
@@ -2167,6 +2203,7 @@ export function App() {
               {rightTab === "compare" && comparePanel}
               {rightTab === "pipe" && pipePanel}
               {rightTab === "autotk" && autoTakeoffPanel}
+              {rightTab === "resi" && resi.panel}
               {rightTab === "keys" && <table><tbody>{SHORTCUT_HELP.map(([k, d]) => <tr key={k}><td style={{ paddingRight: 10, whiteSpace: "nowrap", verticalAlign: "top" }}><b>{k}</b></td><td>{d}</td></tr>)}</tbody></table>}
             </div>
           </div>)}
@@ -2175,6 +2212,7 @@ export function App() {
           {rail("calc", "Measurements and scale", rightTab === "qty", () => toggle(rightTab, "qty", setRightTab))}
           {rail("space", "Spaces (per room totals)", rightTab === "spaces", () => toggle(rightTab, "spaces", setRightTab))}
           {rail("compare", "Compare revisions", rightTab === "compare", () => toggle(rightTab, "compare", setRightTab))}
+          {rail("space", "Residential layout (rooms, devices, circuits, panel)", rightTab === "resi", () => toggle(rightTab, "resi", setRightTab))}
           {rail("pipe", "Pipe footage", rightTab === "pipe", () => toggle(rightTab, "pipe", setRightTab))}
           {rail("count", "Counts", rightTab === "counts", () => toggle(rightTab, "counts", setRightTab))}
           {rail("list", "Markups list", rightTab === "markups", () => toggle(rightTab, "markups", setRightTab))}

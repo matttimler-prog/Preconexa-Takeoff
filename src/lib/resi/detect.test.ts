@@ -101,3 +101,34 @@ describe("rectify and shared walls", () => {
     expect(inferOpenings([a, b]).every((r) => r.openings.length >= 1)).toBe(true);
   });
 });
+
+import { regionsToRooms as r2r } from "./detect";
+import { generate as gen2 } from "./rules";
+import { defaultAssumptions as da2 } from "./types";
+describe("open plan", () => {
+  const poly = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 50 }, { x: 0, y: 50 }];
+  const region = { poly, areaPx: 5000, bbox: { x0: 0, y0: 0, x1: 100, y1: 50 }, radiusPx: 2 };
+  it("two room names in one space become one kitchen, named for both, with a question", () => {
+    const rooms = r2r([region], [{ str: "LIVING ROOM", x: 20, y: 25 }, { str: "KITCHEN", x: 80, y: 25 }], 0.2);
+    expect(rooms).toHaveLength(1);
+    expect(rooms[0].type).toBe("kitchen");
+    expect(rooms[0].name).toBe("Living Room / Kitchen");
+    expect(rooms[0].merged).toEqual(["Living Room", "Kitchen"]);
+    expect(gen2(rooms, da2()).questions.some((q) => q.id === "r1-merged")).toBe(true);
+  });
+  it("a single name is unchanged and raises no merge question", () => {
+    const rooms = r2r([region], [{ str: "MASTER", x: 20, y: 20 }, { str: "BEDROOM", x: 20, y: 30 }], 0.2);
+    expect(rooms[0].type).toBe("bedroom");
+    expect(rooms[0].merged).toBeUndefined();
+  });
+});
+
+import { eraseBoxes } from "./detect";
+describe("eraseBoxes", () => {
+  it("whitens only the boxes and leaves the input untouched", () => {
+    const w = 10, h = 10, data = new Uint8ClampedArray(w * h * 4).fill(0); for (let i = 3; i < data.length; i += 4) data[i] = 255;
+    const out = eraseBoxes({ w, h, data }, [{ x: 2, y: 2, w: 3, h: 3 }], 0);
+    const px = (img: { data: Uint8ClampedArray }, x: number, y: number) => img.data[(y * w + x) * 4];
+    expect(px(out, 3, 3)).toBe(255); expect(px(out, 8, 8)).toBe(0); expect(px({ data }, 3, 3)).toBe(0);
+  });
+});
