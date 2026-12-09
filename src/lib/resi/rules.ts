@@ -1,0 +1,199 @@
+import type { Assumptions, Device, DeviceKind, Layout, Pt, Question, Room, RoomType } from "./types";
+import { area, centroid, dist, edgeLen, edgePoint, inset, lerp, wallRuns } from "./geom";
+
+/**
+ * Residential layout rules. Each device carries a plain-language reason and a code section so a person can check it.
+ * These are paraphrased summaries, not code text. Editions differ and local amendments apply: always check the adopted code and the AHJ.
+ */
+const HABITABLE: RoomType[] = ["bedroom", "living", "family", "dining", "office", "other"];
+const isHab = (t: RoomType) => HABITABLE.includes(t);
+const GFCI_ROOMS: RoomType[] = ["bath", "halfbath", "kitchen", "laundry", "garage", "basement", "utility", "porch"];
+
+type Ctx = { a: Assumptions; devices: Device[]; questions: Question[]; notes: string[]; n: Record<string, number> };
+const nid = (c: Ctx, k: string) => { c.n[k] = (c.n[k] ?? 0) + 1; return `${k}-${c.n[k]}`; };
+
+function add(c: Ctx, r: Room, kind: DeviceKind, at: Pt, reason: string, cite: string, extra: Partial<Device> = {}) {
+  const gf = GFCI_ROOMS.includes(r.type) && (kind === "receptacle" || kind === "receptacle-gfci");
+  c.devices.push({
+    id: nid(c, `${r.id}-${kind}`), kind: gf && kind === "receptacle" ? "receptacle-gfci" : kind, at, roomId: r.id, reason, cite,
+    gfci: gf || kind === "receptacle-gfci" || kind === "receptacle-weatherproof" || undefined,
+    afci: r.type !== "garage" && r.type !== "porch" && (kind.startsWith("receptacle") || kind.startsWith("light") || kind.startsWith("switch")) && kind !== "receptacle-weatherproof" ? true : undefined,
+    ...extra,
+  });
+}
+
+/** Even spacing along a wall piece so no point is further than `maxGap` from a device and the ends are within half of it. */
+export function spread(len: number, maxGap: number): number[] {
+  if (len < 2) return [];
+  const n = Math.max(1, Math.ceil(len / maxGap));
+  return Array.from({ length: n }, (_, i) => ((i + 0.5) * len) / n);
+}
+
+function wallReceptacles(c: Ctx, r: Room, gap: number, reason: string, cite: string, skipEdges: Set<number> = new Set()) {
+  for (let e = 0; e < r.poly.length; e++) {
+    if (skipEdges.has(e)) continue;
+    for (const [from, to] of wallRuns(r, e)) {
+      for (const d of spread(to - from, gap)) add(c, r, "receptacle", inset(r, edgePoint(r, e, from + d), 0.5), reason, cite);
+    }
+  }
+}
+
+function longestEdge(r: Room): number {
+  let best = 0, bl = -1;
+  for (let e = 0; e < r.poly.length; e++) { const l = edgeLen(r, e); if (l > bl) { bl = l; best = e; } }
+  return best;
+}
+
+function lightsFor(c: Ctx, r: Room) {
+  const sf = area(r.poly);
+  if (r.type === "stairs") return;
+  if (r.type === "hall") {
+    const xs = r.poly.map((p) => p.x), ys = r.poly.map((p) => p.y);
+    const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys), len = Math.max(w, h);
+    const k = Math.max(1, Math.round(len / 8));
+    for (let i = 0; i < k; i++) {
+      const t = (i + 0.5) / k, cc = centroid(r.poly);
+      const at = w >= h ? { x: Math.min(...xs) + w * t, y: cc.y } : { x: cc.x, y: Math.min(...ys) + h * t };
+      add(c, r, "light", at, "Hallway lighting outlet, switched.", "210.70(A)(2)");
+    }
+    return;
+  }
+  const k = r.type === "closet" ? 1 : Math.max(1, Math.round(sf / 130));
+  const cc = centroid(r.poly);
+  if (k === 1) { add(c, r, r.type === "kitchen" && c.a.recessedKitchen ? "light-recessed" : "light", cc, "One switched lighting outlet in the room.", "210.70(A)(1)"); return; }
+  const xs = r.poly.map((p) => p.x), ys = r.poly.map((p) => p.y);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const cols = Math.ceil(Math.sqrt(k * ((x1 - x0) / Math.max(1, y1 - y0)))), rows = Math.ceil(k / cols);
+  let placed = 0;
+  for (let i = 0; i < cols && placed < k; i++) for (let j = 0; j < rows && placed < k; j++) {
+    add(c, r, r.type === "kitchen" && c.a.recessedKitchen ? "light-recessed" : "light", { x: x0 + ((i + 0.5) * (x1 - x0)) / cols, y: y0 + ((j + 0.5) * (y1 - y0)) / rows },
+      "Room lighting, switched. Count is a starting guess from floor area; change it to suit the fixture schedule.", "210.70(A)(1)", { assumed: true });
+    placed++;
+  }
+}
+
+function switches(c: Ctx, r: Room) {
+  const doors = r.openings.filter((o) => o.kind !== "garage-overhead");
+  if (!doors.length || r.type === "closet" && r.openings.length === 0) return;
+  const pos = (o: (typeof doors)[number]) => {
+    const L = edgeLen(r, o.edge), d = o.offset + o.width + 0.5 <= L ? o.offset + o.width + 0.5 : Math.max(0, o.offset - 0.5);
+    return inset(r, edgePoint(r, o.edge, d), 0.4);
+  };
+  const threeWay = doors.length >= 2 || r.type === "hall" || r.type === "stairs";
+  const entries = threeWay ? doors.slice(0, Math.max(2, doors.length > 2 ? 2 : doors.length)) : doors.slice(0, 1);
+  entries.forEach((o) => add(c, r, threeWay && entries.length > 1 ? "switch-3way" : "switch", pos(o),
+    threeWay && entries.length > 1 ? "Switch at each entry so lights can be controlled from either door." : "Switch for the room lighting at the entry.", threeWay ? "210.70(A)(2)(b)" : "210.70(A)(1)"));
+}
+
+export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; questions: Question[]; notes: string[]; assumptions: Assumptions } {
+  const c: Ctx = { a: { ...a }, devices: [], questions: [], notes: [], n: {} };
+  const asm = c.a;
+  const ext: { room: Room; edge: number; at: Pt }[] = [];
+
+  for (const r of rooms) {
+    for (const o of r.openings) if (o.kind === "exterior") ext.push({ room: r, edge: o.edge, at: edgePoint(r, o.edge, o.offset + o.width / 2) });
+  }
+
+  for (const r of rooms) {
+    const sf = area(r.poly);
+    switch (r.type) {
+      case "bedroom": case "living": case "family": case "dining": case "office": case "other":
+        wallReceptacles(c, r, 12, "Wall space: no point along the wall more than 6 ft from a receptacle, and every wall of 2 ft or more gets one.", "210.52(A)");
+        break;
+      case "foyer":
+        if (sf >= 60) wallReceptacles(c, r, 12, "Foyer over 60 sq ft needs a receptacle on a wall space of 3 ft or more.", "210.52(I)");
+        break;
+      case "hall": {
+        const xs = r.poly.map((p) => p.x), ys = r.poly.map((p) => p.y);
+        if (Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) >= 10) {
+          const e = longestEdge(r); add(c, r, "receptacle", inset(r, edgePoint(r, e, edgeLen(r, e) / 2), 0.5), "Hallway of 10 ft or more needs at least one receptacle.", "210.52(H)");
+        }
+        break;
+      }
+      case "kitchen": {
+        let counters = r.counters;
+        if (!counters?.length) {
+          const e = longestEdge(r); counters = [{ edge: e, from: 0, to: edgeLen(r, e) }]; asm.kitchenCountersAssumed = true;
+          c.questions.push({ id: `${r.id}-counters`, text: `Where are the countertops in ${r.name}? I assumed the longest wall. Mark counter runs to replace this guess.`, assumptionKey: "counters" });
+        }
+        for (const k of counters) {
+          for (const [from, to] of wallRuns(r, k.edge)) {
+            const a0 = Math.max(from, k.from), b0 = Math.min(to, k.to);
+            for (const d of spread(b0 - a0, 4)) add(c, r, "receptacle-gfci", inset(r, edgePoint(r, k.edge, a0 + d), 0.5), "Counter wall: no point along the counter more than 24 in from a receptacle. GFCI at counters.", "210.52(C), 210.8(A)", { assumed: asm.kitchenCountersAssumed });
+          }
+        }
+        if (r.islandFt && r.islandFt >= 2) add(c, r, "receptacle-gfci", centroid(r.poly), "Island or peninsula of 12 in by 24 in or more needs at least one receptacle.", "210.52(C)(2)", { assumed: true });
+        if (asm.range === "electric") add(c, r, "receptacle-240", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.5), 0.8), "Electric range, 240 V, 40 or 50 A. Location is a guess; move it to the range.", "210.19(A)(3), 422.10", { amps: 50, volts: 240, assumed: true, label: "Range" });
+        if (asm.dishwasher) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.3), 0.8), "Dishwasher on its own circuit (assumed). Move it to the sink cabinet.", "422.10, 210.8(D)", { amps: 20, volts: 120, assumed: true, label: "Dishwasher" });
+        if (asm.disposal) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.35), 0.8), "Disposal (assumed), under the sink.", "422.10", { amps: 20, volts: 120, assumed: true, label: "Disposal" });
+        if (asm.microwave) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.6), 0.8), "Microwave or hood (assumed) on its own circuit.", "422.10", { amps: 20, volts: 120, assumed: true, label: "Microwave" });
+        add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.9), 0.8), "Refrigerator receptacle (assumed), common practice on its own circuit.", "210.52(B)(1) ex. 2", { amps: 20, volts: 120, assumed: true, label: "Fridge" });
+        break;
+      }
+      case "bath": case "halfbath": {
+        const e = longestEdge(r), at = inset(r, edgePoint(r, e, edgeLen(r, e) / 2), 0.5);
+        add(c, r, "receptacle-gfci", at, "Bath: at least one GFCI receptacle within 3 ft of the basin edge. Basin location is assumed; move it to the vanity.", "210.52(D), 210.8(A)", { assumed: true });
+        add(c, r, "light", { x: at.x, y: at.y }, "Vanity light, switched (assumed over the basin).", "210.70(A)(1)", { assumed: true });
+        add(c, r, "fan-exhaust", centroid(r.poly), "Exhaust fan or window for ventilation.", "IRC R303.3", { assumed: true });
+        break;
+      }
+      case "laundry": {
+        const e = longestEdge(r);
+        add(c, r, "receptacle-gfci", inset(r, edgePoint(r, e, edgeLen(r, e) * 0.25), 0.5), "Laundry receptacle on a dedicated 20 A circuit.", "210.52(F), 210.11(C)(2)", { amps: 20, volts: 120 });
+        if (asm.dryer === "electric") add(c, r, "receptacle-240", inset(r, edgePoint(r, e, edgeLen(r, e) * 0.75), 0.6), "Electric dryer, 240 V, 30 A.", "210.11, 220.54", { amps: 30, volts: 240, label: "Dryer", assumed: true });
+        else if (asm.dryer === "gas") add(c, r, "receptacle", inset(r, edgePoint(r, e, edgeLen(r, e) * 0.75), 0.6), "Gas dryer needs a 120 V receptacle.", "210.52(F)", { assumed: true });
+        break;
+      }
+      case "garage": {
+        const bays = r.bays ?? Math.max(1, Math.round(sf / 200));
+        let n = 0;
+        for (let e = 0; e < r.poly.length && n < Math.max(bays, 1); e++) for (const [from, to] of wallRuns(r, e)) for (const d of spread(to - from, 20)) { if (n < Math.max(bays, 1)) { add(c, r, "receptacle-gfci", inset(r, edgePoint(r, e, from + d), 0.5), "Attached garage: at least one GFCI receptacle per vehicle bay.", "210.52(G), 210.8(A)"); n++; } }
+        if (asm.ev) add(c, r, "receptacle-240", centroid(r.poly), "EV charger, 240 V, 50 A (assumed). Move it to the charging spot.", "625.40, 210.8", { amps: 50, volts: 240, assumed: true, label: "EV" });
+        add(c, r, "receptacle-dedicated", centroid(r.poly), "Overhead door opener receptacle in the ceiling (assumed).", "210.52(G)", { amps: 20, volts: 120, assumed: true, label: "Opener" });
+        break;
+      }
+      case "basement": case "utility":
+        wallReceptacles(c, { ...r }, Math.max(20, 50), "Unfinished basement or utility space: at least one GFCI receptacle.", "210.52(G)");
+        break;
+      default: break;
+    }
+    lightsFor(c, r); switches(c, r);
+  }
+
+  // Exterior: receptacles at the first two exterior doors, lights at every exterior door.
+  ext.forEach((x, i) => {
+    const at = lerp(x.at, centroid(x.room.poly), -0.06);
+    add(c, x.room, "light-exterior", at, "Outdoor lighting outlet at an exterior entrance, switched inside.", "210.70(A)(2)(a)");
+  });
+  if (asm.outdoorReceptacles.front) { const x = ext[0]; if (x) add(c, x.room, "receptacle-weatherproof", lerp(x.at, centroid(x.room.poly), -0.15), "Front outdoor receptacle, GFCI and weatherproof, readily accessible at grade. Which door is the front is assumed.", "210.52(E)(1), 210.8(A)(3)", { assumed: true, label: "Front" }); else c.questions.push({ id: "ext-front", text: "No exterior doors are marked, so no outdoor receptacles were placed. Mark the exterior doors." }); }
+  if (asm.outdoorReceptacles.rear) { const x = ext[1] ?? ext[0]; if (x) add(c, x.room, "receptacle-weatherproof", lerp(x.at, centroid(x.room.poly), -0.15), "Rear outdoor receptacle, GFCI and weatherproof.", "210.52(E)(1), 210.8(A)(3)", { assumed: true, label: "Rear" }); }
+
+  // Alarms: each sleeping room, outside sleeping areas, and CO.
+  const bedrooms = rooms.filter((r) => r.type === "bedroom" || r.sleeping);
+  for (const r of bedrooms) add(c, r, "smoke", inset(r, centroid(r.poly), 0), "Smoke alarm in each sleeping room, interconnected with the rest.", "IRC R314.3 / NFPA 72");
+  const halls = rooms.filter((r) => r.type === "hall");
+  const target = halls.length ? halls : bedrooms.length ? [bedrooms[0]] : [];
+  target.forEach((r) => add(c, r, "smoke-co", centroid(r.poly), "Smoke and CO alarm outside the sleeping areas (CO needed with fuel-burning appliances or an attached garage).", "IRC R314.3, R315.2", { assumed: true }));
+  if (rooms.length) c.questions.push({ id: "levels", text: "How many floors does the house have? Alarms, panels and 3-way stair switches were placed for the floors drawn only.", assumptionKey: "levels" });
+
+  // Panel
+  const panelRoom = rooms.find((r) => r.id === asm.panelRoomId) ?? rooms.find((r) => r.type === "utility") ?? rooms.find((r) => r.type === "garage") ?? rooms.find((r) => r.type === "basement");
+  if (panelRoom) {
+    const e = longestEdge(panelRoom);
+    add(c, panelRoom, "panel", inset(panelRoom, edgePoint(panelRoom, e, edgeLen(panelRoom, e) * 0.2), 0.3), "Main panel: 30 in wide by 36 in deep clear, 6.5 ft high, not in a bathroom or clothes closet.", "110.26, 240.24(D)(E)", { assumed: !asm.panelRoomId, label: "Panel" });
+  } else c.questions.push({ id: "panel", text: "Where should the panel go? No utility room, garage or basement was found.", assumptionKey: "panelRoomId" });
+
+  if (asm.hvac.condenser && (ext[1] ?? ext[0])) { const x = ext[1] ?? ext[0]; add(c, x.room, "disconnect", lerp(x.at, centroid(x.room.poly), -0.25), "A/C condenser disconnect within sight of the unit (assumed outdoor at the rear).", "440.14, 210.63", { assumed: true, label: "A/C disc." }); }
+  if (asm.hvac.furnace && panelRoom) add(c, panelRoom, "receptacle-dedicated", centroid(panelRoom.poly), "Furnace circuit with a service receptacle (assumed in the same space).", "422.10, 210.63", { amps: 15, volts: 120, assumed: true, label: "Furnace" });
+  if (asm.hvac.furnace) { const lr = rooms.find((r) => r.type === "living" || r.type === "family" || r.type === "hall"); if (lr) add(c, lr, "thermostat", inset(lr, edgePoint(lr, 0, edgeLen(lr, 0) / 2), 0.3), "Thermostat location (assumed).", "Manufacturer", { assumed: true }); }
+  if (panelRoom && asm.waterHeater !== "gas") add(c, panelRoom, "receptacle-dedicated", lerp(centroid(panelRoom.poly), panelRoom.poly[0], 0.4), "Electric or heat-pump water heater, 240 V (assumed).", "422.13", { amps: 30, volts: 240, assumed: true, label: "Water htr" });
+  if (asm.sumpPump && panelRoom) add(c, panelRoom, "receptacle-gfci", lerp(centroid(panelRoom.poly), panelRoom.poly[0], 0.6), "Sump pump receptacle (assumed).", "210.8", { amps: 20, volts: 120, assumed: true, label: "Sump" });
+
+  return { devices: c.devices, questions: c.questions, notes: c.notes, assumptions: asm };
+}
+
+export function newLayout(rooms: Room[], a: Assumptions): Layout {
+  const g = generate(rooms, a);
+  return { rooms, devices: g.devices, circuits: [], assumptions: g.assumptions, questions: g.questions, notes: g.notes, suppressed: [] };
+}
+export { dist };

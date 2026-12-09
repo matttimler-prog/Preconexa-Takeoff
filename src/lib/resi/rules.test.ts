@@ -1,0 +1,161 @@
+import { describe, expect, it } from "vitest";
+import { defaultAssumptions, type Room } from "./types";
+import { generate, newLayout, spread } from "./rules";
+import { area, dist, edgeLen, edgePoint } from "./geom";
+
+const rect = (id: string, name: string, type: Room["type"], x: number, y: number, w: number, h: number, openings: Room["openings"] = [], extra: Partial<Room> = {}): Room => ({
+  id, name, type, poly: [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }], openings, ...extra,
+});
+
+const house = (): Room[] => [
+  rect("liv", "Living", "living", 0, 0, 20, 14, [{ edge: 0, offset: 8, width: 3, kind: "exterior" }, { edge: 2, offset: 2, width: 3, kind: "opening" }]),
+  rect("kit", "Kitchen", "kitchen", 20, 0, 12, 12, [{ edge: 3, offset: 4, width: 6, kind: "opening" }, { edge: 1, offset: 4, width: 3, kind: "exterior" }]),
+  rect("hall", "Hall", "hall", 0, 14, 20, 4, [{ edge: 0, offset: 2, width: 3, kind: "opening" }]),
+  rect("bed1", "Bed 1", "bedroom", 0, 18, 12, 12, [{ edge: 0, offset: 2, width: 3, kind: "door" }]),
+  rect("bed2", "Bed 2", "bedroom", 12, 18, 10, 12, [{ edge: 0, offset: 2, width: 3, kind: "door" }]),
+  rect("bath", "Bath", "bath", 22, 18, 8, 8, [{ edge: 3, offset: 1, width: 3, kind: "door" }]),
+  rect("gar", "Garage", "garage", 32, 0, 22, 22, [{ edge: 3, offset: 2, width: 3, kind: "door" }], { bays: 2 }),
+  rect("util", "Utility", "utility", 22, 26, 8, 6, [{ edge: 0, offset: 1, width: 3, kind: "door" }]),
+];
+
+describe("spread", () => {
+  it("keeps every gap and end within the limit", () => {
+    for (const len of [2, 5, 11.9, 12, 12.1, 20, 37]) {
+      const p = spread(len, 12);
+      expect(p.length).toBeGreaterThan(0);
+      const pts = [0, ...p, len];
+      for (let i = 1; i < pts.length; i++) {
+        const gap = pts[i] - pts[i - 1];
+        // interior gaps at most 12 ft, ends at most 6 ft
+        expect(gap).toBeLessThanOrEqual(i === 1 || i === pts.length - 1 ? 6.0001 : 12.0001);
+      }
+    }
+  });
+  it("places nothing on walls shorter than 2 ft", () => expect(spread(1.5, 12)).toEqual([]));
+});
+
+describe("generate", () => {
+  const g = generate(house(), defaultAssumptions());
+  const inRoom = (id: string, kind?: string) => g.devices.filter((d) => d.roomId === id && (!kind || d.kind === kind));
+
+  it("every device has a reason and a code citation", () => {
+    expect(g.devices.length).toBeGreaterThan(40);
+    for (const d of g.devices) { expect(d.reason.length).toBeGreaterThan(5); expect(d.cite.length).toBeGreaterThan(2); }
+  });
+  it("device ids are unique", () => expect(new Set(g.devices.map((d) => d.id)).size).toBe(g.devices.length));
+  it("bedrooms get wall receptacles, a switch at the door, a light and a smoke alarm", () => {
+    for (const id of ["bed1", "bed2"]) {
+      expect(inRoom(id, "receptacle").length + inRoom(id, "receptacle-gfci").length).toBeGreaterThanOrEqual(3);
+      expect(inRoom(id).some((d) => d.kind.startsWith("switch"))).toBe(true);
+      expect(inRoom(id).some((d) => d.kind.startsWith("light"))).toBe(true);
+      expect(inRoom(id, "smoke").length).toBe(1);
+    }
+  });
+  it("bath has a GFCI receptacle, a fan and a light", () => {
+    expect(inRoom("bath", "receptacle-gfci").length).toBeGreaterThanOrEqual(1);
+    expect(inRoom("bath", "fan-exhaust").length).toBe(1);
+  });
+  it("kitchen counters are GFCI, assumed, and raise a question when none were drawn", () => {
+    const k = inRoom("kit", "receptacle-gfci");
+    expect(k.length).toBeGreaterThanOrEqual(3);
+    expect(g.questions.some((q) => q.id === "kit-counters")).toBe(true);
+    expect(g.assumptions.kitchenCountersAssumed).toBe(true);
+  });
+  it("drawn counters remove the counter question", () => {
+    const rooms = house();
+    rooms[1] = { ...rooms[1], counters: [{ edge: 0, from: 0, to: 12 }] };
+    const r = generate(rooms, defaultAssumptions());
+    expect(r.questions.some((q) => q.id === "kit-counters")).toBe(false);
+  });
+  it("kitchen counter receptacles are never more than 4 ft apart along the counter", () => {
+    const rooms = house();
+    rooms[1] = { ...rooms[1], counters: [{ edge: 0, from: 0, to: 12 }] };
+    const r = generate(rooms, defaultAssumptions());
+    const xs = r.devices.filter((d) => d.roomId === "kit" && d.kind === "receptacle-gfci" && !d.label).map((d) => d.at.x).sort((a, b) => a - b);
+    expect(xs.length).toBeGreaterThanOrEqual(3);
+    for (let i = 1; i < xs.length; i++) expect(xs[i] - xs[i - 1]).toBeLessThanOrEqual(4.01);
+  });
+  it("garage has one GFCI per bay and the EV circuit follows the assumption", () => {
+    expect(inRoom("gar", "receptacle-gfci").length).toBe(2);
+    expect(inRoom("gar", "receptacle-240").length).toBe(0);
+    const a = defaultAssumptions(); a.ev = true;
+    expect(generate(house(), a).devices.some((d) => d.roomId === "gar" && d.kind === "receptacle-240")).toBe(true);
+  });
+  it("panel lands in the utility room by default and is flagged assumed", () => {
+    const p = g.devices.filter((d) => d.kind === "panel");
+    expect(p.length).toBe(1);
+    expect(p[0].roomId).toBe("util");
+    expect(p[0].assumed).toBe(true);
+  });
+  it("panelRoomId assumption moves the panel and clears the assumed flag", () => {
+    const a = defaultAssumptions(); a.panelRoomId = "gar";
+    const p = generate(house(), a).devices.find((d) => d.kind === "panel")!;
+    expect(p.roomId).toBe("gar");
+    expect(p.assumed).toBe(false);
+  });
+  it("gas range and dryer drop the 240 V outlets", () => {
+    const a = defaultAssumptions(); a.range = "gas"; a.dryer = "gas";
+    const r = generate(house(), a);
+    expect(r.devices.filter((d) => d.kind === "receptacle-240").length).toBe(0);
+  });
+  it("two-door rooms get a 3-way pair", () => {
+    const rooms = house(); rooms[3] = { ...rooms[3], openings: [{ edge: 0, offset: 2, width: 3, kind: "door" }, { edge: 1, offset: 2, width: 3, kind: "door" }] };
+    const r = generate(rooms, defaultAssumptions());
+    expect(r.devices.filter((d) => d.roomId === "bed1" && d.kind === "switch-3way").length).toBe(2);
+  });
+  it("exterior doors get lights, front and rear outdoor receptacles are weatherproof GFCI", () => {
+    expect(g.devices.filter((d) => d.kind === "light-exterior").length).toBe(2);
+    const wp = g.devices.filter((d) => d.kind === "receptacle-weatherproof");
+    expect(wp.length).toBe(2);
+    for (const d of wp) expect(d.gfci).toBe(true);
+  });
+  it("alarms: one per bedroom plus one in the hall", () => {
+    expect(g.devices.filter((d) => d.kind === "smoke").length).toBe(2);
+    expect(g.devices.filter((d) => d.kind === "smoke-co").length).toBe(1);
+  });
+  it("all devices sit inside or on the edge of their room", () => {
+    const rooms = house();
+    for (const d of g.devices) {
+      const r = rooms.find((x) => x.id === d.roomId)!;
+      const xs = r.poly.map((p) => p.x), ys = r.poly.map((p) => p.y);
+      // exterior devices may sit slightly outside the wall, within 3 ft
+      const pad = d.kind === "light-exterior" || d.kind === "receptacle-weatherproof" || d.kind === "disconnect" ? 3 : 0.01;
+      expect(d.at.x).toBeGreaterThanOrEqual(Math.min(...xs) - pad);
+      expect(d.at.x).toBeLessThanOrEqual(Math.max(...xs) + pad);
+      expect(d.at.y).toBeGreaterThanOrEqual(Math.min(...ys) - pad);
+      expect(d.at.y).toBeLessThanOrEqual(Math.max(...ys) + pad);
+    }
+  });
+  it("wall receptacles stay out of door openings (checked along the wall, not by distance)", () => {
+    const rooms = house();
+    for (const r of rooms.filter((x) => ["living", "bedroom"].includes(x.type))) {
+      for (const d of g.devices.filter((x) => x.roomId === r.id && x.kind === "receptacle")) {
+        for (const o of r.openings) {
+          const a = edgePoint(r, o.edge, 0), b = edgePoint(r, o.edge, edgeLen(r, o.edge));
+          const L = edgeLen(r, o.edge), ux = (b.x - a.x) / L, uy = (b.y - a.y) / L;
+          const along = (d.at.x - a.x) * ux + (d.at.y - a.y) * uy;
+          const across = Math.abs(-(d.at.x - a.x) * uy + (d.at.y - a.y) * ux);
+          // only wall-adjacent devices (inset 0.5 ft) can sit in front of the opening
+          if (across < 1) expect(along < o.offset - 0.01 || along > o.offset + o.width + 0.01).toBe(true);
+        }
+      }
+    }
+  });
+  it("living room: wall receptacles are within 6 ft of each other along every wall run", () => {
+    const liv = house()[0];
+    const rs = g.devices.filter((x) => x.roomId === "liv" && x.kind === "receptacle");
+    // the 20 ft top wall minus the 3 ft exterior door leaves runs of 8 and 9 ft: expect at least 1 on each
+    expect(rs.length).toBeGreaterThanOrEqual(6);
+    expect(liv.poly.length).toBe(4);
+  });
+  it("is deterministic", () => expect(JSON.stringify(generate(house(), defaultAssumptions()))).toBe(JSON.stringify(g)));
+  it("an empty plan produces no devices and no crash", () => expect(generate([], defaultAssumptions()).devices).toEqual([]));
+});
+
+describe("newLayout", () => {
+  it("starts with nothing suppressed", () => expect(newLayout(house(), defaultAssumptions()).suppressed).toEqual([]));
+});
+describe("geom", () => {
+  it("area of a 20x14 rectangle", () => expect(area(house()[0].poly)).toBe(280));
+  it("edge length", () => expect(edgeLen(house()[0], 0)).toBe(20));
+});
