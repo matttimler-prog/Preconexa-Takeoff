@@ -1,0 +1,103 @@
+import { describe, expect, it } from "vitest";
+import type { Raster } from "../rasterfill";
+import { classify, detectRegions, inferOpenings, rectify, regionsToRooms, roomsFromPlan, sharedWalls } from "./detect";
+import { area } from "./geom";
+
+/** A synthetic 10 px per foot plan: walls are black boxes, doors are gaps. */
+function plan(W: number, H: number, walls: [number, number, number, number][], gaps: [number, number, number, number][] = []): Raster {
+  const data = new Uint8ClampedArray(W * H * 4).fill(255);
+  const fill = (x0: number, y0: number, x1: number, y1: number, v: number) => { for (let y = Math.max(0, y0); y < Math.min(H, y1); y++) for (let x = Math.max(0, x0); x < Math.min(W, x1); x++) { const i = (y * W + x) * 4; data[i] = data[i + 1] = data[i + 2] = v; data[i + 3] = 255; } };
+  for (const [x0, y0, x1, y1] of walls) fill(x0, y0, x1, y1, 0);
+  for (const [x0, y0, x1, y1] of gaps) fill(x0, y0, x1, y1, 255);
+  return { w: W, h: H, data };
+}
+const T = 5; // wall thickness in px
+const box = (x0: number, y0: number, x1: number, y1: number): [number, number, number, number][] => [[x0, y0, x1, y0 + T], [x0, y1 - T, x1, y1], [x0, y0, x0 + T, y1], [x1 - T, y0, x1, y1]];
+const house = () => {
+  const walls: [number, number, number, number][] = [
+    ...box(20, 20, 420, 320),
+    [217, 20, 222, 320], [20, 167, 420, 172], [217, 167, 222, 320], [317, 170, 322, 320],
+    [20, 267, 70, 272], [67, 267, 72, 320], // closet inside bed 1
+  ];
+  const gaps: [number, number, number, number][] = [
+    [215, 60, 224, 90],   // living to kitchen
+    [40, 165, 70, 174],   // living to bed 1
+    [340, 165, 370, 174], // kitchen to bed 2
+    [215, 230, 224, 260], // bed 1 to bath
+    [65, 280, 74, 310],   // bed 1 to closet
+    [100, 18, 130, 27],   // exterior door on living
+  ];
+  return plan(440, 340, walls, gaps);
+};
+const FT = 0.1;
+
+describe("detectRegions", () => {
+  const img = house();
+  const regions = detectRegions(img, { radiiPx: [17, 10, 5, 1], minAreaPx: 8 * 100, maxAreaPx: 2500 * 100 });
+  const at = (x: number, y: number) => regions.filter((r) => { let c = false; const p = r.poly; for (let i = 0, j = p.length - 1; i < p.length; j = i++) if ((p[i].y > y) !== (p[j].y > y) && x < ((p[j].x - p[i].x) * (y - p[i].y)) / (p[j].y - p[i].y) + p[i].x) c = !c; return c; });
+  it("finds the five rooms and the closet", () => expect(regions.length).toBe(6));
+  it("each room centre falls in exactly one region (no overlaps, nothing missed)", () => {
+    for (const [x, y] of [[120, 90], [320, 90], [120, 220], [270, 245], [370, 245], [45, 295]]) expect(at(x, y).length).toBe(1);
+  });
+  it("areas are within 10% of the drawn rooms", () => {
+    const sq = (r: (typeof regions)[number]) => area(r.poly) * FT * FT;
+    const living = at(120, 90)[0], kitchen = at(320, 90)[0], bath = at(270, 245)[0], closet = at(45, 295)[0];
+    expect(sq(living)).toBeGreaterThan(19.5 * 14.5 * 0.9); expect(sq(living)).toBeLessThan(19.5 * 14.5 * 1.1);
+    expect(sq(kitchen)).toBeGreaterThan(19.5 * 14.5 * 0.9); expect(sq(kitchen)).toBeLessThan(19.5 * 14.5 * 1.1);
+    expect(sq(bath)).toBeGreaterThan(9.5 * 14.5 * 0.9); expect(sq(bath)).toBeLessThan(9.5 * 14.5 * 1.1);
+    expect(sq(closet)).toBeGreaterThan(4.5 * 4.5 * 0.85); expect(sq(closet)).toBeLessThan(4.5 * 4.5 * 1.15);
+  });
+  it("ignores the outside and tiny specks", () => {
+    for (const r of regions) { expect(r.bbox.x1 - r.bbox.x0).toBeLessThan(440); expect(r.areaPx).toBeGreaterThan(800); }
+  });
+  it("a plan with no closed spaces finds nothing", () => expect(detectRegions(plan(100, 100, []), { radiiPx: [5], minAreaPx: 10, maxAreaPx: 1e6 })).toEqual([]));
+});
+
+describe("rooms from the plan", () => {
+  const texts = [{ str: "LIVING ROOM", x: 100, y: 80 }, { str: "20'-0\" x 15'-0\"", x: 100, y: 100 }, { str: "KITCHEN", x: 300, y: 80 }, { str: "BEDROOM 1", x: 100, y: 200 }, { str: "BATH", x: 260, y: 230 }, { str: "BEDROOM 2", x: 360, y: 230 }, { str: "CL", x: 40, y: 290 }];
+  const { rooms } = roomsFromPlan(house(), texts, FT);
+  const byName = (n: string) => rooms.find((r) => r.name.toLowerCase() === n.toLowerCase())!;
+  it("names and types rooms from the text inside them", () => {
+    expect(byName("Living Room").type).toBe("living"); expect(byName("Kitchen").type).toBe("kitchen"); expect(byName("Bedroom 1").type).toBe("bedroom");
+    expect(byName("Bath").type).toBe("bath"); expect(byName("Bedroom 2").type).toBe("bedroom"); expect(rooms.find((r) => r.type === "closet")).toBeTruthy();
+  });
+  it("bedrooms are marked sleeping", () => expect(byName("Bedroom 1").sleeping).toBe(true));
+  it("rooms come back in feet and rectangular", () => {
+    const k = byName("Kitchen"); expect(k.poly.length).toBe(4);
+    expect(area(k.poly)).toBeGreaterThan(250); expect(area(k.poly)).toBeLessThan(320);
+  });
+  it("each interior room gets a doorway and ids are unique", () => {
+    for (const r of rooms) expect(r.openings.filter((o) => o.kind === "door" || o.kind === "opening").length).toBeGreaterThanOrEqual(1);
+    expect(new Set(rooms.map((r) => r.id)).size).toBe(rooms.length);
+  });
+  it("gives the living room a front door and the kitchen a rear door", () => {
+    expect(byName("Living Room").openings.some((o) => o.kind === "exterior")).toBe(true);
+    expect(byName("Kitchen").openings.some((o) => o.kind === "exterior")).toBe(true);
+  });
+  it("openings sit on their wall: offset plus width fits the edge", () => {
+    for (const r of rooms) for (const o of r.openings) {
+      const a = r.poly[o.edge], b = r.poly[(o.edge + 1) % r.poly.length];
+      expect(o.offset).toBeGreaterThanOrEqual(0); expect(o.offset + o.width).toBeLessThanOrEqual(Math.hypot(b.x - a.x, b.y - a.y) + 0.05);
+    }
+  });
+});
+
+describe("classify", () => {
+  it.each([["MASTER BEDROOM", "bedroom"], ["Powder", "halfbath"], ["W.I.C.", "closet"], ["PANTRY", "closet"], ["2-CAR GARAGE", "garage"], ["Great Room", "living"], ["MUD ROOM", "foyer"], ["LAUNDRY", "laundry"], ["MECH", "utility"], ["COVERED PORCH", "porch"], ["BATH 2", "bath"], ["DINING", "dining"], ["HALL", "hall"], ["OFFICE", "office"]])("%s", (t, ty) => expect(classify(t as string)?.type).toBe(ty));
+  it("returns null for text that names nothing", () => { expect(classify("N")).toBeNull(); expect(classify("")).toBeNull(); expect(classify("SEE DETAIL 4")).toBeNull(); });
+});
+
+describe("rectify and shared walls", () => {
+  it("snaps a slightly crooked rectangle flat", () => {
+    const r = rectify([{ x: 0, y: 0 }, { x: 10, y: 0.2 }, { x: 10.1, y: 8 }, { x: 0.1, y: 8.1 }], 0.35);
+    expect(r.length).toBe(4); expect(r[0].y).toBe(r[1].y); expect(r[1].x).toBe(r[2].x);
+  });
+  it("finds the wall two rooms share and none between rooms that only touch at a corner", () => {
+    const a = { id: "a", name: "A", type: "other" as const, poly: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 }], openings: [] };
+    const b = { ...a, id: "b", poly: [{ x: 10.4, y: 0 }, { x: 20, y: 0 }, { x: 20, y: 10 }, { x: 10.4, y: 10 }] };
+    const c = { ...a, id: "c", poly: [{ x: 10.4, y: 10.4 }, { x: 20, y: 10.4 }, { x: 20, y: 20 }, { x: 10.4, y: 20 }] };
+    expect(sharedWalls([a, b]).length).toBe(1);
+    expect(sharedWalls([a, c]).length).toBe(0);
+    expect(inferOpenings([a, b]).every((r) => r.openings.length >= 1)).toBe(true);
+  });
+});
