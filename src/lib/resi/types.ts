@@ -30,10 +30,18 @@ export type Assumptions = {
   outdoorReceptacles: { front: boolean; rear: boolean };
   kitchenCountersAssumed: boolean; // true when counter runs were guessed, not drawn
   recessedKitchen: boolean;
+  generalAmps: 15 | 20;            // branch circuits for general receptacles
+  wire: "nm" | "mc";               // cable type for costing
+  wasteFraction: number;           // added to every cable length
+  outsideAreaFactor: number;       // rooms are drawn to inside dimensions; this scales to outside area for the load calc
+  dropAllowanceFt?: number;        // cable allowance per device for vertical runs; default is half the ceiling height plus 1 ft
+  evAmps: number;                  // EV circuit breaker size when ev is on
+  loads: Loads;                    // nameplate VA assumptions for the load calc
   /** A free note per assumption id, shown in the panel so a person can see why a rule fired. */
   notes?: Record<string, string>;
 };
 
+export type Loads = { range: number; dryer: number; waterHeater: number; dishwasher: number; disposal: number; microwave: number; furnaceFan: number; acVA: number; heatKw: number; sump: number };
 export type DeviceKind =
   | "receptacle" | "receptacle-gfci" | "receptacle-240" | "receptacle-weatherproof" | "receptacle-dedicated"
   | "switch" | "switch-3way" | "switch-dimmer" | "light" | "light-recessed" | "light-exterior" | "fan-exhaust" | "fan-ceiling"
@@ -48,7 +56,17 @@ export type Device = {
   edited?: boolean; // true after a person moved or changed it
 };
 
-export type Circuit = { id: string; name: string; amps: number; volts: 120 | 240; wire: string; protection: string; deviceIds: string[] };
+export type CircuitKind = "general" | "lighting" | "sabc" | "bath" | "laundry" | "garage" | "outdoor" | "dedicated";
+export type Protection = "Standard" | "AFCI" | "GFCI" | "AFCI/GFCI";
+export type Circuit = {
+  id: string; name: string; nameEdited?: boolean; kind: CircuitKind;
+  amps: number; volts: 120 | 240; poles: 1 | 2; wire: string; protection: Protection;
+  /** Devices in cable order. The first one is where the home run lands; each next device is tied in after the one before. */
+  deviceIds: string[];
+  homeRunDeviceId?: string; // set by a person to pick where the home run lands
+  orderLocked?: boolean; // true once a person set the tie-in order; automatic ordering stops touching it
+  lengthFt?: number; warnings?: string[];
+};
 export type Question = { id: string; text: string; assumptionKey?: string };
 export type Layout = {
   rooms: Room[]; devices: Device[]; circuits: Circuit[]; assumptions: Assumptions; questions: Question[]; notes: string[];
@@ -61,4 +79,6 @@ export const defaultAssumptions = (): Assumptions => ({
   hvac: { condenser: true, furnace: true, heatPumpOrElectricHeat: false },
   ev: false, dishwasher: true, disposal: true, microwave: true, sumpPump: false,
   ceilingFt: 8, outdoorReceptacles: { front: true, rear: true }, kitchenCountersAssumed: false, recessedKitchen: false,
+  generalAmps: 15, wire: "nm", wasteFraction: 0.1, outsideAreaFactor: 1.1, evAmps: 50,
+  loads: { range: 12000, dryer: 5000, waterHeater: 4500, dishwasher: 1200, disposal: 900, microwave: 1500, furnaceFan: 600, acVA: 4800, heatKw: 0, sump: 600 },
 });

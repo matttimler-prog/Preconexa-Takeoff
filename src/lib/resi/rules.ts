@@ -1,5 +1,6 @@
 import type { Assumptions, Device, DeviceKind, Layout, Pt, Question, Room, RoomType } from "./types";
 import { area, centroid, dist, edgeLen, edgePoint, inset, lerp, wallRuns } from "./geom";
+import { autoCircuits } from "./circuits";
 
 /**
  * Residential layout rules. Each device carries a plain-language reason and a code section so a person can check it.
@@ -7,7 +8,9 @@ import { area, centroid, dist, edgeLen, edgePoint, inset, lerp, wallRuns } from 
  */
 const HABITABLE: RoomType[] = ["bedroom", "living", "family", "dining", "office", "other"];
 const isHab = (t: RoomType) => HABITABLE.includes(t);
-const GFCI_ROOMS: RoomType[] = ["bath", "halfbath", "kitchen", "laundry", "garage", "basement", "utility", "porch"];
+/** Rooms where this tool does not tag AFCI. Finished basements with habitable rooms need it; confirm for the edition. */
+export const NO_AFCI: RoomType[] = ["garage", "porch", "bath", "halfbath", "utility", "basement"];
+export const GFCI_ROOMS: RoomType[] = ["bath", "halfbath", "kitchen", "laundry", "garage", "basement", "utility", "porch"];
 
 type Ctx = { a: Assumptions; devices: Device[]; questions: Question[]; notes: string[]; n: Record<string, number> };
 const nid = (c: Ctx, k: string) => { c.n[k] = (c.n[k] ?? 0) + 1; return `${k}-${c.n[k]}`; };
@@ -17,7 +20,7 @@ function add(c: Ctx, r: Room, kind: DeviceKind, at: Pt, reason: string, cite: st
   c.devices.push({
     id: nid(c, `${r.id}-${kind}`), kind: gf && kind === "receptacle" ? "receptacle-gfci" : kind, at, roomId: r.id, reason, cite,
     gfci: gf || kind === "receptacle-gfci" || kind === "receptacle-weatherproof" || undefined,
-    afci: r.type !== "garage" && r.type !== "porch" && (kind.startsWith("receptacle") || kind.startsWith("light") || kind.startsWith("switch")) && kind !== "receptacle-weatherproof" ? true : undefined,
+    afci: !NO_AFCI.includes(r.type) && (kind.startsWith("receptacle") || kind.startsWith("light") || kind.startsWith("switch")) && kind !== "receptacle-weatherproof" ? true : undefined,
     ...extra,
   });
 }
@@ -194,6 +197,6 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
 
 export function newLayout(rooms: Room[], a: Assumptions): Layout {
   const g = generate(rooms, a);
-  return { rooms, devices: g.devices, circuits: [], assumptions: g.assumptions, questions: g.questions, notes: g.notes, suppressed: [] };
+  return { rooms, devices: g.devices, circuits: autoCircuits({ devices: g.devices, rooms, assumptions: g.assumptions }), assumptions: g.assumptions, questions: g.questions, notes: g.notes, suppressed: [] };
 }
 export { dist };
