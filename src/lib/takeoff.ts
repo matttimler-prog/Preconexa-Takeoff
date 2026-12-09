@@ -4,6 +4,7 @@ import type { SymbolDef } from "./toolchest";
 import type { Shape } from "./shapes";
 import { angleDeg, areaOf, circleFrom3, circleOf, outline, perimeterOf } from "./shapes";
 import { centroid } from "./geom";
+import type { Layout as ResiLayout } from "./resi/types";
 
 /** What a markup measures. "markup" is a plain annotation with no quantity. */
 export type Kind = "length" | "area" | "count" | "perimeter" | "volume" | "cutout" | "angle" | "radius" | "diameter" | "markup";
@@ -31,14 +32,17 @@ export type Measurement = {
   isSpace?: boolean;
   /** For viewport markups: the scale (feet per page unit) that applies inside the box. */
   vpScale?: number;
+  /** A fixed quantity that replaces the measured one (used by the Residential layout for wire allowances and breaker counts). The drawn shape is only a marker. */
+  qty?: number;
 };
-export type Takeoff = { layers: Layer[]; measurements: Measurement[]; feetPerUnit: Record<number, number>; scaleNote?: Record<number, string>; bookmarks?: { id: string; name: string; page: number }[]; costs?: Record<string, number> };
+export type Takeoff = { resi?: ResiLayout; layers: Layer[]; measurements: Measurement[]; feetPerUnit: Record<number, number>; scaleNote?: Record<number, string>; bookmarks?: { id: string; name: string; page: number }[]; costs?: Record<string, number> };
 
 /**
  * Quantity in the kind's unit (LF, SF, CF, EA, degrees). Null if the page is not calibrated.
  * Counts, angles and plain markups never need a scale. Cutouts are negative so they subtract from their area's total.
  */
 export function quantity(m: Measurement, feetPerUnit: number | undefined): number | null {
+  if (typeof m.qty === "number" && Number.isFinite(m.qty)) return m.qty;
   if (m.kind === "count") return m.pts.length;
   if (m.kind === "angle") return m.pts.length >= 3 ? angleDeg(m.pts[0], m.pts[1], m.pts[2]) : null;
   if (m.kind === "markup") return null;

@@ -11,8 +11,10 @@ export const DEVICE_LABEL: Record<DeviceKind, string> = {
   smoke: "Smoke alarm", "smoke-co": "Smoke/CO alarm", co: "CO alarm", panel: "Panel", disconnect: "Disconnect", junction: "Junction box",
   data: "Data outlet", tv: "TV outlet", thermostat: "Thermostat", doorbell: "Doorbell",
 };
-const SWITCHLIKE = new Set<DeviceKind>(["receptacle", "receptacle-gfci", "receptacle-240", "receptacle-weatherproof", "receptacle-dedicated", "switch", "switch-3way", "switch-dimmer", "data", "tv", "thermostat", "doorbell"]);
-const FIXTURE = new Set<DeviceKind>(["light", "light-recessed", "light-exterior", "fan-exhaust", "fan-ceiling", "smoke", "smoke-co", "co"]);
+export const SWITCHLIKE = new Set<DeviceKind>(["receptacle", "receptacle-gfci", "receptacle-240", "receptacle-weatherproof", "receptacle-dedicated", "switch", "switch-3way", "switch-dimmer", "data", "tv", "thermostat", "doorbell"]);
+export const FIXTURE = new Set<DeviceKind>(["light", "light-recessed", "light-exterior", "fan-exhaust", "fan-ceiling", "smoke", "smoke-co", "co"]);
+
+export const hasDeviceBox = (d: { kind: DeviceKind }) => SWITCHLIKE.has(d.kind) && d.kind !== "thermostat";
 
 export type OutRow = { section: "Devices" | "Boxes and plates" | "Wire" | "Breakers" | "Panel"; label: string; qty: number; unit: string; note?: string };
 
@@ -41,7 +43,7 @@ export function layoutOutputs(l: Layout): Outputs {
   const counts = new Map<string, number>();
   for (const d of l.devices) counts.set(DEVICE_LABEL[d.kind], (counts.get(DEVICE_LABEL[d.kind]) ?? 0) + 1);
   for (const [label, qty] of [...counts].sort((x, y) => x[0].localeCompare(y[0]))) rows.push({ section: "Devices", label, qty, unit: "EA" });
-  const boxes = l.devices.filter((d) => SWITCHLIKE.has(d.kind) && d.kind !== "thermostat").length;
+  const boxes = l.devices.filter(hasDeviceBox).length;
   const fixtures = l.devices.filter((d) => FIXTURE.has(d.kind)).length;
   if (boxes) rows.push({ section: "Boxes and plates", label: "Device box", qty: boxes, unit: "EA", note: "One per switch, receptacle or low-voltage outlet. Ganging not applied." });
   if (boxes) rows.push({ section: "Boxes and plates", label: "Cover plate", qty: boxes, unit: "EA" });

@@ -171,6 +171,8 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
   if (asm.outdoorReceptacles.front) { const x = ext[0]; if (x) add(c, x.room, "receptacle-weatherproof", lerp(x.at, centroid(x.room.poly), -0.15), "Front outdoor receptacle, GFCI and weatherproof, readily accessible at grade. Which door is the front is assumed.", "210.52(E)(1), 210.8(A)(3)", { assumed: true, label: "Front" }); else c.questions.push({ id: "ext-front", text: "No exterior doors are marked, so no outdoor receptacles were placed. Mark the exterior doors." }); }
   if (asm.outdoorReceptacles.rear) { const x = ext[1] ?? ext[0]; if (x) add(c, x.room, "receptacle-weatherproof", lerp(x.at, centroid(x.room.poly), -0.15), "Rear outdoor receptacle, GFCI and weatherproof.", "210.52(E)(1), 210.8(A)(3)", { assumed: true, label: "Rear" }); }
 
+  if (asm.ev && !rooms.some((r) => r.type === "garage")) c.questions.push({ id: "ev-place", text: "The EV charger is on but no garage is drawn, so no outlet or circuit was placed for it. The service load still includes it. Add the outlet where it goes.", assumptionKey: "ev" });
+
   // Alarms: each sleeping room, outside sleeping areas, and CO.
   const bedrooms = rooms.filter((r) => r.type === "bedroom" || r.sleeping);
   for (const r of bedrooms) add(c, r, "smoke", inset(r, centroid(r.poly), 0), "Smoke alarm in each sleeping room, interconnected with the rest.", "IRC R314.3 / NFPA 72");
