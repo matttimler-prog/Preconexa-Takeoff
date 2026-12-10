@@ -14,6 +14,7 @@ import { applyToTakeoff, isResi } from "../lib/resi/takeoffmap";
 import { buildMessages, parseReply, previewOps, type AiMessage, type Preview } from "../lib/resi/aiops";
 import { area } from "../lib/resi/geom";
 import { panelOf } from "../lib/resi/circuits";
+import { addEntries, exportLib, importLib, loadLib, saveLib } from "../lib/resi/labellib";
 
 type Mode =
   | { k: "none" } | { k: "add"; kind: DeviceKind } | { k: "room" } | { k: "area"; first?: Pt } | { k: "trace"; pts: Pt[] }
@@ -33,7 +34,7 @@ const CIRCUIT_COLORS = ["#e11d48", "#2563eb", "#16a34a", "#d97706", "#7c3aed", "
 export type ResiArgs = {
   t: Takeoff; apply: (f: (t: Takeoff) => Takeoff) => void; page: number; fpu: number | undefined; zoom: number;
   svgRef: RefObject<SVGSVGElement | null>; tool: string; say: (s: string) => void;
-  detectRooms: (o?: { ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => Promise<Room[]>; embedded: boolean; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
+  detectRooms: (o?: { ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => Promise<Room[]>; embedded: boolean; learnLabels: (rooms: Room[]) => number; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
 };
 
 const dist = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -61,6 +62,7 @@ export function useResi(a: ResiArgs) {
   const [mode, setMode] = useState<Mode>({ k: "none" });
   const [readDrawn, setReadDrawn] = useState(false); // also read lettering that is drawn as lines (slower)
   const [planBox, setPlanBox] = useState<Record<number, { x0: number; y0: number; x1: number; y1: number }>>({}); // plan area picked by hand, in feet, per page
+  const [libN, setLibN] = useState(() => loadLib().length); // saved label pictures
   const [taught, setTaught] = useState(0); // bumps when a correction is remembered, so the count below redraws
   const [tab, setTab] = useState<Tab>("rooms");
   const [selDev, setSelDev] = useState<string | null>(null);
@@ -268,9 +270,14 @@ export function useResi(a: ResiArgs) {
         {planBox[page] && <button className="btn" onClick={() => setPlanBox((b) => { const n = { ...b }; delete n[page]; return n; })}>Clear area</button>}
         <button className={`btn${mode.k === "room" ? " on" : ""}`} disabled={!fpu} onClick={() => setMode({ k: "room" })}>Click a room</button>
         <button className="btn" disabled={!fpu} onClick={() => setMode({ k: "trace", pts: [] })}>Trace a room</button>
+        <button className="btn" disabled={!layout || !layout.rooms.length} title="Save a picture of each room's label so later plans find it without reading characters or an AI" onClick={() => { const n = a.learnLabels(layout!.rooms); setLibN(loadLib().length); say(n ? `Saved ${n} room labels to your library. Later plans will find them by picture.` : "Nothing to save: run Find rooms on this page first so the labels are known."); }}>Remember these labels</button>
         <button className="btn" disabled={!layout} onClick={() => setMode({ k: "door", kind: "door" })}>Add a door</button>
         <button className="btn" disabled={!layout} onClick={() => setMode({ k: "counter" })}>Mark counters</button>
       </div>
+      <div className="muted" style={{ margin: "6px 0", display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>Label library: {libN} saved
+        <button className="btn" style={{ height: 22 }} disabled={!libN} onClick={() => { const b = new Blob([exportLib(loadLib())], { type: "application/json" }); const u = URL.createObjectURL(b); const el = document.createElement("a"); el.href = u; el.download = "preconexa-label-library.json"; el.click(); URL.revokeObjectURL(u); }}>Export</button>
+        <label className="btn" style={{ height: 22, display: "inline-flex", alignItems: "center" }}>Import<input type="file" accept="application/json" style={{ display: "none" }} onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return; const got = importLib(await f.text()); if (!got) { say("That file is not a label library."); return; } saveLib(addEntries(loadLib(), got)); setLibN(loadLib().length); say(`Imported ${got.length} labels.`); }} /></label>
+        <button className="btn" style={{ height: 22 }} disabled={!libN} onClick={() => { if (confirm("Forget every saved label?")) { saveLib([]); setLibN(0); } }}>Forget</button></div>
       <p className="muted" style={{ margin: "6px 0" }}>Rooms are found where walls close, named from the plan's own text. On a sheet with several drawings or no readable labels, use Set plan area (two corners around the floor plan) first. Doors, exterior doors and counters are guesses until you check them.</p>
       {layout && layout.questions.length > 0 && <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: 4, padding: 6, margin: "6px 0" }}><b>Check these</b>{layout.questions.map((q) => <div key={q.id} style={{ marginTop: 3 }}>• {q.text}</div>)}</div>}
       {layout?.rooms.map((r) => (

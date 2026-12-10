@@ -8,6 +8,8 @@ import type { IconName } from "./components/Icons";
 import { useResi } from "./components/Resi";
 import { classify, eraseBoxes } from "./lib/resi/detect";
 import { planArea, roomSeeds, roomsFromSheet } from "./lib/resi/grow";
+import type { Room } from "./lib/resi/types";
+import { addEntries, encodeEntry, findLabels, loadLib, saveLib } from "./lib/resi/labellib";
 import { loadPrefs } from "./lib/resi/labelmemory";
 import type { AiMessage } from "./lib/resi/aiops";
 import { MenuBar } from "./components/MenuBar";
@@ -1974,6 +1976,26 @@ export function App() {
     aiWait.current.set(id, (r) => { clearTimeout(timer); if (r.error) reject(new Error(r.error)); else resolve(r.text ?? ""); });
     window.parent.postMessage({ type: AI_REQUEST, id, messages }, po);
   });
+  const lastSheet = useRef<{ im: { w: number; h: number; data: Uint8ClampedArray }; texts: { str: string; x: number; y: number; w: number; h: number }[]; s: number; x0: number; y0: number; ft: number } | null>(null);
+  /** Save a picture of each confirmed room's label into the label library, so later plans find it without reading characters or an AI. */
+  const learnLabels = (rooms: Room[]): number => {
+    const L = lastSheet.current; if (!L) return 0;
+    const isWord = (t: string) => /^(treads?|risers?|rises|runs|stairs?|primary|master|guest|dog|great|family|dining|living|mud|pantry|powder|room|walk|in|dinette|nook|bonus|loft|den)$/i.test(t) || /^#\d{1,2}$/.test(t) || !!classify(t);
+    const add: ReturnType<typeof encodeEntry>[] = [];
+    for (const r of rooms) {
+      const poly = r.poly.map((p) => ({ x: (p.x / L.ft - L.x0) * L.s, y: (p.y / L.ft - L.y0) * L.s }));
+      const inPoly = (x: number, y: number) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i]!, b = poly[j]!; if ((a.y > y) !== (b.y > y) && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) c = !c; } return c; };
+      const bits = L.texts.filter((t) => inPoly(t.x, t.y) && isWord(t.str.replace(/[^A-Za-z/.#0-9-]/g, "").replace(/^([A-Za-z/.-]+)\d*$/, "$1")));
+      if (!bits.length) continue;
+      const tall = Math.max(...bits.map((b) => b.h)); const use = bits.filter((b) => b.h >= tall * 0.6); // the big lettering is the label; small notes are not
+      const x0 = Math.min(...use.map((b) => b.x - b.w / 2)) - 3, y0 = Math.min(...use.map((b) => b.y - b.h / 2)) - 3;
+      const x1 = Math.max(...use.map((b) => b.x + b.w / 2)) + 3, y1 = Math.max(...use.map((b) => b.y + b.h / 2)) + 3;
+      add.push(encodeEntry(L.im, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, L.s, r.name, r.type));
+    }
+    const ok = add.filter((e): e is NonNullable<typeof e> => !!e);
+    if (ok.length) saveLib(addEntries(loadLib(), ok));
+    return ok.length;
+  };
   const detectRooms = async (o?: { ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => {
     // Walk the room labels first: they say where the floor plan is on a busy sheet (a detail drawing at another scale sits beside it) and
     // where each room starts. The plan area is then redrawn at a sharp scale so thin lines and heavy walls can be told apart.
@@ -1994,6 +2016,13 @@ export function App() {
       const inside = boxes.filter((b) => b.x + b.w > x0 && b.x < x1 && b.y + b.h > y0 && b.y < y1);
       const px = inside.map((b) => ({ x: (b.x - x0) * s, y: (b.y - y0) * s, w: b.w * s, h: b.h * s }));
       const texts = inside.map((b) => ({ str: b.str, x: (b.x + b.w / 2 - x0) * s, y: (b.y + b.h / 2 - y0) * s, w: b.w * s, h: b.h * s }));
+      // Labels the person confirmed on earlier plans: find them by picture first, so characters and AI are rarely needed.
+      const lib = loadLib();
+      if (lib.length) {
+        const hits = findLabels({ w: im.width, h: im.height, data: im.data }, lib, s);
+        for (const h of hits) if (!px.some((r) => Math.abs(r.x + r.w / 2 - h.x) < r.w && Math.abs(r.y + r.h / 2 - h.y) < r.h)) { texts.push({ str: h.str, x: h.x, y: h.y, w: h.w, h: h.h }); px.push({ x: h.x - h.w / 2, y: h.y - h.h / 2, w: h.w, h: h.h }); }
+        if (hits.length) o?.onStatus?.(`Found ${hits.length} labels from your saved library.`);
+      }
       // Some plans draw their lettering as lines, so the page has no text to read. Read the picture instead when asked, or when too few room names came from real text.
       if (o?.ocr || roomSeeds(texts).length < 3) {
         o?.onStatus?.("Reading the drawn labels. This can take a minute…");
@@ -2001,13 +2030,15 @@ export function App() {
           // keep only words that can name a room: reading a drawing gives a lot of fragments, and a stray one beside a real label spoils it
           const useful = (t: string) => /^(treads?|risers?|rises|runs|stairs?|primary|master|guest|dog|great|family|dining|living|mud|pantry|powder|room|walk|in|dinette|nook|bonus|loft|den)$/i.test(t) || /^#\d{1,2}$/.test(t) || !!classify(t);
           const words = (await ocrCanvas(c)).filter((w) => w.conf >= 35 && useful(w.text.trim().replace(/[^A-Za-z/.#0-9-]/g, "").replace(/^([A-Za-z/.-]+)\d*$/, "$1")));
-          for (const w of words) {
+          const tallest = Math.max(0, ...words.map((w) => w.y1 - w.y0)); // lettering of room names is the largest; notes such as "GARAGE WALLS" are smaller and are not rooms
+          for (const w of words.filter((w) => w.y1 - w.y0 >= tallest * 0.5 || /^#\d/.test(w.text.trim()))) {
             const cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2;
             if (px.some((r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h)) continue; // already real text
             texts.push({ str: w.text.trim(), x: cx, y: cy, w: w.x1 - w.x0, h: w.y1 - w.y0 }); px.push({ x: w.x0, y: w.y0, w: w.x1 - w.x0, h: w.y1 - w.y0 });
           }
         } catch { o?.onStatus?.("Could not read the drawn labels; using the plan's own text only."); }
       }
+      lastSheet.current = { im: { w: im.width, h: im.height, data: new Uint8ClampedArray(im.data) }, texts: texts.slice(), s, x0, y0, ft };
       const clean = eraseBoxes({ w: im.width, h: im.height, data: im.data }, px);
       return roomsFromSheet(clean, texts, ft / s, { origin: { x: x0 * ft, y: y0 * ft }, prefs: loadPrefs() }).rooms;
     }
@@ -2017,7 +2048,7 @@ export function App() {
     const clean = eraseBoxes(raster, boxes.map((b) => ({ x: b.x * s, y: b.y * s, w: b.w * s, h: b.h * s })));
     return roomsFromSheet(clean, texts, ft / s, { prefs: loadPrefs() }).rooms;
   };
-  const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, embedded: !!parentOrigin(window, window, document.referrer), askAI, projectName: fileName.replace(/\.pdf$/i, "") });
+  const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, embedded: !!parentOrigin(window, window, document.referrer), askAI, learnLabels, projectName: fileName.replace(/\.pdf$/i, "") });
 
   const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Compare revisions" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : rightTab === "resi" ? "Residential layout" : "Keyboard shortcuts";
 
