@@ -37,6 +37,10 @@ describe("labels", () => {
     const c = labelClusters(texts).map((x) => x.str);
     expect(c).toContain("BEDROOM 1"); expect(c).toContain("BEDROOM 2"); expect(c).toContain("LIVING");
   });
+  it("keeps the label when its text run also carries the dimension", () => {
+    const c = labelClusters([word("GREAT ROOM 19'-8\" x 21'-0\"", 100, 100), word("1/ 10'-6 Bedroom #3 $", 300, 300), word("1/2 BATH", 50, 50)]).map((x) => x.str);
+    expect(c).toContain("GREAT ROOM"); expect(c).toContain("Bedroom #3"); expect(c).toContain("1/2 BATH");
+  });
   it("ignores fixture and note text", () => {
     const s = roomSeeds([word("SHOWER", 50, 10), word("WASHER", 10, 80), word("PRIMARY", 10, 150), word("BATH", 55, 150), word("W/C", 10, 220)]);
     expect(s.map((x) => x.type).sort()).toEqual(["bath", "halfbath"]);

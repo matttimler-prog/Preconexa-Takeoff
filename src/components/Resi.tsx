@@ -33,7 +33,7 @@ const CIRCUIT_COLORS = ["#e11d48", "#2563eb", "#16a34a", "#d97706", "#7c3aed", "
 export type ResiArgs = {
   t: Takeoff; apply: (f: (t: Takeoff) => Takeoff) => void; page: number; fpu: number | undefined; zoom: number;
   svgRef: RefObject<SVGSVGElement | null>; tool: string; say: (s: string) => void;
-  detectRooms: () => Promise<Room[]>; embedded: boolean; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
+  detectRooms: (o?: { ocr?: boolean; onStatus?: (m: string) => void }) => Promise<Room[]>; embedded: boolean; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
 };
 
 const dist = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -59,6 +59,7 @@ export function useResi(a: ResiArgs) {
   const { t, apply, page, fpu, zoom, svgRef, say } = a;
   const layout: Layout | null = t.resi ?? null;
   const [mode, setMode] = useState<Mode>({ k: "none" });
+  const [readDrawn, setReadDrawn] = useState(false); // also read lettering that is drawn as lines (slower)
   const [taught, setTaught] = useState(0); // bumps when a correction is remembered, so the count below redraws
   const [tab, setTab] = useState<Tab>("rooms");
   const [selDev, setSelDev] = useState<string | null>(null);
@@ -99,8 +100,8 @@ export function useResi(a: ResiArgs) {
     if (!fpu) { say("Set the sheet's scale first, so rooms come out in real feet."); return; }
     setBusy(true); say("Looking for rooms…");
     try {
-      const key = `${page}#${fpu}`;
-      const rooms = detected.current?.key === key ? detected.current.rooms : await a.detectRooms();
+      const key = `${page}#${fpu}#${readDrawn}#${JSON.stringify(loadPrefs())}`;
+      const rooms = detected.current?.key === key ? detected.current.rooms : await a.detectRooms({ ocr: readDrawn, onStatus: say });
       detected.current = { key, rooms };
       if (!rooms.length) { say("No closed rooms were found. If the walls have gaps, trace rooms by hand or draw the missing wall line."); return; }
       if (replace) {
@@ -251,6 +252,7 @@ export function useResi(a: ResiArgs) {
       {!fpu && <p style={{ color: "#b45309" }}>This sheet has no scale yet. Set it first (calibrate on a known dimension, or type the printed scale) so the rooms and cable lengths come out in feet.</p>}
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
         <button className="btn" disabled={busy || !fpu} onClick={() => void findRooms(true)}>{busy ? "Working…" : layout ? "Find rooms again" : "Find rooms on this page"}</button>
+        <label className="muted" style={{ display: "flex", gap: 4, alignItems: "center", width: "100%" }}><input type="checkbox" checked={readDrawn} onChange={(e) => setReadDrawn(e.target.checked)} />Also read labels drawn as lines (slower, about a minute)</label>
         <button className={`btn${mode.k === "room" ? " on" : ""}`} disabled={!fpu} onClick={() => setMode({ k: "room" })}>Click a room</button>
         <button className="btn" disabled={!fpu} onClick={() => setMode({ k: "trace", pts: [] })}>Trace a room</button>
         <button className="btn" disabled={!layout} onClick={() => setMode({ k: "door", kind: "door" })}>Add a door</button>

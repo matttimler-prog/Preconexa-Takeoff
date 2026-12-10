@@ -6,8 +6,8 @@ import { ToolChestPanel } from "./components/ToolChestPanel";
 import { Icon } from "./components/Icons";
 import type { IconName } from "./components/Icons";
 import { useResi } from "./components/Resi";
-import { eraseBoxes } from "./lib/resi/detect";
-import { planArea, roomsFromSheet } from "./lib/resi/grow";
+import { classify, eraseBoxes } from "./lib/resi/detect";
+import { planArea, roomSeeds, roomsFromSheet } from "./lib/resi/grow";
 import { loadPrefs } from "./lib/resi/labelmemory";
 import type { AiMessage } from "./lib/resi/aiops";
 import { MenuBar } from "./components/MenuBar";
@@ -1974,13 +1974,13 @@ export function App() {
     aiWait.current.set(id, (r) => { clearTimeout(timer); if (r.error) reject(new Error(r.error)); else resolve(r.text ?? ""); });
     window.parent.postMessage({ type: AI_REQUEST, id, messages }, po);
   });
-  const detectRooms = async () => {
+  const detectRooms = async (o?: { ocr?: boolean; onStatus?: (m: string) => void }) => {
     // Walk the room labels first: they say where the floor plan is on a busy sheet (a detail drawing at another scale sits beside it) and
     // where each room starts. The plan area is then redrawn at a sharp scale so thin lines and heavy walls can be told apart.
     const boxes = await pageBoxes(page);
     const ft = fpu ?? 1;
     const asText = (b: { str: string; x: number; y: number; w: number; h: number }) => ({ str: b.str, x: b.x + b.w / 2, y: b.y + b.h / 2, w: b.w, h: b.h });
-    const area = planArea(boxes.map(asText), 12 / ft, 45 / ft);
+    const area = planArea(boxes.map(asText), 12 / ft, 32 / ft);
     if (area) {
       const p = await doc!.getPage(page), base = p.getViewport({ scale: 1 });
       const x0 = Math.max(0, area.x0), y0 = Math.max(0, area.y0), x1 = Math.min(base.width, area.x1), y1 = Math.min(base.height, area.y1);
@@ -1993,8 +1993,22 @@ export function App() {
       const im = cx.getImageData(0, 0, c.width, c.height);
       const inside = boxes.filter((b) => b.x + b.w > x0 && b.x < x1 && b.y + b.h > y0 && b.y < y1);
       const px = inside.map((b) => ({ x: (b.x - x0) * s, y: (b.y - y0) * s, w: b.w * s, h: b.h * s }));
-      const clean = eraseBoxes({ w: im.width, h: im.height, data: im.data }, px);
       const texts = inside.map((b) => ({ str: b.str, x: (b.x + b.w / 2 - x0) * s, y: (b.y + b.h / 2 - y0) * s, w: b.w * s, h: b.h * s }));
+      // Some plans draw their lettering as lines, so the page has no text to read. Read the picture instead when asked, or when too few room names came from real text.
+      if (o?.ocr || roomSeeds(texts).length < 3) {
+        o?.onStatus?.("Reading the drawn labels. This can take a minute…");
+        try {
+          // keep only words that can name a room: reading a drawing gives a lot of fragments, and a stray one beside a real label spoils it
+          const useful = (t: string) => /^(treads?|risers?|rises|runs|stairs?|primary|master|guest|dog|great|family|dining|living|mud|pantry|powder)$/i.test(t) || !!classify(t);
+          const words = (await ocrCanvas(c)).filter((w) => w.conf >= 60 && useful(w.text.trim().replace(/[^A-Za-z/.-]/g, "")));
+          for (const w of words) {
+            const cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2;
+            if (px.some((r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h)) continue; // already real text
+            texts.push({ str: w.text.trim(), x: cx, y: cy, w: w.x1 - w.x0, h: w.y1 - w.y0 }); px.push({ x: w.x0, y: w.y0, w: w.x1 - w.x0, h: w.y1 - w.y0 });
+          }
+        } catch { o?.onStatus?.("Could not read the drawn labels; using the plan's own text only."); }
+      }
+      const clean = eraseBoxes({ w: im.width, h: im.height, data: im.data }, px);
       return roomsFromSheet(clean, texts, ft / s, { origin: { x: x0 * ft, y: y0 * ft }, prefs: loadPrefs() }).rooms;
     }
     const { raster, s } = await renderRaster(page);

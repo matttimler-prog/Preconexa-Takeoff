@@ -25,8 +25,18 @@ const count = (m: Uint8Array) => { let c = 0; for (let i = 0; i < m.length; i++)
 const NOT_ROOMS = /\b(shower|tub|bathing|toilet|washer|dryer|vanity|lav|sink|range|oven|fridge|refrigerator|dishwasher|archer|acrylic|door|glass|above|raised|portion|attic|access|outline|room above|ceiling|vaulted|truss(es)?|down|up|countertop|pot|filler|island|detail|ref)\b/i;
 
 /** Group the words of a page into labels: neighbours on one line, or stacked one line under another, belong together. Needs word sizes. */
+/** Dimension strings and notes ride along beside room names ("19'-8", "1/", "$"). Only words, a "1/2", or a short number or #number stay in a label. */
+const keepsInLabel = (str: string) => {
+  const s = str.trim(); if (!s) return false;
+  if (/['"]/.test(s)) return false;
+  if (/^(1\/2|#?\d{1,2})$/.test(s)) return true;
+  if (/^[A-Za-z](?:[./][A-Za-z])+\.?$/.test(s)) return true; // W/C, W.I.C., W/D
+  return /[A-Za-z]{2,}/.test(s) || /^[A-Za-z]$/.test(s) ? /^[A-Za-z0-9.#/&-]+$/.test(s) : false;
+};
+
 export function labelClusters(texts: TextBit[]): { str: string; x: number; y: number }[] {
-  const t = texts.filter((b) => b.str.trim());
+  // a text run can carry a label and its dimension together ("GREAT ROOM 19'-8" x 21'-0""): keep the label's words and drop the rest
+  const t = texts.map((b) => ({ ...b, str: b.str.trim().split(/\s+/).filter(keepsInLabel).join(" ") })).filter((b) => b.str);
   const n = t.length, parent = t.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   const hOf = (b: TextBit) => b.h ?? 12, wOf = (b: TextBit) => b.w ?? b.str.length * (b.h ?? 12) * 0.6;
@@ -69,8 +79,8 @@ export function roomSeeds(texts: TextBit[], prefs?: LabelPrefs): Seed[] {
   return seeds;
 }
 
-export type GrowOpts = { doorPx: number; wallOpenPx: number; envPx?: number; speckPx?: number; minAreaPx: number; maxAreaPx: number; threshold?: number; simplifyEps?: number };
-export type GrowResult = { regions: (Region & { seed: number })[]; walls: Uint8Array; heavy: boolean; claimed: Uint8Array };
+export type GrowOpts = { doorPx: number; wallOpenPx: number; envPx?: number; speckPx?: number; thinPx?: number; minAreaPx: number; maxAreaPx: number; threshold?: number; simplifyEps?: number };
+export type GrowResult = { regions: (Region & { seed: number })[]; walls: Uint8Array; heavy: boolean; claimed: Uint8Array; outside: Uint8Array };
 
 /** Opening: drop every stroke thinner than 2r+1 pixels. */
 const open = (m: Uint8Array, w: number, h: number, r: number) => dilate(erode(m, w, h, r), w, h, r);
@@ -195,13 +205,14 @@ export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
       m = dilate(erode(m, cw, ch, trim), cw, ch, trim);
       const ring = simplify(traceContour(m, cw, ch), o.simplifyEps ?? Math.max(2, Math.round(Rbig * 0.06)));
       if (ring.length < 3) return;
+      if (o.thinPx && Math.min(x1 - x0, y1 - y0) < o.thinPx) return; // a strip along a wall (hatching, a cabinet run), not a room
       for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) if (m[y * cw + x]) claimed[(y + by0) * w + x + bx0] = 1;
       regions.push({ poly: ring.map((p) => ({ x: p.x + bx0, y: p.y + by0 })), areaPx, bbox: { x0: bx0, y0: by0, x1: bx1, y1: by1 }, radiusPx: R, seed: si });
       done.add(si);
     });
     pending = pending.filter((si) => !done.has(si) && !placed.includes(si));
   }
-  return { regions, walls, heavy, claimed };
+  return { regions, walls, heavy, claimed, outside };
 }
 
 /** The part of a sheet that holds the floor plan: the biggest cluster of room labels, plus a margin for the walls and dimension strings.
@@ -227,12 +238,20 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   if (seeds.length < 2) return { rooms: shift(roomsFromPlan(img, texts, feetPerPx, opts).rooms), labelled: 0 };
   const ppf = 1 / feetPerPx, pxPerSqFt = ppf * ppf, door = opts.doorFt ?? 3.4;
   const px = (ft: number) => Math.max(1, Math.round(ft * ppf));
-  const g = growRooms(img, seeds, { doorPx: px(door), wallOpenPx: Math.max(1, Math.round(0.0185 * ppf)), envPx: px(4), speckPx: px(1.2), minAreaPx: Math.round((opts.minSqFt ?? 8) * pxPerSqFt), maxAreaPx: Math.round((opts.maxSqFt ?? 2500) * pxPerSqFt) });
+  const run = (sd: Seed[]) => growRooms(img, sd, { doorPx: px(door), wallOpenPx: Math.max(1, Math.round(0.0185 * ppf)), envPx: px(8), speckPx: px(1.2), thinPx: px(1.8), minAreaPx: Math.round((opts.minSqFt ?? 8) * pxPerSqFt), maxAreaPx: Math.round((opts.maxSqFt ?? 2500) * pxPerSqFt) });
+  let use = seeds, g = run(use);
+  // a stair seed comes from the tread notes alone; if it swallowed a whole open space it was not where the stairs are, so grow again without it
+  const bigStair = g.regions.filter((r) => use[r.seed].type === "stairs" && r.areaPx / pxPerSqFt > 160).map((r) => r.seed);
+  if (bigStair.length) { use = use.filter((_, i) => !bigStair.includes(i)); g = run(use); }
   const taken = new Uint8Array(img.w * img.h); const dil = dilate(g.claimed, img.w, img.h, 2);
   for (let i = 0; i < taken.length; i++) taken[i] = dil[i];
-  // the outside of the house stays outside: block everything the border reaches in the same wall mask
-  const leftovers = detectRegions(img, { radiiPx: [...new Set([door / 3.4, 0.45, 0.12].map(px))], minAreaPx: Math.round(10 * pxPerSqFt), maxAreaPx: Math.round(300 * pxPerSqFt), walls: g.walls, taken });
+  const found = detectRegions(img, { radiiPx: [...new Set([door / 3.4, 0.45, 0.12].map(px))], minAreaPx: Math.round(12 * pxPerSqFt), maxAreaPx: Math.round(1500 * pxPerSqFt), walls: g.walls, taken });
+  // unlabeled leftovers must look like rooms: not a sliver, and mostly rectangular (cabinet runs, hatching and stair treads are neither)
+  const sqft = (r: Region) => r.areaPx / pxPerSqFt;
+  const leftovers = found.filter((r) => { const bw = r.bbox.x1 - r.bbox.x0 + 1, bh = r.bbox.y1 - r.bbox.y0 + 1, fill = r.areaPx / (bw * bh);
+    return sqft(r) <= 300 ? Math.min(bw, bh) >= px(2.2) && fill >= 0.55 : Math.min(bw, bh) >= px(8) && fill >= 0.35; });
   const regions: Region[] = [...g.regions, ...leftovers];
-  const forced = [...g.regions.map((r) => { const s = seeds[r.seed]; const k = classify(s.text); return { type: s.type, name: k?.name ?? s.text.toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase()), src: s.text }; }), ...leftovers.map(() => undefined)];
+  // a big space with no label (an open great room, a hall) is still a room: it gets a plain name and a question instead of being lost
+  const forced = [...g.regions.map((r) => { const s = use[r.seed]; const k = classify(s.text); return { type: s.type, name: k?.name ?? s.text.toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase()), src: s.text }; }), ...leftovers.map((r) => (sqft(r) > 300 ? { type: "living" as RoomType, name: "Open area" } : undefined))];
   return { rooms: inferOpenings(regionsToRooms(regions, texts, feetPerPx, forced, origin)), labelled: g.regions.length };
 }
