@@ -1974,13 +1974,13 @@ export function App() {
     aiWait.current.set(id, (r) => { clearTimeout(timer); if (r.error) reject(new Error(r.error)); else resolve(r.text ?? ""); });
     window.parent.postMessage({ type: AI_REQUEST, id, messages }, po);
   });
-  const detectRooms = async (o?: { ocr?: boolean; onStatus?: (m: string) => void }) => {
+  const detectRooms = async (o?: { ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => {
     // Walk the room labels first: they say where the floor plan is on a busy sheet (a detail drawing at another scale sits beside it) and
     // where each room starts. The plan area is then redrawn at a sharp scale so thin lines and heavy walls can be told apart.
     const boxes = await pageBoxes(page);
     const ft = fpu ?? 1;
     const asText = (b: { str: string; x: number; y: number; w: number; h: number }) => ({ str: b.str, x: b.x + b.w / 2, y: b.y + b.h / 2, w: b.w, h: b.h });
-    const area = planArea(boxes.map(asText), 12 / ft, 32 / ft);
+    const area = o?.area ?? planArea(boxes.map(asText), 12 / ft, 32 / ft);
     if (area) {
       const p = await doc!.getPage(page), base = p.getViewport({ scale: 1 });
       const x0 = Math.max(0, area.x0), y0 = Math.max(0, area.y0), x1 = Math.min(base.width, area.x1), y1 = Math.min(base.height, area.y1);
@@ -2000,7 +2000,7 @@ export function App() {
         try {
           // keep only words that can name a room: reading a drawing gives a lot of fragments, and a stray one beside a real label spoils it
           const useful = (t: string) => /^(treads?|risers?|rises|runs|stairs?|primary|master|guest|dog|great|family|dining|living|mud|pantry|powder)$/i.test(t) || !!classify(t);
-          const words = (await ocrCanvas(c)).filter((w) => w.conf >= 60 && useful(w.text.trim().replace(/[^A-Za-z/.-]/g, "")));
+          const words = (await ocrCanvas(c)).filter((w) => w.conf >= 35 && useful(w.text.trim().replace(/[^A-Za-z/.-]/g, "")));
           for (const w of words) {
             const cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2;
             if (px.some((r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h)) continue; // already real text
@@ -2011,6 +2011,7 @@ export function App() {
       const clean = eraseBoxes({ w: im.width, h: im.height, data: im.data }, px);
       return roomsFromSheet(clean, texts, ft / s, { origin: { x: x0 * ft, y: y0 * ft }, prefs: loadPrefs() }).rooms;
     }
+    o?.onStatus?.("No room labels found on this sheet, so the whole page is being used. For better results, use Set plan area around the floor plan and tick the drawn-labels box.");
     const { raster, s } = await renderRaster(page);
     const texts = boxes.map((b) => ({ str: b.str, x: (b.x + b.w / 2) * s, y: (b.y + b.h / 2) * s, w: b.w * s, h: b.h * s }));
     const clean = eraseBoxes(raster, boxes.map((b) => ({ x: b.x * s, y: b.y * s, w: b.w * s, h: b.h * s })));

@@ -16,7 +16,7 @@ import { area } from "../lib/resi/geom";
 import { panelOf } from "../lib/resi/circuits";
 
 type Mode =
-  | { k: "none" } | { k: "add"; kind: DeviceKind } | { k: "room" } | { k: "trace"; pts: Pt[] }
+  | { k: "none" } | { k: "add"; kind: DeviceKind } | { k: "room" } | { k: "area"; first?: Pt } | { k: "trace"; pts: Pt[] }
   | { k: "door"; kind: Opening["kind"] } | { k: "counter" } | { k: "homerun"; circuitId: string } | { k: "tie"; circuitId: string; moving?: string };
 type Tab = "rooms" | "devices" | "circuits" | "service" | "panel" | "output" | "ask" | "setup";
 
@@ -33,7 +33,7 @@ const CIRCUIT_COLORS = ["#e11d48", "#2563eb", "#16a34a", "#d97706", "#7c3aed", "
 export type ResiArgs = {
   t: Takeoff; apply: (f: (t: Takeoff) => Takeoff) => void; page: number; fpu: number | undefined; zoom: number;
   svgRef: RefObject<SVGSVGElement | null>; tool: string; say: (s: string) => void;
-  detectRooms: (o?: { ocr?: boolean; onStatus?: (m: string) => void }) => Promise<Room[]>; embedded: boolean; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
+  detectRooms: (o?: { ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => Promise<Room[]>; embedded: boolean; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
 };
 
 const dist = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -60,6 +60,7 @@ export function useResi(a: ResiArgs) {
   const layout: Layout | null = t.resi ?? null;
   const [mode, setMode] = useState<Mode>({ k: "none" });
   const [readDrawn, setReadDrawn] = useState(false); // also read lettering that is drawn as lines (slower)
+  const [planBox, setPlanBox] = useState<Record<number, { x0: number; y0: number; x1: number; y1: number }>>({}); // plan area picked by hand, in feet, per page
   const [taught, setTaught] = useState(0); // bumps when a correction is remembered, so the count below redraws
   const [tab, setTab] = useState<Tab>("rooms");
   const [selDev, setSelDev] = useState<string | null>(null);
@@ -100,8 +101,8 @@ export function useResi(a: ResiArgs) {
     if (!fpu) { say("Set the sheet's scale first, so rooms come out in real feet."); return; }
     setBusy(true); say("Looking for rooms…");
     try {
-      const key = `${page}#${fpu}#${readDrawn}#${JSON.stringify(loadPrefs())}`;
-      const rooms = detected.current?.key === key ? detected.current.rooms : await a.detectRooms({ ocr: readDrawn, onStatus: say });
+      const box = planBox[page]; const key = `${page}#${fpu}#${readDrawn}#${JSON.stringify(box ?? null)}#${JSON.stringify(loadPrefs())}`;
+      const rooms = detected.current?.key === key ? detected.current.rooms : await a.detectRooms({ ocr: readDrawn, area: box && fpu ? { x0: box.x0 / fpu, y0: box.y0 / fpu, x1: box.x1 / fpu, y1: box.y1 / fpu } : undefined, onStatus: say });
       detected.current = { key, rooms };
       if (!rooms.length) { say("No closed rooms were found. If the walls have gaps, trace rooms by hand or draw the missing wall line."); return; }
       if (replace) {
@@ -130,6 +131,13 @@ export function useResi(a: ResiArgs) {
     if (mode.k === "add") {
       if (!layout) { say("Make a layout first (Rooms tab)."); return; }
       const r = run([{ op: "addDevice", kind: mode.kind, at: ft }]); if (r) setSelDev(r.devices.find((d) => d.id.startsWith("m-") && !layout.devices.some((x) => x.id === d.id))?.id ?? null); return;
+    }
+    if (mode.k === "area") {
+      if (!mode.first) { setMode({ k: "area", first: ft }); say("Now click the opposite corner of the floor plan."); return; }
+      const f = mode.first;
+      if (Math.abs(ft.x - f.x) < 8 || Math.abs(ft.y - f.y) < 8) { say("That box is too small. Click two opposite corners around the whole floor plan."); return; }
+      setPlanBox((b) => ({ ...b, [page]: { x0: Math.min(f.x, ft.x), y0: Math.min(f.y, ft.y), x1: Math.max(f.x, ft.x), y1: Math.max(f.y, ft.y) } }));
+      setMode({ k: "none" }); say("Plan area set. Click Find rooms to use it."); return;
     }
     if (mode.k === "room") { void addRoomAt(ft); return; }
     if (mode.k === "trace") {
@@ -166,7 +174,9 @@ export function useResi(a: ResiArgs) {
 
   // ---- overlay drawn inside the page's svg ----
   const overlay: ReactNode = useMemo(() => {
-    if (!layout || !fpu) return mode.k === "trace" && mode.pts.length && fpu ? <g pointerEvents="none"><polyline points={mode.pts.map((q) => `${q.x / fpu},${q.y / fpu}`).join(" ")} fill="none" stroke="#0891b2" strokeWidth={2 / zoom} /></g> : null;
+    const bx = fpu ? planBox[page] : undefined;
+    const boxEl = bx && fpu ? <rect x={bx.x0 / fpu} y={bx.y0 / fpu} width={(bx.x1 - bx.x0) / fpu} height={(bx.y1 - bx.y0) / fpu} fill="none" stroke="#7c3aed" strokeWidth={2 / zoom} strokeDasharray={`${8 / zoom} ${5 / zoom}`} pointerEvents="none" /> : null;
+    if (!layout || !fpu) return boxEl && !(mode.k === "trace" && mode.pts.length) ? <g pointerEvents="none">{boxEl}</g> : mode.k === "trace" && mode.pts.length && fpu ? <g pointerEvents="none"><polyline points={mode.pts.map((q) => `${q.x / fpu},${q.y / fpu}`).join(" ")} fill="none" stroke="#0891b2" strokeWidth={2 / zoom} /></g> : null;
     const k = 1 / fpu, r = 7 / zoom, fs = 8 / zoom;
     const pt = (p: Pt) => `${p.x * k},${p.y * k}`;
     const devs = new Map(layout.devices.map((d) => [d.id, d]));
@@ -225,11 +235,12 @@ export function useResi(a: ResiArgs) {
             </g>
           );
         })}
+        {boxEl}
         {mode.k === "trace" && mode.pts.length > 0 && <g pointerEvents="none"><polyline points={mode.pts.map(pt).join(" ")} fill="none" stroke="#0891b2" strokeWidth={2 / zoom} />{mode.pts.map((q, i) => <circle key={i} cx={q.x * k} cy={q.y * k} r={(i === 0 ? 5 : 3) / zoom} fill="#0891b2" />)}</g>}
       </g>
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layout, fpu, zoom, mode, selDev, selCircuit, selRoom, showWires, drag, a.tool]);
+  }, [layout, fpu, zoom, mode, selDev, selCircuit, selRoom, showWires, drag, a.tool, planBox, page]);
 
   // ---------------------------------------------------------------- panel
   const Tabs = (
@@ -241,7 +252,7 @@ export function useResi(a: ResiArgs) {
 
   const modeBar = mode.k !== "none" && (
     <div style={{ background: "#fef3c7", border: "1px solid #f59e0b", borderRadius: 4, padding: "5px 8px", margin: "0 0 8px", display: "flex", gap: 8, alignItems: "center" }}>
-      <span className="grow">{mode.k === "add" ? `Click the plan to place: ${DEVICE_LABEL[mode.kind]}` : mode.k === "room" ? "Click inside a room to add it" : mode.k === "trace" ? `Click the room's corners (${mode.pts.length}). Click the first corner again to close.` : mode.k === "door" ? "Click a wall to add the opening" : mode.k === "counter" ? "Click kitchen walls where the countertop runs" : mode.k === "homerun" ? "Click the device the home run lands on" : mode.moving ? "Click the device to tie it in after" : "Click the device to move in the cable order"}</span>
+      <span className="grow">{mode.k === "add" ? `Click the plan to place: ${DEVICE_LABEL[mode.kind]}` : mode.k === "room" ? "Click inside a room to add it" : mode.k === "area" ? (mode.first ? "Click the opposite corner of the floor plan" : "Click one corner of the floor plan") : mode.k === "trace" ? `Click the room's corners (${mode.pts.length}). Click the first corner again to close.` : mode.k === "door" ? "Click a wall to add the opening" : mode.k === "counter" ? "Click kitchen walls where the countertop runs" : mode.k === "homerun" ? "Click the device the home run lands on" : mode.moving ? "Click the device to tie it in after" : "Click the device to move in the cable order"}</span>
       {mode.k === "trace" && mode.pts.length >= 3 && <button className="btn" onClick={() => finishTrace(mode.pts)}>Finish</button>}
       <button className="btn" onClick={() => setMode({ k: "none" })}>Done</button>
     </div>
@@ -253,12 +264,14 @@ export function useResi(a: ResiArgs) {
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
         <button className="btn" disabled={busy || !fpu} onClick={() => void findRooms(true)}>{busy ? "Working…" : layout ? "Find rooms again" : "Find rooms on this page"}</button>
         <label className="muted" style={{ display: "flex", gap: 4, alignItems: "center", width: "100%" }}><input type="checkbox" checked={readDrawn} onChange={(e) => setReadDrawn(e.target.checked)} />Also read labels drawn as lines (slower, about a minute)</label>
+        <button className={`btn${mode.k === "area" ? " on" : ""}`} disabled={!fpu} onClick={() => setMode({ k: "area" })}>{planBox[page] ? "Reset plan area" : "Set plan area"}</button>
+        {planBox[page] && <button className="btn" onClick={() => setPlanBox((b) => { const n = { ...b }; delete n[page]; return n; })}>Clear area</button>}
         <button className={`btn${mode.k === "room" ? " on" : ""}`} disabled={!fpu} onClick={() => setMode({ k: "room" })}>Click a room</button>
         <button className="btn" disabled={!fpu} onClick={() => setMode({ k: "trace", pts: [] })}>Trace a room</button>
         <button className="btn" disabled={!layout} onClick={() => setMode({ k: "door", kind: "door" })}>Add a door</button>
         <button className="btn" disabled={!layout} onClick={() => setMode({ k: "counter" })}>Mark counters</button>
       </div>
-      <p className="muted" style={{ margin: "6px 0" }}>Rooms are found where walls close, named from the plan's own text. Doors, exterior doors and counters are guesses until you check them.</p>
+      <p className="muted" style={{ margin: "6px 0" }}>Rooms are found where walls close, named from the plan's own text. On a sheet with several drawings or no readable labels, use Set plan area (two corners around the floor plan) first. Doors, exterior doors and counters are guesses until you check them.</p>
       {layout && layout.questions.length > 0 && <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: 4, padding: 6, margin: "6px 0" }}><b>Check these</b>{layout.questions.map((q) => <div key={q.id} style={{ marginTop: 3 }}>• {q.text}</div>)}</div>}
       {layout?.rooms.map((r) => (
         <div key={r.id} className={`row${selRoom === r.id ? " on" : ""}`} style={{ display: "block", cursor: "pointer" }} onClick={() => setSelRoom(r.id)}>
