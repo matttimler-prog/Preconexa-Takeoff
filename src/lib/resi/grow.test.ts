@@ -38,7 +38,7 @@ describe("labels", () => {
     expect(c).toContain("BEDROOM 1"); expect(c).toContain("BEDROOM 2"); expect(c).toContain("LIVING");
   });
   it("ignores fixture and note text", () => {
-    const s = roomSeeds([word("DOG", 10, 10), word("SHOWER", 50, 10), word("WASHER", 10, 80), word("PRIMARY", 10, 150), word("BATH", 55, 150), word("W/C", 10, 220)]);
+    const s = roomSeeds([word("SHOWER", 50, 10), word("WASHER", 10, 80), word("PRIMARY", 10, 150), word("BATH", 55, 150), word("W/C", 10, 220)]);
     expect(s.map((x) => x.type).sort()).toEqual(["bath", "halfbath"]);
   });
   it("picks the cluster with most rooms as the plan area, not a lone label far away", () => {

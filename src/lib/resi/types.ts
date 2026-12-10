@@ -11,6 +11,7 @@ export type Counter = { edge: number; from: number; to: number };
 export type Room = {
   id: string; name: string; type: RoomType;
   poly: Pt[]; // clockwise or counter-clockwise, at least 3 points
+  src?: string; // the plan label this room was grown from, so corrections can be remembered against it
   openings: Opening[];
   counters?: Counter[]; // kitchen and bath counter runs, along an edge, distances from the edge start
   islandFt?: number; // kitchen island or peninsula length

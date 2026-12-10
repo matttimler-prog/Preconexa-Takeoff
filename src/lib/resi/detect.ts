@@ -132,7 +132,7 @@ export function eraseBoxes(img: Raster, rects: { x: number; y: number; w: number
 }
 
 /** Turn detected regions into rooms in feet, named from the text inside them. `feetPerPx` converts the raster to feet. */
-export function regionsToRooms(regions: Region[], texts: TextBit[], feetPerPx: number, forced?: ({ type: RoomType; name: string } | undefined)[], origin: Pt = { x: 0, y: 0 }): Room[] {
+export function regionsToRooms(regions: Region[], texts: TextBit[], feetPerPx: number, forced?: ({ type: RoomType; name: string; src?: string } | undefined)[], origin: Pt = { x: 0, y: 0 }): Room[] {
   const rooms: Room[] = [];
   const counts: Partial<Record<RoomType, number>> = {};
   regions.forEach((r, i) => {
@@ -140,7 +140,7 @@ export function regionsToRooms(regions: Region[], texts: TextBit[], feetPerPx: n
     const inside = texts.filter((t) => inPoly({ x: t.x, y: t.y }, poly)).sort((a, b) => a.y - b.y || a.x - b.x);
     // the first text line that names a room wins; dimension strings are ignored
     const label = inside.map((t) => t.str.trim()).filter((s) => s && !/^[\d'"\-xX\s.]+$/.test(s));
-    let found: { type: RoomType; name: string } | null = forced?.[i] ?? null;
+    let found: { type: RoomType; name: string; src?: string } | null = forced?.[i] ?? null;
     // two different room names in one closed space means an open plan (living room and kitchen with no wall between)
     const singles: { type: RoomType; name: string }[] = [];
     for (const l of label) { const c = classify(l); if (c && !singles.some((x) => x.type === c.type)) singles.push(c); }
@@ -156,7 +156,7 @@ export function regionsToRooms(regions: Region[], texts: TextBit[], feetPerPx: n
     counts[type] = (counts[type] ?? 0) + 1;
     const fallback = `${type === "other" ? "Room" : titleCase(type)} ${counts[type]}`;
     const ft = rectify(poly.map((p) => ({ x: p.x * feetPerPx + origin.x, y: p.y * feetPerPx + origin.y })), 0.35);
-    rooms.push({ id: `r${i + 1}`, name: found && found.name.length <= 40 ? found.name : fallback, type, poly: ft, openings: [], sleeping: type === "bedroom" || undefined, merged });
+    rooms.push({ id: `r${i + 1}`, name: found && found.name.length <= 40 ? found.name : fallback, type, poly: ft, openings: [], sleeping: type === "bedroom" || undefined, merged, src: forced?.[i]?.src });
   });
   return rooms;
 }

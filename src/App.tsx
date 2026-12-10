@@ -8,6 +8,7 @@ import type { IconName } from "./components/Icons";
 import { useResi } from "./components/Resi";
 import { eraseBoxes } from "./lib/resi/detect";
 import { planArea, roomsFromSheet } from "./lib/resi/grow";
+import { loadPrefs } from "./lib/resi/labelmemory";
 import type { AiMessage } from "./lib/resi/aiops";
 import { MenuBar } from "./components/MenuBar";
 import type { Menu } from "./components/MenuBar";
@@ -1994,12 +1995,12 @@ export function App() {
       const px = inside.map((b) => ({ x: (b.x - x0) * s, y: (b.y - y0) * s, w: b.w * s, h: b.h * s }));
       const clean = eraseBoxes({ w: im.width, h: im.height, data: im.data }, px);
       const texts = inside.map((b) => ({ str: b.str, x: (b.x + b.w / 2 - x0) * s, y: (b.y + b.h / 2 - y0) * s, w: b.w * s, h: b.h * s }));
-      return roomsFromSheet(clean, texts, ft / s, { origin: { x: x0 * ft, y: y0 * ft } }).rooms;
+      return roomsFromSheet(clean, texts, ft / s, { origin: { x: x0 * ft, y: y0 * ft }, prefs: loadPrefs() }).rooms;
     }
     const { raster, s } = await renderRaster(page);
     const texts = boxes.map((b) => ({ str: b.str, x: (b.x + b.w / 2) * s, y: (b.y + b.h / 2) * s, w: b.w * s, h: b.h * s }));
     const clean = eraseBoxes(raster, boxes.map((b) => ({ x: b.x * s, y: b.y * s, w: b.w * s, h: b.h * s })));
-    return roomsFromSheet(clean, texts, ft / s).rooms;
+    return roomsFromSheet(clean, texts, ft / s, { prefs: loadPrefs() }).rooms;
   };
   const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, embedded: !!parentOrigin(window, window, document.referrer), askAI, projectName: fileName.replace(/\.pdf$/i, "") });
 

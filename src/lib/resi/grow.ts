@@ -1,5 +1,6 @@
 import { dilate, simplify, traceContour, wallMask, type Raster } from "../rasterfill";
 import { classify, detectRegions, inferOpenings, regionsToRooms, roomsFromPlan, type Region, type TextBit } from "./detect";
+import { normLabel, type LabelPrefs } from "./labelmemory";
 import type { Pt, Room, RoomType } from "./types";
 
 /**
@@ -49,13 +50,21 @@ export function labelClusters(texts: TextBit[]): { str: string; x: number; y: nu
   return out;
 }
 
-/** The labels on a page that name a room, with the point each one starts from. */
-export function roomSeeds(texts: TextBit[]): Seed[] {
+/** The labels on a page that name a room, with the point each one starts from. `prefs` carries what the person has taught it. */
+export function roomSeeds(texts: TextBit[], prefs?: LabelPrefs): Seed[] {
   const seeds: Seed[] = [];
   for (const c of labelClusters(texts)) {
-    if (c.str.length > 40 || NOT_ROOMS.test(c.str)) continue;
-    const k = classify(c.str);
-    if (k) seeds.push({ x: c.x, y: c.y, type: k.type, text: c.str });
+    if (c.str.length > 40) continue;
+    const dog = /\bdog\s+(shower|wash)\b/i.test(c.str); // a fixture word on its own is not a room, but this one is
+    if (NOT_ROOMS.test(c.str) && !dog) continue;
+    const k = classify(c.str); if (!k) continue;
+    const key = normLabel(c.str);
+    if (prefs?.ignore.includes(key)) continue;
+    seeds.push({ x: c.x, y: c.y, type: prefs?.types[key] ?? k.type, text: c.str });
+  }
+  // the stair run is noted with its treads and risers, in a block too long to read as one label
+  for (const b of texts) if (/^(treads|risers?|rises|runs)$/i.test(b.str.trim()) && !seeds.some((s) => s.type === "stairs" && Math.hypot(s.x - b.x, s.y - b.y) < (b.h ?? 12) * 14)) {
+    if (!prefs?.ignore.includes("stairs")) seeds.push({ x: b.x, y: b.y, type: prefs?.types["stairs"] ?? "stairs", text: "Stairs" });
   }
   return seeds;
 }
@@ -211,9 +220,9 @@ export function planArea(texts: TextBit[], marginPu: number, linkPu: number): { 
  * (halls, closets) are picked up with the closed-shape method over what is left. Falls back to the closed-shape method alone when the plan has
  * fewer than two room labels. `origin` is where the raster's top-left sits on the sheet, in feet.
  */
-export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number, opts: { minSqFt?: number; maxSqFt?: number; doorFt?: number; origin?: Pt } = {}): { rooms: Room[]; labelled: number } {
+export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number, opts: { minSqFt?: number; maxSqFt?: number; doorFt?: number; origin?: Pt; prefs?: LabelPrefs } = {}): { rooms: Room[]; labelled: number } {
   const origin = opts.origin ?? { x: 0, y: 0 };
-  const seeds = roomSeeds(texts);
+  const seeds = roomSeeds(texts, opts.prefs);
   const shift = (rooms: Room[]) => (origin.x || origin.y ? rooms.map((r) => ({ ...r, poly: r.poly.map((p) => ({ x: p.x + origin.x, y: p.y + origin.y })) })) : rooms);
   if (seeds.length < 2) return { rooms: shift(roomsFromPlan(img, texts, feetPerPx, opts).rooms), labelled: 0 };
   const ppf = 1 / feetPerPx, pxPerSqFt = ppf * ppf, door = opts.doorFt ?? 3.4;
@@ -224,6 +233,6 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   // the outside of the house stays outside: block everything the border reaches in the same wall mask
   const leftovers = detectRegions(img, { radiiPx: [...new Set([door / 3.4, 0.45, 0.12].map(px))], minAreaPx: Math.round(10 * pxPerSqFt), maxAreaPx: Math.round(300 * pxPerSqFt), walls: g.walls, taken });
   const regions: Region[] = [...g.regions, ...leftovers];
-  const forced = [...g.regions.map((r) => { const s = seeds[r.seed]; const k = classify(s.text); return k ? { type: k.type, name: k.name } : undefined; }), ...leftovers.map(() => undefined)];
+  const forced = [...g.regions.map((r) => { const s = seeds[r.seed]; const k = classify(s.text); return { type: s.type, name: k?.name ?? s.text.toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase()), src: s.text }; }), ...leftovers.map(() => undefined)];
   return { rooms: inferOpenings(regionsToRooms(regions, texts, feetPerPx, forced, origin)), labelled: g.regions.length };
 }

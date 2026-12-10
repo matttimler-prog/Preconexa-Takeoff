@@ -7,6 +7,7 @@ import { defaultAssumptions } from "../lib/resi/types";
 import { newLayout } from "../lib/resi/rules";
 import { applyOps, ASSUMPTION_PATHS, DEVICE_KINDS, ROOM_TYPES, unassigned, type Op } from "../lib/resi/ops";
 import { loadCalc } from "../lib/resi/loadcalc";
+import { emptyPrefs, learnIgnore, learnType, loadPrefs, prefCount, savePrefs } from "../lib/resi/labelmemory";
 import { buildDirectory, directoryText } from "../lib/resi/directory";
 import { DEVICE_LABEL, layoutOutputs, outputsCsv } from "../lib/resi/output";
 import { applyToTakeoff, isResi } from "../lib/resi/takeoffmap";
@@ -58,6 +59,7 @@ export function useResi(a: ResiArgs) {
   const { t, apply, page, fpu, zoom, svgRef, say } = a;
   const layout: Layout | null = t.resi ?? null;
   const [mode, setMode] = useState<Mode>({ k: "none" });
+  const [taught, setTaught] = useState(0); // bumps when a correction is remembered, so the count below redraws
   const [tab, setTab] = useState<Tab>("rooms");
   const [selDev, setSelDev] = useState<string | null>(null);
   const [selCircuit, setSelCircuit] = useState<string | null>(null);
@@ -260,8 +262,8 @@ export function useResi(a: ResiArgs) {
         <div key={r.id} className={`row${selRoom === r.id ? " on" : ""}`} style={{ display: "block", cursor: "pointer" }} onClick={() => setSelRoom(r.id)}>
           <div style={{ display: "flex", gap: 4 }}>
             <input style={{ flex: 1, minWidth: 0 }} value={r.name} onChange={(e) => run([{ op: "updateRoom", roomId: r.id, patch: { name: e.target.value } }])} />
-            <select value={r.type} onChange={(e) => run([{ op: "setRoomType", roomId: r.id, type: e.target.value as RoomType }])}>{ROOM_TYPES.map((x) => <option key={x}>{x}</option>)}</select>
-            <button className="tbtn" title="Delete room" onClick={() => run([{ op: "deleteRoom", roomId: r.id }])}>✕</button>
+            <select value={r.type} onChange={(e) => { const type = e.target.value as RoomType; if (r.src) { savePrefs(learnType(loadPrefs(), r.src, type)); setTaught((n) => n + 1); } run([{ op: "setRoomType", roomId: r.id, type }]); }}>{ROOM_TYPES.map((x) => <option key={x}>{x}</option>)}</select>
+            <button className="tbtn" title="Delete room (a room that came from a plan label also teaches it that label is not a room)" onClick={() => { if (r.src) { savePrefs(learnIgnore(loadPrefs(), r.src)); setTaught((n) => n + 1); } run([{ op: "deleteRoom", roomId: r.id }]); }}>✕</button>
           </div>
           <div className="muted">{Math.round(area(r.poly))} sq ft · {r.openings.length} openings{r.type === "garage" ? " · bays " : ""}{r.type === "garage" && <input type="number" min={1} max={4} style={{ width: 40 }} value={r.bays ?? Math.max(1, Math.round(area(r.poly) / 200))} onChange={(e) => run([{ op: "updateRoom", roomId: r.id, patch: { bays: Number(e.target.value) || 1 } }])} />}</div>
           {selRoom === r.id && r.openings.map((o, i) => (
@@ -272,6 +274,7 @@ export function useResi(a: ResiArgs) {
             </div>))}
         </div>))}
       {layout && <div style={{ marginTop: 8 }}><button className="btn" onClick={() => run([{ op: "regenerate" }])}>Rebuild devices from the rooms</button></div>}
+      {(() => { void taught; const n = prefCount(loadPrefs()); return n > 0 ? <div className="muted" style={{ marginTop: 6 }}>Remembered from your corrections: {n} {n === 1 ? "label" : "labels"}. They apply the next time you find rooms. <button className="tbtn" onClick={() => { savePrefs(emptyPrefs()); setTaught((x) => x + 1); }}>Forget them</button></div> : null; })()}
     </div>
   );
 
