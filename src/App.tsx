@@ -1999,8 +1999,8 @@ export function App() {
         o?.onStatus?.("Reading the drawn labels. This can take a minute…");
         try {
           // keep only words that can name a room: reading a drawing gives a lot of fragments, and a stray one beside a real label spoils it
-          const useful = (t: string) => /^(treads?|risers?|rises|runs|stairs?|primary|master|guest|dog|great|family|dining|living|mud|pantry|powder)$/i.test(t) || !!classify(t);
-          const words = (await ocrCanvas(c)).filter((w) => w.conf >= 35 && useful(w.text.trim().replace(/[^A-Za-z/.-]/g, "")));
+          const useful = (t: string) => /^(treads?|risers?|rises|runs|stairs?|primary|master|guest|dog|great|family|dining|living|mud|pantry|powder|room|walk|in|dinette|nook|bonus|loft|den)$/i.test(t) || /^#\d{1,2}$/.test(t) || !!classify(t);
+          const words = (await ocrCanvas(c)).filter((w) => w.conf >= 35 && useful(w.text.trim().replace(/[^A-Za-z/.#0-9-]/g, "").replace(/^([A-Za-z/.-]+)\d*$/, "$1")));
           for (const w of words) {
             const cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2;
             if (px.some((r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h)) continue; // already real text
