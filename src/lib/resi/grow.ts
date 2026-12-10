@@ -28,7 +28,7 @@ const NOT_ROOMS = /\b(shower|tub|bathing|toilet|washer|dryer|vanity|lav|sink|ran
 /** Dimension strings and notes ride along beside room names ("19'-8", "1/", "$"). Only words, a "1/2", or a short number or #number stay in a label. */
 const keepsInLabel = (str: string) => {
   const s = str.trim(); if (!s) return false;
-  if (/['"]/.test(s)) return false;
+  if (/['"]/.test(s) || /^[xX×]$/.test(s)) return false; // quotes mark a dimension; a lone x sits between two of them
   if (/^(1\/2|#?\d{1,2})$/.test(s)) return true;
   if (/^[A-Za-z](?:[./][A-Za-z])+\.?$/.test(s)) return true; // W/C, W.I.C., W/D
   return /[A-Za-z]{2,}/.test(s) || /^[A-Za-z]$/.test(s) ? /^[A-Za-z0-9.#/&-]+$/.test(s) : false;
