@@ -37,4 +37,23 @@ describe("readPanelSchedules", () => {
     expect(p!.name).toBe("MDP"); expect(p!.mains).toBe("800 A");
     expect(p!.circuits.map((c) => [c.ckt, c.trip, c.poles, c.desc])).toEqual([[1, 20, 1, "WASH BAY"], [2, 125, 1, "PANEL BP1"]]);
   });
+  it("reads circuit numbers in the middle, with poles on the first row of a breaker and its size on the last", () => {
+    const r = (y: number, l: string, p: string, a: string, c1: string, c2: string, a2: string, p2: string, rl: string) =>
+      [b(l, 130, y, 80), b(p, 350, y, 5), b(a, 372, y, 9), b(c1, 396, y, 5), b(c2, 419, y, 5), b(a2, 439, y, 9), b(p2, 464, y, 5), b(rl, 522, y, 60)].filter((x) => x.str);
+    const boxes = [
+      b("PANEL SCHEDULE", 140, 90, 150), b("TAG", 590, 90, 30), b("D", 668, 90, 12),
+      ...["LOAD:130", "NOTES:254", "VA:315", "P:349", "A:372", "CCT:397", "A:439", "P:462", "VA:488", "LOAD:522", "NOTES:644"].map((t) => { const [s, x] = t.split(":"); return { ...b(s!, Number(x), 120, s === "CCT" ? 26 : 9), h: 13 }; }),
+      ...r(139, "WALKIN COOLER CU", "2", "", "1", "2", "20", "1", "PANEL RECEPT."),
+      ...r(150, "", "", "50", "3", "4", "20", "1", "EXIT SIGNS"),
+      ...r(161, "RTU-1", "3", "", "5", "6", "", "2", "ICE MACHINE"),
+      ...r(172, "(VERIFY SIZE)", "", "", "7", "8", "20", "", ""),
+      ...r(183, "", "", "60", "9", "10", "20", "1", "SPARE"),
+      b("VOLTAGE", 130, 210, 60), b("120/208 V", 270, 208, 60),
+    ];
+    const [p] = readPanelSchedules(boxes);
+    expect(p!.name).toBe("D"); expect(p!.volts).toBe("120/208 V");
+    expect(p!.circuits.map((c) => [c.ckt, c.trip, c.poles, c.desc])).toEqual([
+      [1, 50, 2, "WALKIN COOLER CU"], [2, 20, 1, "PANEL RECEPT."], [4, 20, 1, "EXIT SIGNS"], [5, 60, 3, "RTU-1 (VERIFY SIZE)"], [6, 20, 2, "ICE MACHINE"], [10, 20, 1, "SPARE"],
+    ]);
+  });
 });
