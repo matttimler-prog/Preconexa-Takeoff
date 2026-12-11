@@ -259,3 +259,12 @@ describe("unfinished basement on a foundation plan", () => {
     expect(of("switch").length).toBe(2);
   });
 });
+
+describe("toilet room", () => {
+  it("gets a light and a fan but no receptacle", () => {
+    const L = newLayout([rect("t", "Toilet Room", "halfbath", 0, 0, 4, 5, [{ edge: 0, offset: 0.5, width: 2.5, kind: "door" }])], defaultAssumptions());
+    const kinds = L.devices.filter((d) => d.roomId === "t").map((d) => d.kind);
+    expect(kinds.some((k) => k.startsWith("receptacle"))).toBe(false);
+    expect(kinds).toContain("light"); expect(kinds).toContain("fan-exhaust");
+  });
+});

@@ -7,10 +7,14 @@ export type OcrWord = { text: string; x0: number; y0: number; x1: number; y1: nu
  * Words read from a rendered sheet, turned into text boxes in page units (so search and the text markups work on scans).
  * Low-confidence words and empty ones are dropped; `s` is the render scale (pixels per page unit).
  */
+/** Room words that small drawing lettering often comes back garbled (Roo™M): kept at low confidence when the letters match one exactly. */
+const ROOM_WORDS = new Set(["ROOM", "BATH", "CLOSET", "PANTRY", "LAUNDRY", "TOILET", "BEDROOM", "OFFICE", "FOYER", "ENTRY", "STORAGE", "MECH", "UTILITY"]);
+
 export function wordsToBoxes(words: OcrWord[], s: number, minConf = 55): TBox[] {
   const out: TBox[] = [];
-  for (const w of words) {
-    const str = (w.text ?? "").trim();
+  for (let w of words) {
+    let str = (w.text ?? "").trim();
+    if (str && w.conf < minConf && w.conf >= 25) { const letters = str.replace(/[^A-Za-z]/g, "").toUpperCase(); if (letters.length >= 4 && ROOM_WORDS.has(letters)) { str = letters; w = { ...w, conf: minConf }; } }
     if (!str || !(w.conf >= minConf) || w.x1 <= w.x0 || w.y1 <= w.y0) continue;
     out.push({ x: w.x0 / s, y: w.y0 / s, w: (w.x1 - w.x0) / s, h: (w.y1 - w.y0) / s, str });
   }

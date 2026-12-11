@@ -321,11 +321,39 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   // and they sit within the house: inside the box around the labeled rooms (a notes column or title block beside the plan has boxes too)
   const hb = g.regions.length ? g.regions.reduce((b, r) => ({ x0: Math.min(b.x0, r.bbox.x0), y0: Math.min(b.y0, r.bbox.y0), x1: Math.max(b.x1, r.bbox.x1), y1: Math.max(b.y1, r.bbox.y1) }), { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity }) : null;
   const inHouse = (r: Region) => !hb || (Math.min(r.bbox.x1, hb.x1 + px(3)) - Math.max(r.bbox.x0, hb.x0 - px(3)) > 0.5 * (r.bbox.x1 - r.bbox.x0) && Math.min(r.bbox.y1, hb.y1 + px(3)) - Math.max(r.bbox.y0, hb.y0 - px(3)) > 0.5 * (r.bbox.y1 - r.bbox.y0));
-  const leftovers = found.filter((r) => { const bw = r.bbox.x1 - r.bbox.x0 + 1, bh = r.bbox.y1 - r.bbox.y0 + 1, fill = r.areaPx / (bw * bh);
+  let leftovers = found.filter((r) => { const bw = r.bbox.x1 - r.bbox.x0 + 1, bh = r.bbox.y1 - r.bbox.y0 + 1, fill = r.areaPx / (bw * bh);
     if (!inHouse(r)) return false;
     // a foundation plan's unexcavated parts (the slab under a porch or garage, with its wall and footing notes) are not rooms
     if (texts.some((t) => /\b(foundation|unexcavated|footings?)\b/i.test(t.str) && inPoly({ x: t.x, y: t.y }, r.poly))) return false;
     return sqft(r) <= 300 ? Math.min(bw, bh) >= px(2.2) && fill >= 0.55 : Math.min(bw, bh) >= px(8) && fill >= 0.35; });
+  // a bath is often drawn as several pieces (the shower, the vanity, the space by the door) split only by the thin lines of the shower,
+  // the counter and the door swing. Small unlabeled pieces that meet a labeled bath across a thin line, not a wall, are part of it.
+  for (const b of g.regions) {
+    if (use[b.seed].type !== "bath" || sqft(b) > 120) continue;
+    const W = img.w, mask = (r: Region) => { const m = new Uint8Array(W * img.h);
+      for (let y = Math.max(0, Math.floor(r.bbox.y0)); y <= Math.min(img.h - 1, Math.ceil(r.bbox.y1)); y++) for (let x = Math.max(0, Math.floor(r.bbox.x0)); x <= Math.min(W - 1, Math.ceil(r.bbox.x1)); x++) if (inPoly({ x: x + 0.5, y: y + 0.5 }, r.poly)) m[y * W + x] = 1;
+      return m; };
+    let bm = mask(b), total = sqft(b); const gap = Math.max(4, px(0.2)), touch = px(1.5); // wider than a drawn line, narrower than a 4 in wall
+    const join: Region[] = [];
+    for (let pass = 0; pass < 3; pass++) {
+      const near = dilate(bm, W, img.h, gap); let grew = false;
+      for (const r of leftovers) {
+        if (join.includes(r) || sqft(r) > 80 || total + sqft(r) > 160) continue;
+        if (r.bbox.x1 < b.bbox.x0 - px(12) || r.bbox.x0 > b.bbox.x1 + px(12) || r.bbox.y1 < b.bbox.y0 - px(12) || r.bbox.y0 > b.bbox.y1 + px(12)) continue;
+        const rm = mask(r); let n = 0; for (let i = 0; i < rm.length; i++) if (rm[i] && near[i]) n++;
+        if (n < touch * gap) continue; // they meet along at least a foot and a half, across a line thinner than a wall
+        join.push(r); total += sqft(r); for (let i = 0; i < rm.length; i++) bm[i] |= rm[i]; grew = true;
+      }
+      if (!grew) break;
+    }
+    if (!join.length) continue;
+    bm = erode(dilate(bm, W, img.h, gap), W, img.h, gap);
+    const pts = simplify(traceContour(bm, W, img.h), Math.max(1, px(0.15)));
+    let area = 0; for (let i = 0; i < bm.length; i++) area += bm[i];
+    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+    Object.assign(b, { poly: pts, areaPx: area, bbox: { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) } });
+    leftovers = leftovers.filter((r) => !join.includes(r));
+  }
   const regions: Region[] = [...g.regions, ...leftovers];
   // a big space with no label (an open great room, a hall) is still a room: it gets a plain name and a question instead of being lost
   // kitchen appliances printed inside an unlabeled space say it is the kitchen (open plans often name only the bedrooms)

@@ -165,8 +165,13 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
       }
       case "bath": case "halfbath": {
         const e = longestEdge(r), at = inset(r, edgePoint(r, e, edgeLen(r, e) / 2), 0.5);
-        add(c, r, "receptacle-gfci", at, "Bath: at least one GFCI receptacle within 3 ft of the basin edge. Basin location is assumed; move it to the vanity.", "210.52(D), 210.8(A)", { assumed: true });
-        add(c, r, "light", { x: at.x, y: at.y }, "Vanity light, switched (assumed over the basin).", "210.70(A)(1)", { assumed: true });
+        // a toilet room off a bath has no basin: a light and a fan, no receptacle
+        const wc = /\b(toilet|w\.?\/?c\.?)(\s|$)/i.test(r.name) && area(r.poly) < 35;
+        if (wc) add(c, r, "light", centroid(r.poly), "Toilet room light, switched.", "210.70(A)(1)");
+        else {
+          add(c, r, "receptacle-gfci", at, "Bath: at least one GFCI receptacle within 3 ft of the basin edge. Basin location is assumed; move it to the vanity.", "210.52(D), 210.8(A)", { assumed: true });
+          add(c, r, "light", { x: at.x, y: at.y }, "Vanity light, switched (assumed over the basin).", "210.70(A)(1)", { assumed: true });
+        }
         add(c, r, "fan-exhaust", centroid(r.poly), "Exhaust fan or window for ventilation.", "IRC R303.3", { assumed: true });
         if (r.openings.some((o) => o.kind !== "garage-overhead")) { const o = r.openings.find((x) => x.kind !== "garage-overhead")!, L = edgeLen(r, o.edge);
           add(c, r, "switch", inset(r, edgePoint(r, o.edge, Math.min(L, o.offset + o.width + 0.9)), 0.4), "Separate switch for the exhaust fan (assumed).", "IRC R303.3", { assumed: true });

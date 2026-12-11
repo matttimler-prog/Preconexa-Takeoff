@@ -101,6 +101,22 @@ describe("open patios", () => {
   });
 });
 
+describe("bath pieces", () => {
+  it("joins a shower drawn with a thin line to the bath it sits in", () => {
+    // a bath 10 x 12 ft with a 1 px shower line across its top, and a bedroom beside it
+    const im = plan(300, 200, [...box(20, 20, 120, 140), ...box(115, 20, 280, 140), [25, 60, 115, 63]], [[115, 90, 125, 120]]);
+    const r = roomsFromSheet(im, [word("BATH", 70, 100), word("BEDROOM", 200, 80)], 0.1);
+    const b = r.rooms.find((x) => x.type === "bath")!;
+    expect(area(b.poly)).toBeGreaterThan(85);
+    expect(r.rooms.filter((x) => x.type !== "bedroom" && x !== b).length).toBe(0);
+  });
+  it("leaves a space behind a real wall as its own room", () => {
+    const im = plan(300, 200, [...box(20, 20, 120, 140), ...box(115, 20, 280, 140), [25, 60, 115, 65]], [[115, 90, 125, 120]]);
+    const r = roomsFromSheet(im, [word("BATH", 70, 100), word("BEDROOM", 200, 80)], 0.1);
+    expect(area(r.rooms.find((x) => x.type === "bath")!.poly)).toBeLessThan(75);
+  });
+});
+
 describe("foundation plans", () => {
   it("an area schedule's titles are not a room label", () => {
     expect(isAreaList("GARAGE AREA COVERED PORCH COVERED PATIO")).toBe(true);
