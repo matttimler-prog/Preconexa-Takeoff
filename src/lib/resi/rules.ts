@@ -164,7 +164,15 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
         spaceReceptacles(c, r, 12, "Wall space: no point along the wall more than 6 ft from a receptacle, measured round corners, and every wall space of 2 ft or more gets one.", "210.52(A)");
         break;
       case "foyer":
-        if (sf >= 60) wallReceptacles(c, r, 12, "Foyer over 60 sq ft needs a receptacle on a wall space of 3 ft or more.", "210.52(I)");
+        if (sf >= 60) {
+          // one on each of the longest wall spaces, about one per 150 sq ft: a traced entry or entry hall has many short wall spaces, and
+          // a takeoff counts the ones a person would use, not every stretch between two doors
+          const runs = perimeterRuns(r).filter((x) => x.len >= 3).sort((a, b) => b.len - a.len).slice(0, Math.max(1, Math.ceil(sf / 150)));
+          for (const run of runs) {
+            let left = run.len / 2;
+            for (const [e, a, b] of run.pieces) { if (left <= b - a + 1e-9) { add(c, r, "receptacle", inset(r, edgePoint(r, e, a + left), 0.5), "Foyer over 60 sq ft needs a receptacle on a wall space of 3 ft or more; one on each long wall space here. Add more if every wall space 3 ft or wider must have one.", "210.52(I)", { assumed: true }); break; } left -= b - a; }
+          }
+        }
         break;
       case "hall": {
         const xs = r.poly.map((p) => p.x), ys = r.poly.map((p) => p.y);
@@ -243,7 +251,16 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
         break;
       }
       case "basement": case "utility": {
-        if (r.type === "utility" || sf <= 400) { wallReceptacles(c, { ...r }, Math.max(20, 50), "Unfinished basement or utility space: at least one GFCI receptacle.", "210.52(G)"); break; }
+        if (r.type === "utility" || sf <= 400) {
+          // one or two on the longest wall spaces (measured round corners), not one on every jog of a traced outline
+          const runs = perimeterRuns(r).filter((x) => x.len >= 3).sort((a, b) => b.len - a.len);
+          const wall = runs.reduce((t, x) => t + x.len, 0), n = Math.min(runs.length, Math.max(1, Math.ceil(wall / 80)));
+          for (const run of runs.slice(0, n)) {
+            let left = run.len / 2;
+            for (const [e, a, b] of run.pieces) { if (left <= b - a + 1e-9) { add(c, r, "receptacle", inset(r, edgePoint(r, e, a + left), 0.5), "Unfinished basement or utility space: at least one GFCI receptacle; about one per 80 ft of wall here.", "210.52(G)"); break; } left -= b - a; }
+          }
+          break;
+        }
         // a big unfinished basement: about one receptacle per 50 ft of wall, on the longest runs, rather than one on every jog of the outline
         const runs: { e: number; from: number; to: number }[] = [];
         for (let e = 0; e < r.poly.length; e++) for (const [from, to] of wallRuns(r, e)) if (to - from >= 6) runs.push({ e, from, to });
@@ -284,9 +301,31 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
   for (const r of bedrooms) add(c, r, "smoke", inset(r, centroid(r.poly), 0), "Smoke alarm in each sleeping room, interconnected with the rest.", "IRC R314.3 / NFPA 72");
   // and one on each story, basements included
   for (const r of rooms.filter((x) => x.type === "basement")) add(c, r, "smoke-co", centroid(r.poly), "Smoke and CO alarm in the basement: one on each story, near the stairs, interconnected.", "IRC R314.3(3), R315.2", { assumed: true });
+  const alarmAt = new Set<string>();
+  const alarm = (r: Room, why: string) => { if (alarmAt.has(r.id)) return; alarmAt.add(r.id); add(c, r, "smoke-co", centroid(r.poly), why, "IRC R314.3, R315.2", { assumed: true }); };
   const halls = rooms.filter((r) => r.type === "hall");
-  const target = halls.length ? halls : bedrooms.length ? [bedrooms[0]] : [];
-  target.forEach((r) => add(c, r, "smoke-co", centroid(r.poly), "Smoke and CO alarm outside the sleeping areas (CO needed with fuel-burning appliances or an attached garage).", "IRC R314.3, R315.2", { assumed: true }));
+  if (halls.length) halls.forEach((r) => alarm(r, "Smoke and CO alarm outside the sleeping areas (CO needed with fuel-burning appliances or an attached garage)."));
+  // Each separate sleeping area (bedrooms far apart, like a split plan or an in-law suite) gets its own alarm in the nearest hall or entry.
+  const outside = rooms.filter((r) => r.type === "hall" || r.type === "foyer" || r.type === "laundry");
+  const groups: Room[][] = [];
+  for (const b of bedrooms) {
+    const near = groups.filter((g) => g.some((x) => dist(centroid(x.poly), centroid(b.poly)) <= 30));
+    const merged = [b, ...near.flat()];
+    near.forEach((g) => groups.splice(groups.indexOf(g), 1));
+    groups.push(merged);
+  }
+  if (groups.length > 1 || !halls.length) for (const g of groups) {
+    const best = outside.map((o) => ({ o, d: Math.min(...g.map((b) => dist(centroid(o.poly), centroid(b.poly)))) })).sort((a, b) => a.d - b.d)[0];
+    if (best && best.d <= 30) alarm(best.o, "Smoke and CO alarm outside this sleeping area; each separate sleeping area needs its own (assumed placement).");
+  }
+  if (!alarmAt.size && bedrooms.length) alarm(bedrooms[0], "Smoke and CO alarm outside the sleeping areas (CO needed with fuel-burning appliances or an attached garage).");
+  // Attached garage: a combination alarm in the room you enter from it (assumed; CO rules key on the attached garage).
+  const gar = rooms.find((r) => r.type === "garage");
+  if (gar) {
+    const edgeGap = (r: Room) => Math.min(...r.poly.map((p) => Math.min(...gar.poly.map((q, i) => { const e = gar.poly[(i + 1) % gar.poly.length]; const dx = e.x - q.x, dy = e.y - q.y, L = dx * dx + dy * dy || 1; const t = Math.max(0, Math.min(1, ((p.x - q.x) * dx + (p.y - q.y) * dy) / L)); return Math.hypot(p.x - q.x - t * dx, p.y - q.y - t * dy); }))));
+    const entry = rooms.filter((r) => r.id !== gar.id && ["foyer", "hall", "laundry"].includes(r.type)).map((r) => ({ r, d: edgeGap(r) })).filter((x) => x.d <= 2).sort((a, b) => a.d - b.d)[0];
+    if (entry) alarm(entry.r, "Smoke and CO alarm by the door from the attached garage (assumed; CO is required with an attached garage, this placement is common practice).");
+  }
   for (const r of rooms) if (r.merged?.length) c.questions.push({ id: `${r.id}-merged`, text: `${r.merged.join(" and ")} are drawn as one open space with no wall between. I treated it as one ${r.type} room, so all of it gets kitchen-style or room-style rules together. To split them, use Trace a room for each and delete this one.`, assumptionKey: "rooms" });
   if (rooms.length) c.questions.push({ id: "levels", text: "How many floors does the house have? Alarms, panels and 3-way stair switches were placed for the floors drawn only.", assumptionKey: "levels" });
 

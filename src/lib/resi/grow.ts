@@ -91,6 +91,15 @@ export function roomSeeds(texts: TextBit[], prefs?: LabelPrefs): Seed[] {
     if (prefs?.ignore.includes(key)) continue;
     seeds.push({ x: c.x, y: c.y, type: prefs?.types[key] ?? k.type, text: c.str });
   }
+  // a laundry drawn with just its WASHER and DRYER and no room name: the pair names the room
+  const wd = (re: RegExp) => texts.filter((b) => re.test(b.str));
+  for (const d of wd(/\bdryer\b/i)) {
+    const h = d.h ?? 12, wsh = wd(/\bwasher\b/i).find((b) => Math.hypot(b.x - d.x, b.y - d.y) < h * 14);
+    if (!wsh) continue;
+    const x = (d.x + wsh.x) / 2, y = (d.y + wsh.y) / 2;
+    if (seeds.some((s) => s.type === "laundry" && Math.hypot(s.x - x, s.y - y) < h * 20) || prefs?.ignore.includes("laundry")) continue;
+    seeds.push({ x, y, type: prefs?.types["laundry"] ?? "laundry", text: "Laundry" });
+  }
   // the stair run is noted with its treads and risers, in a block too long to read as one label
   for (const b of texts) if (/^(treads|risers?|rises|runs)$/i.test(b.str.trim()) && !seeds.some((s) => s.type === "stairs" && Math.hypot(s.x - b.x, s.y - b.y) < (b.h ?? 12) * 14)) {
     if (!prefs?.ignore.includes("stairs")) seeds.push({ x: b.x, y: b.y, type: prefs?.types["stairs"] ?? "stairs", text: "Stairs" });
@@ -98,8 +107,8 @@ export function roomSeeds(texts: TextBit[], prefs?: LabelPrefs): Seed[] {
   return seeds;
 }
 
-export type GrowOpts = { doorPx: number; wallOpenPx: number; envPx?: number; hatchPx?: number; speckPx?: number; thinPx?: number; minAreaPx: number; maxAreaPx: number; threshold?: number; simplifyEps?: number };
-export type GrowResult = { regions: (Region & { seed: number })[]; walls: Uint8Array; heavy: boolean; claimed: Uint8Array; outside: Uint8Array; hatched?: boolean };
+export type GrowOpts = { doorPx: number; wallOpenPx: number; envPx?: number; windowPx?: number[]; hatchPx?: number; speckPx?: number; thinPx?: number; minAreaPx: number; maxAreaPx: number; threshold?: number; simplifyEps?: number };
+export type GrowResult = { regions: (Region & { seed: number })[]; walls: Uint8Array; heavy: boolean; claimed: Uint8Array; outside: Uint8Array; outWin?: Uint8Array | null; hatched?: boolean };
 
 /** Opening: drop every stroke thinner than 2r+1 pixels. */
 const open = (m: Uint8Array, w: number, h: number, r: number) => dilate(erode(m, w, h, r), w, h, r);
@@ -127,7 +136,7 @@ export function dropSpecks(m: Uint8Array, w: number, h: number, minPx: number): 
 /** Drop ink that runs nearly the whole width or height of the crop: the sheet's border frame and title-block rules. Left in, the frame
  *  closes the house off from the paper around it, and a garage with an open door fills down to the sheet edge. Only ink the crop cuts
  *  through counts, so the house itself, which sits inside the crop's margin, is never dropped. */
-export function dropFrame(m: Uint8Array, w: number, h: number, share = 0.75): Uint8Array {
+export function dropFrame(m: Uint8Array, w: number, h: number, share = 0.75, thickPx = 5): Uint8Array {
   const out = m.slice(), seen = new Uint8Array(m.length), stack = new Int32Array(m.length);
   for (let s = 0; s < m.length; s++) {
     if (!m[s] || seen[s]) continue;
@@ -140,9 +149,18 @@ export function dropFrame(m: Uint8Array, w: number, h: number, share = 0.75): Ui
     }
     const edge = x0 <= 1 || y0 <= 1 || x1 >= w - 2 || y1 >= h - 2; // the frame is cut by the crop; a house drawing sits inside its margin
     // and it is only a few lines, a few pixels thick: far less ink than a house, whose dimension lines can also run to the crop edge
-    const bw = x1 - x0 + 1, bh = y1 - y0 + 1, thinInk = members.length <= 2 * (bw + bh) * 5;
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1, thinInk = members.length <= 2 * (bw + bh) * thickPx;
     if (edge && thinInk && (bw >= w * share || bh >= h * share)) for (const i of members) out[i] = 0;
   }
+  return out;
+}
+
+/** Clear ink rows that run unbroken from one side of the crop to the other, and columns from top to bottom: the sheet's border and
+ *  title-block rules, which a crop cuts across. A house wall always has a door or a window in it, and the crop has paper beside it. */
+export function dropBorderLines(m: Uint8Array, w: number, h: number): Uint8Array {
+  const out = m.slice();
+  for (let y = 0; y < h; y++) { let full = true; for (let x = 0; x < w; x++) if (!m[y * w + x]) { full = false; break; } if (full) out.fill(0, y * w, y * w + w); }
+  for (let x = 0; x < w; x++) { let full = true; for (let y = 0; y < h; y++) if (!m[y * w + x]) { full = false; break; } if (full) for (let y = 0; y < h; y++) out[y * w + x] = 0; }
   return out;
 }
 
@@ -183,19 +201,30 @@ export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
   const nbrs = (i: number, x: number) => [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i >= w ? i - w : -1, i < n - w ? i + w : -1];
 
   // the outside: whatever the border reaches once the walls are closed by a few feet, so a window gap in an outside wall is not a way out
-  let env = walls;
-  if (o.envPx && o.envPx > 0) {
-    // close on a padded copy: a tight crop leaves less than the closing radius of paper around the house, and the outside would be filled in
-    const pad = o.envPx + 2, pw = w + 2 * pad, ph = h + 2 * pad, big = new Uint8Array(pw * ph);
-    for (let y = 0; y < h; y++) big.set(walls.subarray(y * w, y * w + w), (y + pad) * pw + pad);
-    const closedBig = erode(dilate(big, pw, ph, o.envPx), pw, ph, o.envPx);
-    env = new Uint8Array(n);
-    for (let y = 0; y < h; y++) env.set(closedBig.subarray((y + pad) * pw + pad, (y + pad) * pw + pad + w), y * w);
-  }
-  const outside = new Uint8Array(n);
-  { let t = 0; const add = (c: number) => { if (!env[c] && !outside[c]) { outside[c] = 1; q[t++] = c; } };
+  // close on a padded copy: a tight crop leaves less than the closing radius of paper around the house, and the outside would be filled in
+  const closeWalls = (r: number, m = walls) => {
+    const pad = r + 2, pw = w + 2 * pad, ph = h + 2 * pad, big = new Uint8Array(pw * ph);
+    for (let y = 0; y < h; y++) big.set(m.subarray(y * w, y * w + w), (y + pad) * pw + pad);
+    const closedBig = erode(dilate(big, pw, ph, r), pw, ph, r), out = new Uint8Array(n);
+    for (let y = 0; y < h; y++) out.set(closedBig.subarray((y + pad) * pw + pad, (y + pad) * pw + pad + w), y * w);
+    return out;
+  };
+  const flood = (block: Uint8Array) => {
+    const out = new Uint8Array(n); let t = 0; const add = (c: number) => { if (!block[c] && !out[c]) { out[c] = 1; q[t++] = c; } };
     for (let x = 0; x < w; x++) { add(x); add((h - 1) * w + x); } for (let y = 0; y < h; y++) { add(y * w); add(y * w + w - 1); }
-    for (let hd = 0; hd < t; hd++) { const i = q[hd], x = i % w; for (const j of nbrs(i, x)) if (j >= 0 && !env[j] && !outside[j]) { outside[j] = 1; q[t++] = j; } } }
+    for (let hd = 0; hd < t; hd++) { const i = q[hd], x = i % w; for (const j of nbrs(i, x)) if (j >= 0 && !block[j] && !out[j]) { out[j] = 1; q[t++] = j; } }
+    return out;
+  };
+  const outside = flood(o.envPx && o.envPx > 0 ? closeWalls(o.envPx) : walls);
+  // The closing that keeps the outside out of the windows also fills any notch or court of the house narrower than twice its radius, and
+  // the paper between the house and the dimension chains: a room then grows out through a window into it. With the walls closed only by
+  // a window's width the outside does reach those, and a room whose label it does not reach gives back whatever of it lies out there.
+  // The sheet's border frame is left out of this one: a few feet below the house it would close off the strip in between.
+  // Tried at a few widths, narrowest first: a bay or a wide window lets the outside in at the narrow one, and the room then gives back what
+  // lies outside at the first width that keeps its label in.
+  const unframed = o.windowPx?.length ? dropBorderLines(dropFrame(walls, w, h, 0.75, Math.max(5, Math.round(o.windowPx[0] / 5))), w, h) : null;
+  const outWins = unframed ? o.windowPx!.map((r) => flood(closeWalls(r, unframed))) : [];
+  const outWin = outWins[0] ?? null;
 
   const claimed = new Uint8Array(n);
   const regions: (Region & { seed: number })[] = [];
@@ -211,7 +240,9 @@ export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
     const start = new Map<number, number>();
     for (const si of pending) {
       const sx = Math.round(seeds[si].x), sy = Math.round(seeds[si].y); let hit = -1;
-      for (let r = 0; r <= R * 2 + 6 && hit < 0; r++) for (let dy = -r; dy <= r && hit < 0; dy++) for (let dx = -r; dx <= r; dx++) {
+      // a closet label in a closet too small to stay open at this radius would start in the hall outside: leave it to a smaller radius
+      const reach = seeds[si].type === "closet" ? Math.max(3, Math.round(R * 0.3)) : R * 2 + 6;
+      for (let r = 0; r <= reach && hit < 0; r++) for (let dy = -r; dy <= r && hit < 0; dy++) for (let dx = -r; dx <= r; dx++) {
         if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue; if (free(sx + dx, sy + dy)) { hit = (sy + dy) * w + sx + dx; break; }
       }
       if (hit >= 0) start.set(si, hit);
@@ -252,6 +283,11 @@ export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
     for (let i = 0; i < n; i++) if (L[i] > 0) q[tail++] = i;
     spread(blocked, 2 * R + 4);
 
+    placed.forEach((si, k) => {
+      const ow = outWins.find((m) => !m[start.get(si)!]); // none: a garage or porch open to the outside by more than a window
+      if (ow) for (let i = 0; i < n; i++) if (L[i] === k + 1 && ow[i]) L[i] = 0;
+    });
+
     const done = new Set<number>();
     placed.forEach((si, k) => {
       const id = k + 1; let x0 = w, y0 = h, x1 = 0, y1 = 0, areaPx = 0;
@@ -272,7 +308,7 @@ export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
     });
     pending = pending.filter((si) => !done.has(si) && !placed.includes(si));
   }
-  return { regions, walls, heavy, claimed, outside, hatched: (o.hatchPx ?? 0) > 0 };
+  return { regions, walls, heavy, claimed, outside, outWin, hatched: (o.hatchPx ?? 0) > 0 };
 }
 
 /** The part of a sheet that holds the floor plan: the biggest cluster of room labels, plus a margin for the walls and dimension strings.
@@ -302,7 +338,7 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   if (seeds.length < 2 && !(seeds.length === 1 && seeds[0].type === "basement")) return { rooms: shift(roomsFromPlan(img, texts, feetPerPx, opts).rooms), labelled: 0, missed: [] };
   const ppf = 1 / feetPerPx, pxPerSqFt = ppf * ppf, door = opts.doorFt ?? 3.4;
   const px = (ft: number) => Math.max(1, Math.round(ft * ppf));
-  const run = (sd: Seed[], hatch = false) => growRooms(img, sd, { doorPx: px(door), wallOpenPx: Math.max(1, Math.round(0.0185 * ppf)), envPx: px(10), hatchPx: hatch ? px(0.15) : 0, speckPx: px(1.2), thinPx: px(1.8), minAreaPx: Math.round((opts.minSqFt ?? 8) * pxPerSqFt), maxAreaPx: Math.round((opts.maxSqFt ?? 2500) * pxPerSqFt) });
+  const run = (sd: Seed[], hatch = false) => growRooms(img, sd, { doorPx: px(door), wallOpenPx: Math.max(1, Math.round(0.0185 * ppf)), envPx: px(10), windowPx: [px(3.5), px(4.75)], hatchPx: hatch ? px(0.15) : 0, speckPx: px(1.2), thinPx: px(1.8), minAreaPx: Math.round((opts.minSqFt ?? 8) * pxPerSqFt), maxAreaPx: Math.round((opts.maxSqFt ?? 2500) * pxPerSqFt) });
   let use = seeds, g = run(use);
   // labels that grew no room of their own: on plans that draw walls as two lines with cross-hatching the walls read as thin lines and
   // the rooms behind them leak outside. Try again with the hatching filled in, and keep that read only if it finds more rooms.
@@ -321,8 +357,27 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   // and they sit within the house: inside the box around the labeled rooms (a notes column or title block beside the plan has boxes too)
   const hb = g.regions.length ? g.regions.reduce((b, r) => ({ x0: Math.min(b.x0, r.bbox.x0), y0: Math.min(b.y0, r.bbox.y0), x1: Math.max(b.x1, r.bbox.x1), y1: Math.max(b.y1, r.bbox.y1) }), { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity }) : null;
   const inHouse = (r: Region) => !hb || (Math.min(r.bbox.x1, hb.x1 + px(3)) - Math.max(r.bbox.x0, hb.x0 - px(3)) > 0.5 * (r.bbox.x1 - r.bbox.x0) && Math.min(r.bbox.y1, hb.y1 + px(3)) - Math.max(r.bbox.y0, hb.y0 - px(3)) > 0.5 * (r.bbox.y1 - r.bbox.y0));
+  // share of a region's outline that meets the outside with no wall in between: a porch or patio under the roof, open on a side
+  const outNear = dilate(g.outside, img.w, img.h, px(0.6)), wallNear = dilate(g.walls, img.w, img.h, 1);
+  const openShare = (r: Region) => {
+    let n = 0, open = 0;
+    for (let i = 0; i < r.poly.length; i++) {
+      const p = r.poly[i], q = r.poly[(i + 1) % r.poly.length], len = Math.hypot(q.x - p.x, q.y - p.y), k = Math.max(1, Math.round(len / 3));
+      for (let j = 0; j < k; j++) {
+        const x = Math.round(p.x + ((q.x - p.x) * j) / k), y = Math.round(p.y + ((q.y - p.y) * j) / k);
+        if (x < 0 || y < 0 || x >= img.w || y >= img.h) continue;
+        n++; const at = y * img.w + x; if (outNear[at] && !wallNear[at]) open++;
+      }
+    }
+    return n ? open / n : 0;
+  };
   let leftovers = found.filter((r) => { const bw = r.bbox.x1 - r.bbox.x0 + 1, bh = r.bbox.y1 - r.bbox.y0 + 1, fill = r.areaPx / (bw * bh);
     if (!inHouse(r)) return false;
+    // a strip of paper between the house and its dimension chains, closed off by them, is outside
+    if (g.outWin) { let tot = 0, out = 0; const step = Math.max(1, Math.round(Math.min(bw, bh) / 12));
+      for (let y = r.bbox.y0; y <= r.bbox.y1; y += step) for (let x = r.bbox.x0; x <= r.bbox.x1; x += step) if (inPoly({ x, y }, r.poly)) { tot++; if (g.outWin[y * img.w + x]) out++; }
+      // except a porch tucked into a corner of the house: square enough, open to the outside on a side, porch-sized
+      if (tot && out > 0.5 * tot && !(sqft(r) >= 30 && sqft(r) <= 300 && Math.min(bw, bh) >= px(4) && fill >= 0.6 && openShare(r) >= 0.2)) return false; }
     // a foundation plan's unexcavated parts (the slab under a porch or garage, with its wall and footing notes) are not rooms
     if (texts.some((t) => /\b(foundation|unexcavated|footings?)\b/i.test(t.str) && inPoly({ x: t.x, y: t.y }, r.poly))) return false;
     return sqft(r) <= 300 ? Math.min(bw, bh) >= px(2.2) && fill >= 0.55 : Math.min(bw, bh) >= px(8) && fill >= 0.35; });
@@ -361,20 +416,6 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   const kitchenHere = (r: Region) => !g.regions.some((x) => use[x.seed].type === "kitchen") && words.some((t) => KITCHEN_WORDS.test(t.str.trim()) && inPoly({ x: t.x, y: t.y }, r.poly));
   // fixture notes name the small rooms plans leave unlabeled: a shower or tub makes a bath, shelving a closet, a washer a laundry
   const wordsIn = (r: Region) => words.filter((t) => inPoly({ x: t.x, y: t.y }, r.poly)).map((t) => t.str.trim()).join(" ");
-  // share of a region's outline that meets the outside with no wall in between: a porch or patio under the roof, open on a side
-  const outNear = dilate(g.outside, img.w, img.h, px(0.6)), wallNear = dilate(g.walls, img.w, img.h, 1);
-  const openShare = (r: Region) => {
-    let n = 0, open = 0;
-    for (let i = 0; i < r.poly.length; i++) {
-      const p = r.poly[i], q = r.poly[(i + 1) % r.poly.length], len = Math.hypot(q.x - p.x, q.y - p.y), k = Math.max(1, Math.round(len / 3));
-      for (let j = 0; j < k; j++) {
-        const x = Math.round(p.x + ((q.x - p.x) * j) / k), y = Math.round(p.y + ((q.y - p.y) * j) / k);
-        if (x < 0 || y < 0 || x >= img.w || y >= img.h) continue;
-        n++; const at = y * img.w + x; if (outNear[at] && !wallNear[at]) open++;
-      }
-    }
-    return n ? open / n : 0;
-  };
   const unlabeled = (r: Region): { type: RoomType; name: string } | undefined => {
     const a = sqft(r), w = wordsIn(r);
     if (a >= 80 && kitchenHere(r)) return { type: "kitchen", name: a > 350 ? "Kitchen / great room" : "Kitchen" };
@@ -383,10 +424,15 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
     if (a <= 200 && BATH_WORDS.test(w)) return { type: "bath", name: "Bath" };
     if (a <= 120 && LAUNDRY_WORDS.test(w)) return { type: "laundry", name: "Laundry" };
     if (a <= 80 && (CLOSET_WORDS.test(w) || a <= 25)) return { type: "closet", name: "Closet" };
+    { const bw = (r.bbox.x1 - r.bbox.x0) / ppf, bh = (r.bbox.y1 - r.bbox.y0) / ppf; // a long narrow space with no name is a hall
+      if (Math.min(bw, bh) <= 5.5 && Math.max(bw, bh) >= 8 && a <= 1.3 * Math.min(bw, bh) * Math.max(bw, bh)) return { type: "hall", name: "Hall" }; }
     if (a >= 30 && a <= 500 && openShare(r) >= 0.2) return { type: "porch", name: "Porch" };
     return undefined;
   };
-  const forced = [...g.regions.map((r) => { const s = use[r.seed]; const k = classify(s.text); return { type: s.type, name: k?.name ?? s.text.toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase()), src: s.text }; }), ...leftovers.map(unlabeled)];
+  const forced = [...g.regions.map((r) => { const s = use[r.seed]; const k = classify(s.text);
+    // a LINEN or CLO. note on a cabinet inside a bath names the cabinet, not the room: a "closet" with a tub, shower or toilet is the bath
+    if (s.type === "closet" && sqft(r) >= 25 && BATH_WORDS.test(wordsIn(r))) return { type: "bath" as RoomType, name: "Bath", src: s.text };
+    return { type: s.type, name: k?.name ?? s.text.toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase()), src: s.text }; }), ...leftovers.map(unlabeled)];
   // labels that ended up in no room of their kind: usually a room cut off by the edge of the plan area, so the caller can widen it
   let missed = use.filter((sd) => !g.regions.some((r) => use[r.seed].type === sd.type && inPoly(sd, r.poly)));
   // a covered patio or porch open on its sides has no closed outline to grow, so its label lands outside. Measure it from the label to the

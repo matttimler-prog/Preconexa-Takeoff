@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Raster } from "../rasterfill";
 import { area } from "./geom";
-import { dropFrame, fillHatch, growRooms, isAreaList, labelClusters, planArea, roomSeeds, roomsFromSheet } from "./grow";
+import { dropBorderLines, dropFrame, fillHatch, growRooms, isAreaList, labelClusters, planArea, roomSeeds, roomsFromSheet } from "./grow";
 import type { TextBit } from "./detect";
 
 /** 10 px per foot. Walls are 5 px black bars, thin lines are 1 px, doors and windows are gaps. */
@@ -170,5 +170,16 @@ describe("hatched walls and the sheet frame", () => {
     const d = dropFrame(m, W, H);
     expect(d[2 * W + 50]).toBe(0);
     expect(d[20 * W + 50]).toBe(1);
+  });
+});
+
+describe("dropBorderLines", () => {
+  it("clears a sheet border line that touches other ink, and keeps a short wall", () => {
+    const w = 40, h = 30, m = new Uint8Array(w * h);
+    for (let x = 0; x < w; x++) m[2 * w + x] = 1; // a border across the whole sheet
+    for (let y = 2; y < 20; y++) m[y * w + 10] = 1; // a wall hanging off it
+    const out = dropBorderLines(m, w, h);
+    expect(out[2 * w + 25]).toBe(0);
+    expect(out[10 * w + 10]).toBe(1);
   });
 });

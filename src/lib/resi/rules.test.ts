@@ -199,3 +199,19 @@ describe("wall space round corners", () => {
     expect(runs.reduce((t, x) => t + x.len, 0)).toBeCloseTo(42, 5);
   });
 });
+
+describe("utility and alarm placement", () => {
+  it("a big utility room gets one or two GFCI receptacles, not one per wall jog", () => {
+    const u = rect("u", "Mechanical", "utility", 0, 0, 30, 30);
+    const g = generate([u], defaultAssumptions());
+    const n = g.devices.filter((d) => d.roomId === "u" && d.kind.startsWith("receptacle-gfci")).length;
+    expect(n).toBeGreaterThanOrEqual(1); expect(n).toBeLessThanOrEqual(2);
+  });
+  it("two sleeping areas far apart each get an alarm in the nearest entry", () => {
+    const rooms = [rect("b1", "Bedroom 1", "bedroom", 0, 0, 12, 12), rect("f1", "Foyer", "foyer", 13, 0, 8, 8),
+      rect("b2", "Bedroom 2", "bedroom", 80, 0, 12, 12), rect("l2", "Laundry", "laundry", 70, 0, 8, 8)];
+    const g = generate(rooms, defaultAssumptions());
+    const at = g.devices.filter((d) => d.kind === "smoke-co").map((d) => d.roomId).sort();
+    expect(at).toEqual(["f1", "l2"]);
+  });
+});

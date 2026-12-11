@@ -82,20 +82,22 @@ export function rectify(poly: Pt[], tol: number): Pt[] {
 
 /** Keyword table for naming rooms from the plan's own text. First match wins, so order matters. */
 const NAMES: [RegExp, RoomType][] = [
+  [/\b(lift|elevator)\b/, "closet"],
   [/(\b(powder|pwd|half\s*bath|1\/2\s*bath|wc|toilet|lav)\b|\bw\/c\b)/, "halfbath"],
   [/\b(master\s*bath|m\.?\s*bath|bath(room)?|ba|bth|shower|tub)\b/, "bath"],
   [/\b(kitchen|kit|kitchenette)\b/, "kitchen"],
   [/\b(dining|dinette|din|nook|breakfast|eat[\s-]*in)\b/, "dining"],
   [/\b(laundry|laund?|w\/d|wash(er)?|dryer)\b/, "laundry"],
-  [/\b(garage|gar|carport|car)\b/, "garage"],
+  [/\b(garage|gar|carport|car|shop|workshop)\b/, "garage"],
   [/\b(mech(anical)?|utility|util|furnace|water\s*heater|elec(trical)?)\b/, "utility"],
   [/\b(closet|clo|cl|wic|w\.i\.c\.?|walk[\s-]*in|pantry|linen|storage|stor)\b|(^|\s)w\.i\.?(?=\s|$)/, "closet"],
   [/\b(stair(s|way)?)\b/, "stairs"],
   [/\b(hall(way)?|corridor|gallery)\b/, "hall"],
+  [/\bcovered\s+(entry|porch|patio|deck|stoop)\b/, "porch"],
   [/\b(foyer|entry|entrance|vestibule|mud\s*room|mudroom|front\s*hall)\b/, "foyer"],
   [/\b(master|owner'?s?|primary|bed(room)?|bdrm|br|mbr|guest|nursery)\b/, "bedroom"],
-  [/\b(office|study|library|den)\b/, "office"],
-  [/\b(family|fam|great\s*room|living|lounge|rec(reation)?|bonus|loft|sunroom|sun\s*room|media|theater)\b/, "living"],
+  [/\b(office|study|library|den|sewing|craft|hobby|flex|studio|music|exercise|gym|workout)\b/, "office"],
+  [/\b(family|fam|great\s*room|living|lounge|rec(reation)?|bonus|loft|sunroom|sun\s*room|media|theater|play\s*room|playroom|game|billiards)\b/, "living"],
   [/\b(porch|patio|deck|lanai|balcony|covered|cov\.?)(?=\s|$)/, "porch"],
   [/\b(basement|crawl|cellar)\b/, "basement"],
 ];

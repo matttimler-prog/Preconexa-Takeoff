@@ -83,7 +83,7 @@ describe("rooms from the plan", () => {
 });
 
 describe("classify", () => {
-  it.each([["MASTER BEDROOM", "bedroom"], ["Powder", "halfbath"], ["W.I.C.", "closet"], ["PANTRY", "closet"], ["2-CAR GARAGE", "garage"], ["Great Room", "living"], ["MUD ROOM", "foyer"], ["LAUNDRY", "laundry"], ["MECH", "utility"], ["COVERED PORCH", "porch"], ["BATH 2", "bath"], ["DINING", "dining"], ["HALL", "hall"], ["OFFICE", "office"]])("%s", (t, ty) => expect(classify(t as string)?.type).toBe(ty));
+  it.each([["MASTER BEDROOM", "bedroom"], ["Powder", "halfbath"], ["W.I.C.", "closet"], ["PANTRY", "closet"], ["2-CAR GARAGE", "garage"], ["Great Room", "living"], ["MUD ROOM", "foyer"], ["LAUNDRY", "laundry"], ["MECH", "utility"], ["COVERED PORCH", "porch"], ["BATH 2", "bath"], ["DINING", "dining"], ["HALL", "hall"], ["OFFICE", "office"], ["SEWING ROOM", "office"], ["SHOP", "garage"], ["COVERED ENTRY", "porch"], ["BASEMENT LIFT", "closet"], ["BILLIARDS", "living"]])("%s", (t, ty) => expect(classify(t as string)?.type).toBe(ty));
   it("returns null for text that names nothing", () => { expect(classify("N")).toBeNull(); expect(classify("")).toBeNull(); expect(classify("SEE DETAIL 4")).toBeNull(); });
 });
 
