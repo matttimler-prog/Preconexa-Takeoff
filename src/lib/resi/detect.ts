@@ -95,7 +95,7 @@ const NAMES: [RegExp, RoomType][] = [
   [/\b(hall(way)?|corridor|gallery)\b/, "hall"],
   [/\bcovered\s+(entry|porch|patio|deck|stoop)\b/, "porch"],
   [/\b(foyer|entry|entrance|vestibule|mud\s*room|mudroom|front\s*hall)\b/, "foyer"],
-  [/\b(master|owner'?s?|primary|bed(room)?|bdrm|br|mbr|guest|nursery)\b/, "bedroom"],
+  [/\b(master|owner'?s|owner(?=\s+(suite|bed))|primary|bed(room)?|bdrm|br|mbr|guest|nursery)\b/, "bedroom"],
   [/\b(office|study|library|den|sewing|craft|hobby|flex|studio|music|exercise|gym|workout)\b/, "office"],
   [/\b(family|fam|great\s*room|living|lounge|rec(reation)?|bonus|loft|sunroom|sun\s*room|media|theater|play\s*room|playroom|game|billiards)\b/, "living"],
   [/\b(porch|patio|deck|lanai|balcony|covered|cov\.?)(?=\s|$)/, "porch"],

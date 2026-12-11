@@ -212,3 +212,13 @@ describe("dropBorderLines", () => {
     expect(out[10 * w + 10]).toBe(1);
   });
 });
+
+describe("drawn labels", () => {
+  it("keeps the room words from a picture's OCR, fixes one misread letter, and drops notes and fragments", async () => {
+    const { roomLabelWords } = await import("./ocrlabels");
+    const w = (text: string, conf: number, h = 20) => ({ text, conf, x0: 0, y0: 0, x1: 60, y1: h });
+    const kept = roomLabelWords([w("BEDROON", 0), w("KITCHEN", 96), w("GARAGE", 96), w("UNDISTURBED", 96), w("In", 40, 44), w("xq", 90), w("BATHS", 96, 8)]).map((x) => x.text);
+    expect(kept).toEqual(expect.arrayContaining(["BEDROOM", "KITCHEN", "GARAGE"]));
+    for (const no of ["UNDISTURBED", "xq", "BATHS"]) expect(kept).not.toContain(no); // a note, a fragment, and small note lettering
+  });
+});

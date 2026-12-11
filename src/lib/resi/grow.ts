@@ -379,6 +379,15 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   // a stair seed comes from the tread notes alone; if it swallowed a whole open space it was not where the stairs are, so grow again without it
   const bigStair = g.regions.filter((r) => use[r.seed].type === "stairs" && r.areaPx / pxPerSqFt > 160).map((r) => r.seed);
   if (bigStair.length) { use = use.filter((_, i) => !bigStair.includes(i)); g = run(use, g.hatched); }
+  // a patio label set outside the walls can run off along the strip between the house and its dimension lines, around or along a whole
+  // row of townhomes: a band over 45 ft long and five times as long as deep, or one that fills little of its box, is no patio. Grow without it and size the patio from its label instead.
+  // Another patio label along the same band takes it over once the first is gone, so look again.
+  const stripSeeds: Seed[] = [];
+  for (let k = 0; k < 4; k++) {
+    const strip = g.regions.filter((r) => { const bw = r.bbox.x1 - r.bbox.x0, bh = r.bbox.y1 - r.bbox.y0; return use[r.seed].type === "porch" && Math.max(bw, bh) > px(45) && (r.areaPx < 0.4 * bw * bh || Math.max(bw, bh) > 5 * Math.min(bw, bh)); }).map((r) => r.seed);
+    if (!strip.length) break;
+    stripSeeds.push(...strip.map((i) => use[i])); use = use.filter((_, i) => !strip.includes(i)); g = run(use, g.hatched);
+  }
   const taken = new Uint8Array(img.w * img.h); const dil = dilate(g.claimed, img.w, img.h, 2);
   for (let i = 0; i < taken.length; i++) taken[i] = dil[i];
   // the outside of the house counts as wall for the leftovers, so an unlabeled great room with a patio door is still a closed space
@@ -406,6 +415,8 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   };
   let leftovers = found.filter((r) => { const bw = r.bbox.x1 - r.bbox.x0 + 1, bh = r.bbox.y1 - r.bbox.y0 + 1, fill = r.areaPx / (bw * bh);
     if (!inHouse(r)) return false;
+    // a band along a whole row of townhomes (the paved strip behind them, closed off by the dimension lines) is no room
+    if (Math.max(bw, bh) > px(45) && Math.max(bw, bh) > 5 * Math.min(bw, bh)) return false;
     // a strip of paper between the house and its dimension chains, closed off by them, is outside
     if (g.outWin) { let tot = 0, out = 0; const step = Math.max(1, Math.round(Math.min(bw, bh) / 12));
       for (let y = r.bbox.y0; y <= r.bbox.y1; y += step) for (let x = r.bbox.x0; x <= r.bbox.x1; x += step) if (inPoly({ x, y }, r.poly)) { tot++; if (g.outWin[y * img.w + x]) out++; }
@@ -471,10 +482,10 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   // a covered patio or porch open on its sides has no closed outline to grow, so its label lands outside. Measure it from the label to the
   // walls around it (the house wall on one side, beams or columns on the others) and keep it as a rectangle, a guess the user can edit.
   const open: Region[] = []; const openNames: { type: RoomType; name: string; src?: string }[] = [];
-  for (const sd of missed) {
+  for (const sd of [...missed, ...stripSeeds]) {
     if (sd.type !== "porch") continue;
     const sx = Math.round(sd.x), sy = Math.round(sd.y);
-    if (sx < 0 || sy < 0 || sx >= img.w || sy >= img.h || !g.outside[sy * img.w + sx] || (hb && (sx < hb.x0 - px(20) || sx > hb.x1 + px(20) || sy < hb.y0 - px(20) || sy > hb.y1 + px(20)))) continue;
+    if (sx < 0 || sy < 0 || sx >= img.w || sy >= img.h || (!g.outside[sy * img.w + sx] && !stripSeeds.includes(sd)) || (hb && (sx < hb.x0 - px(20) || sx > hb.x1 + px(20) || sy < hb.y0 - px(20) || sy > hb.y1 + px(20)))) continue;
     const reach = (dx: number, dy: number) => { const lim = px(14); let d = px(1.5);
       for (; d < lim; d++) { const x = sx + dx * d, y = sy + dy * d; if (x < 0 || y < 0 || x >= img.w || y >= img.h) break; if (g.walls[y * img.w + x] || g.claimed[y * img.w + x]) return d; }
       return 0; };

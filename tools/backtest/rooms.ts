@@ -8,8 +8,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { sideTextBoxes, textBoxes, type TextItem } from "../../src/lib/textboxes";
-import { wordsToBoxes } from "../../src/lib/ocr";
-import { readSheet, type Box } from "../../src/lib/resi/sheet";
+import { wordsToBoxes, type OcrWord } from "../../src/lib/ocr";
+import { roomLabelWords } from "../../src/lib/resi/ocrlabels";
+import { roomSeeds } from "../../src/lib/resi/grow";
+import type { TextBit } from "../../src/lib/resi/detect";
+import { readSheet, type Box, type Rect } from "../../src/lib/resi/sheet";
 import { area } from "../../src/lib/resi/geom";
 import type { Room } from "../../src/lib/resi/types";
 import { looksLikeHouse, scoreRooms, type Truth } from "./roomscore";
@@ -37,8 +40,13 @@ export async function readPage(pdfPath: string, pg: number) {
   const items = tc.items.filter((i) => "str" in i) as unknown as TextItem[];
   let boxes = textBoxes(items, vp.transform as number[]); const side = sideTextBoxes(items, vp.transform as number[]);
   // Sheets with no text layer: BT_OCR=<words.json>@<dpi> feeds OCR words (as the app's "Read this scanned sheet") instead.
-  if (!boxes.length && process.env.BT_OCR) { const [f, dpi = "200"] = process.env.BT_OCR.split("@"); boxes = wordsToBoxes(JSON.parse(readFileSync(f, "utf8")), +dpi / 72); }
-  return { boxes, side, width: vp.width, height: vp.height, pages: doc.numPages };
+  // A sheet with a text layer whose room names are drawn as lines: the OCR words stand in for what the app reads off the picture.
+  let drawn: OcrWord[] = [], ocrScale = 1;
+  if (process.env.BT_OCR) {
+    const [f, dpi = "200"] = process.env.BT_OCR.split("@"); const words: OcrWord[] = JSON.parse(readFileSync(f, "utf8")); ocrScale = +dpi / 72;
+    if (!boxes.length) boxes = wordsToBoxes(words, ocrScale); else drawn = roomLabelWords(words);
+  }
+  return { boxes, side, width: vp.width, height: vp.height, pages: doc.numPages, drawn, ocrScale };
 }
 
 /** Render part of a page (page units at scale 1) at `s` pixels per page unit to an RGBA raster with poppler. */
@@ -54,9 +62,20 @@ export function renderCrop(pdfPath: string, pg: number, box: { x0: number; y0: n
 }
 
 export async function detect(pdfPath: string, pg: number, feetPerPaperInch: number, forcedArea?: Box) {
-  const { boxes, side, width, height } = await readPage(pdfPath, pg);
+  const { boxes, side, width, height, drawn, ocrScale } = await readPage(pdfPath, pg);
   const ft = feetPerPaperInch / 72; // feet per page unit
-  const r = await readSheet({ boxes, hints: side, page: { w: width, h: height }, ft, area: forcedArea, render: async (b, s) => renderCrop(pdfPath, pg, b, s) });
+  const k = ocrScale, inPage = drawn.map((w) => ({ str: w.text.trim(), x: w.x0 / k, y: w.y0 / k, w: (w.x1 - w.x0) / k, h: (w.y1 - w.y0) / k }));
+  // as the app's extra step: drawn labels added where the page's own text named too few rooms, never over real text
+  const extra = drawn.length ? async (_im: unknown, texts: TextBit[], rects: Rect[], s: number) => {
+    if (roomSeeds(texts).length >= 3) return;
+    const x0 = area0.x0, y0 = area0.y0;
+    for (const b of inPage) { const cx = (b.x + b.w / 2 - x0) * s, cy = (b.y + b.h / 2 - y0) * s;
+      if (rects.some((r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h)) continue;
+      texts.push({ str: b.str, x: cx, y: cy, w: b.w * s, h: b.h * s }); rects.push({ x: (b.x - x0) * s, y: (b.y - y0) * s, w: b.w * s, h: b.h * s }); }
+  } : undefined;
+  let area0 = { x0: 0, y0: 0, x1: 0, y1: 0 };
+  const r = await readSheet({ boxes, hints: side, page: { w: width, h: height }, ft, area: forcedArea, locate: drawn.length ? async () => inPage : undefined, extra,
+    render: async (b, s) => { area0 = b; return renderCrop(pdfPath, pg, b, s); } });
   if (!r) return { rooms: [] as Room[], area: null, s: 0, labels: 0, ft, tries: 0 };
   return { rooms: r.rooms, area: r.area, s: r.s, labels: r.labelled, im: r.im, texts: r.texts, ft, tries: r.tries };
 }

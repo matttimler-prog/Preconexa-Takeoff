@@ -8,6 +8,7 @@ import type { IconName } from "./components/Icons";
 import { useResi } from "./components/Resi";
 import { classify, eraseBoxes } from "./lib/resi/detect";
 import { roomSeeds, roomsFromSheet } from "./lib/resi/grow";
+import { roomLabelWords } from "./lib/resi/ocrlabels";
 import { readSheet } from "./lib/resi/sheet";
 import type { Room } from "./lib/resi/types";
 import { classifyStamps, legendSamples, type DrawnResult, type LegendRow, type PBox } from "./lib/resi/drawn";
@@ -2044,11 +2045,8 @@ export function App() {
       if ((o?.ocr || roomSeeds(texts).length < 3) && canvas) {
         if (!said) o?.onStatus?.("Reading the drawn labels. This can take a minute…");
         try {
-          // keep only words that can name a room: reading a drawing gives a lot of fragments, and a stray one beside a real label spoils it
-          const useful = (t: string) => /^(treads?|risers?|rises|runs|stairs?|primary|master|guest|dog|great|family|dining|living|mud|pantry|powder|room|walk|in|dinette|nook|bonus|loft|den|car|cov\.?|bath)$/i.test(t) || /^#\d{1,2}$/.test(t) || !!classify(t);
-          const words = (await ocrCanvas(canvas)).filter((w) => w.conf >= 35 && useful(w.text.trim().replace(/[^A-Za-z/.#0-9-]/g, "").replace(/^([A-Za-z/.-]+)\d*$/, "$1")));
-          const tallest = Math.max(0, ...words.map((w) => w.y1 - w.y0)); // lettering of room names is the largest; notes such as "GARAGE WALLS" are smaller and are not rooms
-          for (const w of words.filter((w) => w.y1 - w.y0 >= tallest * 0.5 || /^#\d/.test(w.text.trim()))) {
+          const words = roomLabelWords(await ocrCanvas(canvas));
+          for (const w of words) {
             const cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2;
             if (px.some((r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h)) continue; // already real text
             texts.push({ str: w.text.trim(), x: cx, y: cy, w: w.x1 - w.x0, h: w.y1 - w.y0 }); px.push({ x: w.x0, y: w.y0, w: w.x1 - w.x0, h: w.y1 - w.y0 });
@@ -2059,7 +2057,19 @@ export function App() {
       }
       said = true;
     };
-    const read = await readSheet({ boxes, hints: sideCache.current.get(page), page: { w: base.width, h: base.height }, ft, area: o?.area, prefs: loadPrefs(), render, extra });
+    // A sheet whose notes are real text but whose room names are drawn as lines: the text alone can't say where the floor plan is,
+    // so read the whole page's picture once (about 150 dpi) for room names. Asked for by readSheet only when the text names no rooms.
+    const locate = boxes.length ? async () => {
+      o?.onStatus?.("This sheet's room names are drawn, not typed. Reading the whole page to find the floor plan. This can take a minute…");
+      const s = Math.min(150 / 72, 6000 / Math.max(base.width, base.height)), vp = p.getViewport({ scale: s });
+      const c = document.createElement("canvas"); c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
+      const cx = c.getContext("2d"); if (!cx) return [];
+      cx.fillStyle = "#fff"; cx.fillRect(0, 0, c.width, c.height);
+      await p.render({ canvasContext: cx, viewport: vp }).promise;
+      try { return roomLabelWords(await ocrCanvas(c)).map((w) => ({ str: w.text.trim(), x: w.x0 / s, y: w.y0 / s, w: (w.x1 - w.x0) / s, h: (w.y1 - w.y0) / s })); }
+      catch { return []; }
+    } : undefined;
+    const read = await readSheet({ boxes, hints: sideCache.current.get(page), page: { w: base.width, h: base.height }, ft, area: o?.area, prefs: loadPrefs(), render, extra, locate });
     if (read) {
       if (read.tries > 1) o?.onStatus?.("A room label sat near the edge of the plan area, so I widened the area and read it again.");
       lastSheet.current = { im: { w: read.im.w, h: read.im.h, data: new Uint8ClampedArray(read.im.data) }, texts: read.texts.map((t) => ({ str: t.str, x: t.x, y: t.y, w: t.w ?? 0, h: t.h ?? 0 })), s: read.s, x0: read.area.x0, y0: read.area.y0, ft };

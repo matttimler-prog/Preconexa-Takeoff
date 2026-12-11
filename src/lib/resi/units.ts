@@ -10,7 +10,8 @@ export function assignUnits(rooms: Room[]): Room[] {
   if (rooms.some((r) => r.unit)) return rooms;
   const groups: Room[][] = [];
   for (const k of rooms.filter((r) => r.type === "kitchen" && area(r.poly) >= 70)) {
-    const near = groups.filter((g) => g.some((x) => dist(centroid(x.poly), centroid(k.poly)) <= 22));
+    // two kitchen labels in one kitchen read as two pieces that touch; mirrored units put their kitchens back to back across a party wall
+    const near = groups.filter((g) => g.some((x) => dist(centroid(x.poly), centroid(k.poly)) <= 22 && gap(x, k) < 0.4));
     near.forEach((g) => groups.splice(groups.indexOf(g), 1));
     groups.push([k, ...near.flat()]);
   }
@@ -19,6 +20,10 @@ export function assignUnits(rooms: Room[]): Room[] {
   groups.sort((a, b) => at(a).x - at(b).x || at(a).y - at(b).y);
   return rooms.map((r) => ({ ...r, unit: unitNear(centroid(r.poly), groups) }));
 }
+
+const segD = (p: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }) => { const dx = b.x - a.x, dy = b.y - a.y, L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / L)) : 0; return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy); };
+/** Closest approach of two room outlines, in feet. */
+const gap = (u: Room, v: Room) => Math.min(...u.poly.map((p) => Math.min(...v.poly.map((_, i) => segD(p, v.poly[i], v.poly[(i + 1) % v.poly.length])))), ...v.poly.map((p) => Math.min(...u.poly.map((_, i) => segD(p, u.poly[i], u.poly[(i + 1) % u.poly.length])))));
 
 const unitNear = (c: { x: number; y: number }, groups: Room[][]): number => {
   let best = 0, bd = Infinity;

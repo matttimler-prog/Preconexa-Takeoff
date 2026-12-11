@@ -46,10 +46,14 @@ export async function readSheet(o: {
   /** Add labels found another way (saved label pictures, reading drawn lettering). Push onto texts and rects. */
   extra?: (im: Raster, texts: TextBit[], rects: Rect[], s: number) => Promise<void>;
   maxTries?: number;
+  /** Room labels read off the whole page another way (OCR), in page units: asked for only when the page's own text names no rooms,
+   *  as on a sheet whose notes are real text but whose room names are drawn as lines. Used to find the plan area. */
+  locate?: () => Promise<PageText[]>;
 }): Promise<SheetRead | null> {
   const { ft } = o;
   const asText = (b: PageText) => ({ str: b.str, x: b.x + b.w / 2, y: b.y + b.h / 2, w: b.w, h: b.h });
   let area = o.area ?? planArea(o.boxes.map(asText), 12 / ft, 32 / ft);
+  if (!area && o.locate) { const found = await o.locate(); if (found.length) area = planArea([...o.boxes, ...found].map(asText), 12 / ft, 32 / ft); }
   if (!area) return null;
   const tries = o.area ? 1 : o.maxTries ?? 3;
   let best: SheetRead | null = null, bestCut = Infinity;
