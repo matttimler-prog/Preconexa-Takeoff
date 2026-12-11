@@ -280,3 +280,14 @@ describe("guessLaundry", () => {
     expect(guessLaundry(rooms).filter((r) => r.type === "laundry").map((r) => r.id)).toEqual(["a", "b"]);
   });
 });
+
+describe("furniture labels", () => {
+  it("a billiards table split off by a beam band is part of the rec room beside it", () => {
+    // a 40 x 30 ft rec room with a 1 ft band across it; the table is named in the left half, the room in the right
+    const im = plan(440, 340, [...box(20, 20, 420, 320), [200, 25, 210, 315]]);
+    const r = roomsFromSheet(im, [word("BILLIARDS TABLE", 100, 160), word("REC ROOM", 300, 160)], 0.1);
+    expect(r.rooms.length).toBe(1);
+    expect(r.rooms[0].name).toMatch(/rec room/i);
+    expect(area(r.rooms[0].poly)).toBeGreaterThan(1000);
+  });
+});

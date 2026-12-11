@@ -71,6 +71,7 @@ export function labelClusters(texts: TextBit[]): { str: string; x: number; y: nu
 /** Appliance and fixture notes that only appear in a kitchen. */
 const KITCHEN_WORDS = /^(range|cooktop|oven|ref\.?|refrig(erator)?|fridge|dw|d\/w|dishwasher|island|pantry)$/i;
 const BATH_WORDS = /\b(shower|tub|bathtub|toilet|w\.?c\.?|vanity|lav|whirlpool|\d{2}\s*sh)\b/i;
+const FURNITURE = /\b(billiards?|pool|ping\s*pong)\s+table\b/i;
 const LAUNDRY_WORDS = /\b(washer|dryer|w\/d|wd|laundry)\b/i;
 const CLOSET_WORDS = /\b(shelving|shelves|shelf|she|rod|s\s*&\s*r|closet|clos\.?|linen|lin\.?)\b/i;
 const inPoly = (p: Pt, poly: Pt[]) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i], b = poly[j]; if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) c = !c; } return c; };
@@ -522,6 +523,33 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
     Object.assign(b, { poly: pts, areaPx: area, bbox: { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) } });
     leftovers = leftovers.filter((r) => !join.includes(r));
   }
+  // A billiards or pool table drawn in a rec room can name the half of the room that a beam band or soffit line splits off. Furniture is
+  // no room: join its space to the open room beside it across that band (up to 3 ft), so the room is wired as one.
+  { const W = img.w, mask = (r: Region) => { const m = new Uint8Array(W * img.h);
+      for (let y = Math.max(0, Math.floor(r.bbox.y0)); y <= Math.min(img.h - 1, Math.ceil(r.bbox.y1)); y++) for (let x = Math.max(0, Math.floor(r.bbox.x0)); x <= Math.min(W - 1, Math.ceil(r.bbox.x1)); x++) if (inPoly({ x: x + 0.5, y: y + 0.5 }, r.poly)) m[y * W + x] = 1;
+      return m; };
+    const drop = new Set<Region>();
+    for (const f of g.regions) {
+      if (!FURNITURE.test(use[f.seed].text)) continue;
+      const fm = mask(f), gap = px(1.6), near = dilate(fm, W, img.h, 2 * gap);
+      let best: { r: Region; n: number } | undefined;
+      for (const r of [...g.regions, ...leftovers]) {
+        if (r === f || drop.has(r) || sqft(r) < 150) continue;
+        if ((g.regions as Region[]).includes(r) && !["living", "family"].includes(use[(r as Region & { seed: number }).seed].type)) continue;
+        const rm = mask(r); let n = 0; for (let i = 0; i < rm.length; i++) if (rm[i] && near[i]) n++;
+        if (n >= px(8) * gap && (!best || n > best.n)) best = { r, n };
+      }
+      if (!best) continue;
+      const into = (g.regions as Region[]).includes(best.r) ? best.r : f, gone = into === f ? best.r : f;
+      let bm = mask(best.r); for (let i = 0; i < bm.length; i++) bm[i] |= fm[i];
+      bm = erode(dilate(bm, W, img.h, 2 * gap), W, img.h, 2 * gap);
+      const pts = simplify(traceContour(bm, W, img.h), Math.max(1, px(0.15)));
+      let a = 0; for (let i = 0; i < bm.length; i++) a += bm[i];
+      const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+      Object.assign(into, { poly: pts, areaPx: a, bbox: { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) } });
+      drop.add(gone);
+    }
+    if (drop.size) { g = { ...g, regions: g.regions.filter((r) => !drop.has(r as Region)) }; leftovers = leftovers.filter((r) => !drop.has(r)); } }
   const regions: Region[] = [...g.regions, ...leftovers];
   // a big space with no label (an open great room, a hall) is still a room: it gets a plain name and a question instead of being lost
   // kitchen appliances printed inside an unlabeled space say it is the kitchen (open plans often name only the bedrooms)

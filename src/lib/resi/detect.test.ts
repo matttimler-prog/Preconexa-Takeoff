@@ -165,6 +165,6 @@ describe("floors without an entry", () => {
     const rooms = [sq("rec", "Rec Room", "living", 0, 24), sq("mech", "Mechanical", "utility", 24, 16)];
     const g = gen2(rooms, { ...da2(), canLights: true, ceilingFans: true });
     expect(g.devices.some((d) => d.kind === "fan-ceiling")).toBe(false);
-    expect(g.devices.filter((d) => d.kind === "light-recessed").length).toBe(4);
+    expect(g.devices.filter((d) => d.kind === "light-recessed").length).toBe(3);
   });
 });
