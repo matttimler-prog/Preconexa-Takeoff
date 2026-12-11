@@ -87,7 +87,10 @@ function longestEdge(r: Room): number {
 }
 
 const FAN_ROOMS: Room["type"][] = ["bedroom", "living", "family"];
-const CAN_ROOMS: Room["type"][] = ["living", "family", "kitchen", "dining", "office", "foyer", "bedroom"];
+// Cans go in the main living spaces and the bigger bedrooms. A dining room gets a pendant over the table, an entry and a small office a
+// ceiling fixture, and a secondary bedroom the fan's light kit (as the Plug Light Bulb takeoffs draw them).
+const CAN_ROOMS: Room["type"][] = ["living", "family", "kitchen", "office", "bedroom"];
+const CAN_SF: Partial<Record<Room["type"], number>> = { living: 65, family: 65, kitchen: 55, office: 65, bedroom: 65 };
 
 function lightsFor(c: Ctx, r: Room) {
   const sf = area(r.poly);
@@ -106,9 +109,10 @@ function lightsFor(c: Ctx, r: Room) {
   const cc = centroid(r.poly);
   const fan = !!c.a.ceilingFans && FAN_ROOMS.includes(r.type) && sf >= 90;
   if (fan) add(c, r, "fan-ceiling", cc, "Ceiling fan outlet on a fan-rated box, on its own switch (assumed, as most new-build plans draw them).", "314.27(C)", { assumed: true });
-  const cans = !!c.a.canLights && CAN_ROOMS.includes(r.type) && !(r.type === "bedroom" && sf < 150);
+  const cans = !!c.a.canLights && CAN_ROOMS.includes(r.type) && !(r.type === "bedroom" && sf < 250) && !(r.type === "office" && sf < 200);
   if (fan && !cans) return; // the fan's light kit is the room light
-  const k = r.type === "closet" ? 1 : r.type === "basement" ? Math.max(1, Math.round(sf / 200)) : cans ? Math.max(r.type === "foyer" || r.type === "office" ? 1 : 2, Math.round(sf / (r.type === "bedroom" ? 60 : 45))) : Math.max(1, Math.round(sf / 130));
+  if (r.type === "dining") { add(c, r, "light", cc, "Pendant or chandelier over the table, switched (assumed).", "210.70(A)(1)", { assumed: true }); return; }
+  const k = r.type === "closet" ? 1 : r.type === "basement" ? Math.max(1, Math.round(sf / 200)) : cans ? Math.max(2, Math.round(sf / (CAN_SF[r.type] ?? 55))) : Math.max(1, Math.round(sf / (r.type === "foyer" ? 120 : 130)));
   const kind = cans || (r.type === "kitchen" && c.a.recessedKitchen) ? "light-recessed" : "light";
   if (k === 1) { add(c, r, kind, cc, "One switched lighting outlet in the room.", "210.70(A)(1)"); return; }
   const xs = r.poly.map((p) => p.x), ys = r.poly.map((p) => p.y);
