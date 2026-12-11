@@ -154,6 +154,7 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
         if (c.a.ceilingFans && sf >= 600) { const cc = centroid(r.poly); add(c, r, "fan-ceiling", { x: cc.x, y: cc.y - 6 }, "Ceiling fan in the living part of the open great room (assumed).", "314.27(C)", { assumed: true }); }
         if (asm.range === "electric") add(c, r, "receptacle-240", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.5), 0.8), "Electric range, 240 V, 40 or 50 A. Location is a guess; move it to the range.", "210.19(A)(3), 422.10", { amps: 50, volts: 240, assumed: true, label: "Range" });
         if (asm.dishwasher) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.3), 0.8), "Dishwasher on its own circuit (assumed). Move it to the sink cabinet.", "422.10, 210.8(D)", { amps: 20, volts: 120, assumed: true, label: "Dishwasher" });
+        if (asm.disposal) add(c, r, "switch", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.38), 0.5), "Disposal switch at the counter beside the sink (assumed).", "422.31(B)", { assumed: true, label: "Disposal" });
         if (asm.disposal) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.35), 0.8), "Disposal (assumed), under the sink.", "422.10", { amps: 20, volts: 120, assumed: true, label: "Disposal" });
         if (asm.microwave) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.6), 0.8), "Microwave or hood (assumed) on its own circuit.", "422.10", { amps: 20, volts: 120, assumed: true, label: "Microwave" });
         add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.9), 0.8), "Refrigerator receptacle (assumed), common practice on its own circuit.", "210.52(B)(1) ex. 2", { amps: 20, volts: 120, assumed: true, label: "Fridge" });
@@ -165,7 +166,13 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
         add(c, r, "light", { x: at.x, y: at.y }, "Vanity light, switched (assumed over the basin).", "210.70(A)(1)", { assumed: true });
         add(c, r, "fan-exhaust", centroid(r.poly), "Exhaust fan or window for ventilation.", "IRC R303.3", { assumed: true });
         if (r.openings.some((o) => o.kind !== "garage-overhead")) { const o = r.openings.find((x) => x.kind !== "garage-overhead")!, L = edgeLen(r, o.edge);
-          add(c, r, "switch", inset(r, edgePoint(r, o.edge, Math.min(L, o.offset + o.width + 0.9)), 0.4), "Separate switch for the exhaust fan (assumed).", "IRC R303.3", { assumed: true }); }
+          add(c, r, "switch", inset(r, edgePoint(r, o.edge, Math.min(L, o.offset + o.width + 0.9)), 0.4), "Separate switch for the exhaust fan (assumed).", "IRC R303.3", { assumed: true });
+          // A full bath of 40 sq ft or more has a tub or shower: a wet-location can over it on its own switch, as plans usually draw it.
+          if (r.type === "bath" && area(r.poly) >= 40) {
+            const far = r.poly.reduce((b, p) => (Math.hypot(p.x - at.x, p.y - at.y) > Math.hypot(b.x - at.x, b.y - at.y) ? p : b), r.poly[0]);
+            add(c, r, "light-recessed", lerp(far, centroid(r.poly), 0.35), "Wet-location recessed light over the tub or shower (assumed). Move it over the shower.", "410.10(A)", { assumed: true, label: "Shower" });
+            add(c, r, "switch", inset(r, edgePoint(r, o.edge, Math.min(L, o.offset + o.width + 1.3)), 0.4), "Separate switch for the shower light (assumed).", "Common practice", { assumed: true });
+          } }
         break;
       }
       case "laundry": {

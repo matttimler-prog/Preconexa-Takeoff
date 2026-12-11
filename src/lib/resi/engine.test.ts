@@ -57,10 +57,10 @@ describe("circuits", () => {
     for (const c of byKind("general")) expect(c.deviceIds.length).toBeLessThanOrEqual(8);
     for (const c of byKind("lighting")) expect(c.deviceIds.filter((i) => !l.devices.find((d) => d.id === i)!.kind.startsWith("switch")).length).toBeLessThanOrEqual(12);
   });
-  it("switches ride the lighting circuits", () => {
+  it("switches ride the lighting circuits, and the disposal switch rides the disposal's circuit", () => {
     const sw = l.devices.filter((d) => d.kind.startsWith("switch"));
     expect(sw.length).toBeGreaterThan(0);
-    for (const d of sw) expect(l.circuits.find((c) => c.deviceIds.includes(d.id))?.kind).toBe("lighting");
+    for (const d of sw) expect(l.circuits.find((c) => c.deviceIds.includes(d.id))?.kind).toBe(d.label === "Disposal" ? "dedicated" : "lighting");
   });
   it("AFCI never lands on 240 V circuits, and bath and utility are not tagged AFCI", () => {
     for (const c of l.circuits.filter((x) => x.volts === 240)) expect(c.protection).not.toMatch(/AFCI/);
