@@ -289,7 +289,30 @@ export function inferOpenings(rooms: Room[]): Room[] {
   if (front != null && !doors.has(front)) { const e = longest(front)!; out[front].openings.push(opening(out[front], e, mid(front, e), 3, "exterior")); doors.add(front); }
   const rear = by(["kitchen", "dining", "family", "living"]).filter((i) => !doors.has(i))[0];
   if (rear != null) { const e = longest(rear)!; out[rear].openings.push(opening(out[rear], e, mid(rear, e), 3, "exterior")); }
-  for (const g of by(["garage"])) { const e = longest(g)!; out[g].openings.push(opening(out[g], e, mid(g, e), 16, "garage-overhead")); }
+  // a two-car garage has one 16 ft door; a three-car garage (named so, or about 700 sq ft and up) has a 16 ft and a 9 ft door along the same wall
+  for (const g of by(["garage"])) {
+    const r = out[g];
+    // the door wall is often traced as short pieces (the doors are gaps the outline steps into): pieces on one line (or stepped out by a wall thickness at a door header) count as one wall
+    const lines = new Map<string, { es: number[]; lo: number; hi: number; h: boolean; c: number }>();
+    for (const e of ext(g)) {
+      const p = r.poly[e], q = r.poly[(e + 1) % r.poly.length], h = axis(p, q) === "h", c = h ? (p.y + q.y) / 2 : (p.x + q.x) / 2;
+      const key = [...lines.keys()].find((k) => { const l = lines.get(k)!; return l.h === h && Math.abs(l.c - c) <= 2.5; }) ?? `${h}${c}`;
+      const l = lines.get(key) ?? { es: [], lo: Infinity, hi: -Infinity, h, c };
+      l.es.push(e); l.lo = Math.min(l.lo, h ? p.x : p.y, h ? q.x : q.y); l.hi = Math.max(l.hi, h ? p.x : p.y, h ? q.x : q.y); lines.set(key, l);
+    }
+    const line = [...lines.values()].sort((x, y) => y.hi - y.lo - (x.hi - x.lo))[0];
+    const e = line ? line.es.sort((x, y) => edgeLen(r, y) - edgeLen(r, x))[0] : longest(g)!, L = line ? line.hi - line.lo : edgeLen(r, e);
+    const a = line ? (line.h ? { x: line.lo, y: line.c } : { x: line.c, y: line.lo }) : r.poly[e], b = line ? (line.h ? { x: line.hi, y: line.c } : { x: line.c, y: line.hi }) : r.poly[(e + 1) % r.poly.length];
+    // each door sits on the piece of that wall nearest where it goes
+    const on = (pt: Pt) => (line ? line.es : [e]).map((k) => { const p = r.poly[k], q = r.poly[(k + 1) % r.poly.length], t = Math.max(0, Math.min(1, along(p, q, pt) / (edgeLen(r, k) || 1))); return { k, d: Math.hypot(p.x + (q.x - p.x) * t - pt.x, p.y + (q.y - p.y) * t - pt.y) }; }).sort((x, y) => x.d - y.d)[0].k;
+    const cars = Number((r.name.match(/\b([2-6])\s*-?\s*car\b/i) ?? [])[1] ?? 0) || (area(r.poly) >= 700 ? 3 : 2);
+    if (cars >= 3 && L >= 30) {
+      const at = (d: number): Pt => ({ x: a.x + ((b.x - a.x) * d) / L, y: a.y + ((b.y - a.y) * d) / L });
+      const gap = Math.max(1.5, (L - 25) / 3);
+      const p1 = at(gap + 8), p2 = at(L - gap - 4.5);
+      r.openings.push(opening(r, on(p1), p1, 16, "garage-overhead"), opening(r, on(p2), p2, 9, "garage-overhead"));
+    } else { const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; r.openings.push(opening(r, on(m), m, 16, "garage-overhead")); }
+  }
   return out;
 }
 

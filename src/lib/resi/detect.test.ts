@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Raster } from "../rasterfill";
 import { classify, detectRegions, inferOpenings, rectify, regionsToRooms, roomsFromPlan, sharedWalls } from "./detect";
 import { area } from "./geom";
+import type { Room } from "./types";
 
 /** A synthetic 10 px per foot plan: walls are black boxes, doors are gaps. */
 function plan(W: number, H: number, walls: [number, number, number, number][], gaps: [number, number, number, number][] = []): Raster {
@@ -148,6 +149,17 @@ describe("floors without an entry", () => {
   it("a basement or upper floor gets no guessed outside doors", () => {
     const out = inferOpenings([sq("rec", "Rec Room", "living", 0, 24), sq("mech", "Mechanical", "utility", 24, 16)]);
     expect(out.some((r) => r.openings.some((o) => o.kind === "exterior"))).toBe(false);
+  });
+  it("a three-car garage gets two overhead doors and four coach lights on one switch; a two-car garage one door", () => {
+    const rect = (id: string, name: string, type: import("./types").RoomType, x: number, w: number, h: number) => ({ id, name, type, poly: [{ x, y: 0 }, { x: x + w, y: 0 }, { x: x + w, y: h }, { x, y: h }], openings: [] });
+    const doors = (g: Room[]) => g.find((r) => r.type === "garage")!.openings.filter((o) => o.kind === "garage-overhead").length;
+    const three = inferOpenings([rect("k", "Kitchen", "kitchen", 0, 20, 20), rect("e", "Entry", "foyer", 20, 10, 20), rect("g", "Garage", "garage", 30, 34, 24)]);
+    const named = inferOpenings([rect("k", "Kitchen", "kitchen", 0, 20, 20), rect("g", "3 Car Garage", "garage", 20, 30, 22)]);
+    const two = inferOpenings([rect("k", "Kitchen", "kitchen", 0, 20, 20), rect("g", "Garage", "garage", 20, 22, 24)]);
+    expect([doors(three), doors(named), doors(two)]).toEqual([2, 2, 1]);
+    const g = gen2(three, da2()), gar = g.devices.filter((d) => d.roomId === "g");
+    expect(gar.filter((d) => d.kind === "light-exterior").length).toBe(4);
+    expect(gar.filter((d) => /garage door lights/.test(d.reason)).length).toBe(1);
   });
   it("a basement rec room gets no ceiling fan and fewer cans than a main-floor living room", () => {
     const rooms = [sq("rec", "Rec Room", "living", 0, 24), sq("mech", "Mechanical", "utility", 24, 16)];

@@ -304,9 +304,9 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
     add(c, x.room, "switch", lerp(x.at, centroid(x.room.poly), 0.08), "Switch inside the door for the outdoor light.", "210.70(A)(2)(a)");
   });
   // Coach lights at each overhead garage door, one on each side, switched from inside the garage.
-  for (const r of rooms) for (const o of r.openings.filter((x) => x.kind === "garage-overhead")) {
+  for (const r of rooms) for (const [k, o] of r.openings.filter((x) => x.kind === "garage-overhead").entries()) {
     for (const d of [o.offset - 1, o.offset + o.width + 1]) add(c, r, "light-exterior", lerp(edgePoint(r, o.edge, Math.max(0, Math.min(edgeLen(r, o.edge), d))), centroid(r.poly), -0.04), "Coach light beside the overhead garage door (assumed; common practice, not required).", "210.70(A)(2)", { assumed: true });
-    add(c, r, "switch", inset(r, edgePoint(r, o.edge, Math.max(0, o.offset - 2)), 0.4), "Switch for the garage door lights (assumed).", "210.70(A)(2)", { assumed: true });
+    if (k === 0) add(c, r, "switch", inset(r, edgePoint(r, o.edge, Math.max(0, o.offset - 2)), 0.4), "Switch for the garage door lights, one for all the doors (assumed).", "210.70(A)(2)", { assumed: true });
   }
   if (asm.outdoorReceptacles.front) { const x = ext[0]; if (x) add(c, x.room, "receptacle-weatherproof", lerp(x.at, centroid(x.room.poly), -0.15), "Front outdoor receptacle, GFCI and weatherproof, readily accessible at grade. Which door is the front is assumed.", "210.52(E)(1), 210.8(A)(3)", { assumed: true, label: "Front" }); else c.questions.push({ id: "ext-front", text: "No exterior doors are marked, so no outdoor receptacles were placed. Mark the exterior doors." }); }
   if (asm.outdoorReceptacles.rear) { const x = ext[1] ?? ext[0]; if (x) add(c, x.room, "receptacle-weatherproof", lerp(x.at, centroid(x.room.poly), -0.15), "Rear outdoor receptacle, GFCI and weatherproof.", "210.52(E)(1), 210.8(A)(3)", { assumed: true, label: "Rear" }); }
