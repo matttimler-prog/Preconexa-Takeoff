@@ -53,7 +53,8 @@ import { isEmptyTitleBlock, mergeTitleBlocks, readTitleBlock } from "./lib/title
 import type { TitleBlock } from "./lib/titleblock";
 import { ocrCanvas, wordsToBoxes } from "./lib/ocr";
 import { DEFAULT_PIPE, pipeCsv, projectPipe, type PipeSettings } from "./lib/pipe";
-import { findTags, guessTags, looksLikeScheduleSheet } from "./lib/textauto";
+import { guessTags, looksLikeScheduleSheet } from "./lib/textauto";
+import { countTags, discoverTags } from "./lib/tagcount";
 import { isCountable, parseLegend, shortName, type LegendEntry } from "./lib/legendsyms";
 import { attachLabels, circuitSummary, panelSpots } from "./lib/devlabels";
 import { proposeRuns } from "./lib/autopipe";
@@ -193,7 +194,7 @@ export function App() {
   const clip = useRef<{ ms: Measurement[]; layers: Takeoff["layers"]; n: number } | null>(null);
   const pdfBytes = useRef<Uint8Array | null>(null);
   const boxCache = useRef(new Map<number, TBox[]>());
-  const sideCache = useRef(new Map<number, TBox[]>()); // sideways text, only used to name rooms with no label
+  const sideCache = useRef(new Map<number, TBox[]>()); // sideways text: names rooms with no label, and fixture tags on turned sheets
   const imgIn = useRef<HTMLInputElement>(null);
   const imgAt = useRef<Pt | null>(null);
   const imgDef = useRef<ToolDef | null>(null);
@@ -1187,17 +1188,33 @@ export function App() {
     try {
       let guess: string[] = [];
       for (let pg = 1; pg <= pageCount && !guess.length; pg++) { try { guess = guessTags(await pageBoxes(pg)); } catch { /* no text */ } }
-      const a = prompt("Which tags should be counted from the sheet text? Separate with commas.\n" + (guess.length ? "These were read from a fixture schedule; remove any that are also used as other marks." : "No schedule was found; type the tags yourself (e.g. LF, TR, EL)."), guess.join(", "));
+      let fromPlan = false;
+      if (!guess.length) {
+        // schedule drawn as linework (no text): suggest the short codes that repeat on the plan sheets
+        const n = new Map<string, number>();
+        for (let pg = 1; pg <= pageCount; pg++) {
+          try { const b = await pageBoxes(pg); if (looksLikeScheduleSheet(b)) continue; discoverTags([...b, ...(sideCache.current.get(pg) ?? [])]).forEach((k, i) => n.set(k, (n.get(k) ?? 0) + 100 - Math.min(i, 99))); } catch { /* no text */ }
+        }
+        guess = [...n].sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, 60); fromPlan = guess.length > 0;
+      }
+      const a = prompt("Which tags should be counted from the sheet text? Separate with commas.\n" + (guess.length ? (fromPlan ? "The schedule has no readable text, so these were picked from codes that repeat on the plans; remove any that aren't fixture or device types." : "These were read from a fixture schedule; remove any that are also used as other marks.") : "No schedule was found; type the tags yourself (e.g. LF, TR, EL)."), guess.join(", "));
       if (a === null) { setBusy(false); return; }
       const tags = [...new Set(a.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean))];
       if (!tags.length) { setBusy(false); return; }
-      const found = new Map<string, { page: number; pts: Pt[] }[]>(); let skippedSheets = 0, anyText = false;
+      const found = new Map<string, { page: number; pts: Pt[] }[]>(); let skippedSheets = 0, anyText = false; const leftOut = { listed: 0, bubbled: 0 };
       for (let pg = 1; pg <= pageCount; pg++) {
         let boxes: TBox[] = []; try { boxes = await pageBoxes(pg); } catch { continue; }
         if (boxes.length) anyText = true;
         if (looksLikeScheduleSheet(boxes)) { skippedSheets++; continue; }
-        const r = findTags(boxes, tags);
-        for (const k of tags) if (r[k]?.length) found.set(k, [...(found.get(k) ?? []), { page: pg, pts: r[k]! }]);
+        const all = [...boxes, ...(sideCache.current.get(pg) ?? [])];
+        const want = new Set(tags);
+        if (!all.some((b) => want.has(b.str.trim().toUpperCase()))) continue;
+        // render the sheet so tags inside keynote bubbles can be told apart from fixture tags
+        let rs: { raster: Raster; s: number } | undefined; try { rs = await renderRaster(pg); } catch { /* count from text alone */ }
+        for (const c of countTags(all, tags, rs?.raster, rs?.s ?? 1)) {
+          leftOut.listed += c.listed; leftOut.bubbled += c.bubbled;
+          if (c.pts.length) found.set(c.tag, [...(found.get(c.tag) ?? []), { page: pg, pts: c.pts }]);
+        }
       }
       if (!anyText) { say("These sheets have no text to read (they're scans). Use the OCR command first."); setBusy(false); return; }
       apply((x) => {
@@ -1211,7 +1228,8 @@ export function App() {
         return finishAuto(tk, add, [...found.values()][0]?.[0]?.page ?? 1);
       });
       const sum = tags.map((k) => `${k} ${(found.get(k) ?? []).reduce((n, h) => n + h.pts.length, 0)}`).join(", ");
-      say(`Counted from text: ${sum}. Legend and schedule sheets were skipped (${skippedSheets}). Check the marks: a tag that is also used for something else will be counted too.`);
+      const extra = [leftOut.bubbled ? `${leftOut.bubbled} keynote bubble${leftOut.bubbled > 1 ? "s" : ""}` : "", leftOut.listed ? `${leftOut.listed} list entr${leftOut.listed > 1 ? "ies" : "y"}` : ""].filter(Boolean).join(" and ");
+      say(`Counted from text: ${sum}. Legend and schedule sheets were skipped (${skippedSheets})${extra ? `, and ${extra} with the same names were left out` : ""}. Check the marks: a tag that is also used for something else will be counted too.`);
     } catch { say("Couldn't read the sheet text."); }
     setBusy(false);
   };
