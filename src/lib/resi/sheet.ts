@@ -68,7 +68,7 @@ export async function readSheet(o: {
     const clean = eraseBoxes(im, rects);
     const hints: TextBit[] = (o.hints ?? []).filter((b) => b.x + b.w > x0 && b.x < x1 && b.y + b.h > y0 && b.y < y1)
       .map((b) => ({ str: b.str, x: (b.x + b.w / 2 - x0) * s, y: (b.y + b.h / 2 - y0) * s, w: b.w * s, h: b.h * s }));
-    const r = roomsFromSheet(clean, texts, ft / s, { origin: { x: x0 * ft, y: y0 * ft }, prefs: o.prefs, hints });
+    const r = roomsFromSheet(clean, texts, ft / s, { origin: { x: x0 * ft, y: y0 * ft }, prefs: o.prefs, hints, paperPx: 72 * s });
     const read: SheetRead = { rooms: r.rooms, labelled: r.labelled, area: box, s, im, texts, tries: t };
     // a room that runs into the edge of the area was cut off there (a deep garage at the side of the plan). A flood that leaked out of the
     // house runs into the edge too, so only rooms of a believable size count, and a wider read wins a tie only if it cuts fewer rooms.

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Raster } from "../rasterfill";
 import { area } from "./geom";
-import { dropBorderLines, dropFrame, fillHatch, growRooms, isAreaList, labelClusters, planArea, roomSeeds, roomsFromSheet } from "./grow";
+import { dropBorderLines, dropDimLines, dropFrame, fillHatch, growRooms, isAreaList, labelClusters, planArea, roomSeeds, roomsFromSheet } from "./grow";
 import type { TextBit } from "./detect";
 
 /** 10 px per foot. Walls are 5 px black bars, thin lines are 1 px, doors and windows are gaps. */
@@ -220,5 +220,33 @@ describe("drawn labels", () => {
     const kept = roomLabelWords([w("BEDROON", 0), w("KITCHEN", 96), w("GARAGE", 96), w("UNDISTURBED", 96), w("In", 40, 44), w("xq", 90), w("BATHS", 96, 8)]).map((x) => x.text);
     expect(kept).toEqual(expect.arrayContaining(["BEDROOM", "KITCHEN", "GARAGE"]));
     for (const no of ["UNDISTURBED", "xq", "BATHS"]) expect(kept).not.toContain(no); // a note, a fragment, and small note lettering
+  });
+});
+
+describe("dimension lines", () => {
+  // a mask: 1 where there is ink
+  const W = 200, H = 120, m = () => new Uint8Array(W * H);
+  const line = (a: Uint8Array, x0: number, y0: number, x1: number, y1: number) => { const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)); for (let i = 0; i <= n; i++) a[Math.round(y0 + ((y1 - y0) * i) / n) * W + Math.round(x0 + ((x1 - x0) * i) / n)] = 1; };
+  const tickAt = (a: Uint8Array, x: number, y: number) => line(a, x - 7, y + 7, x + 7, y - 7);
+  it("erases a thin line that ends in ticks, keeps the walls it runs between", () => {
+    const a = m();
+    for (let y = 10; y < 110; y++) { a[y * W + 20] = a[y * W + 24] = 1; a[y * W + 170] = a[y * W + 174] = 1; } // two double-line walls
+    line(a, 18, 60, 176, 60); tickAt(a, 24, 60); tickAt(a, 170, 60); // "10'-0"" from wall to wall
+    const d = dropDimLines(a, W, H, 6);
+    expect(d[60 * W + 100]).toBe(0);
+    for (const x of [20, 24, 170, 174]) { expect(d[60 * W + x]).toBe(1); expect(d[30 * W + x]).toBe(1); }
+  });
+  it("keeps a wall line that a dimension's tick sits on, and a line with hatching crossing it", () => {
+    const a = m();
+    line(a, 10, 40, 190, 40); tickAt(a, 30, 40); tickAt(a, 60, 40); // ticks near one end, the line runs on far past them
+    line(a, 10, 90, 190, 90); for (let x = 20; x < 180; x += 12) tickAt(a, x, 90); // hatching every few pixels
+    const d = dropDimLines(a, W, H, 6);
+    expect(d[40 * W + 120]).toBe(1); expect(d[40 * W + 45]).toBe(1); expect(d[90 * W + 100]).toBe(1);
+  });
+  it("names a lone #2 a bedroom when no room word sits beside it", async () => {
+    const { nameLoneNumbers } = await import("./ocrlabels");
+    const t = [{ str: "#2", x: 100, y: 100, h: 10 }, { str: "#3", x: 300, y: 100, h: 10 }, { str: "BEDROOM", x: 260, y: 100, h: 10 }];
+    nameLoneNumbers(t);
+    expect(t.map((x) => x.str)).toEqual(["Bedroom #2", "#3", "BEDROOM"]);
   });
 });

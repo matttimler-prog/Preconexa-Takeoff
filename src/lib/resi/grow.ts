@@ -113,7 +113,7 @@ export function roomSeeds(texts: TextBit[], prefs?: LabelPrefs): Seed[] {
   return seeds;
 }
 
-export type GrowOpts = { doorPx: number; wallOpenPx: number; envPx?: number; windowPx?: number[]; hatchPx?: number; speckPx?: number; thinPx?: number; minAreaPx: number; maxAreaPx: number; threshold?: number; simplifyEps?: number };
+export type GrowOpts = { doorPx: number; tickPx?: number; wallOpenPx: number; envPx?: number; windowPx?: number[]; hatchPx?: number; speckPx?: number; thinPx?: number; minAreaPx: number; maxAreaPx: number; threshold?: number; simplifyEps?: number };
 export type GrowResult = { regions: (Region & { seed: number })[]; walls: Uint8Array; heavy: boolean; claimed: Uint8Array; outside: Uint8Array; outWin?: Uint8Array | null; hatched?: boolean };
 
 /** Opening: drop every stroke thinner than 2r+1 pixels. */
@@ -186,8 +186,56 @@ export function fillHatch(m: Uint8Array, w: number, h: number, r: number, minSha
   return out;
 }
 
-export function wallsOf(img: Raster, wallOpenPx: number, threshold = 170, minSpanPx = 0, hatchPx = 0): { walls: Uint8Array; heavy: boolean } {
+/** Dimension lines drawn across a room (a "10'-0"" string from wall to wall) are as thin as the walls on a print that draws walls as
+ *  single or double thin lines, and they cut the room in two. A dimension line ends in short 45-degree ticks that cross it on both sides;
+ *  walls do not. Erase each thin straight run between its first and last tick, keeping any pixel where a line crosses it. `t` is about
+ *  half a tick's length in pixels. */
+export function dropDimLines(m: Uint8Array, w: number, h: number, t: number): Uint8Array {
+  if (t < 3) return m;
+  const out = m.slice(), k = Math.max(3, Math.round(t * 0.4)), far = 2 * t + 3;
+  const ink = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h && m[y * w + x] === 1;
+  // a tick at (x, y) on a line along (ax, ay): ink along one diagonal both ways for d = 2..t, and short: clear on at least one side further out
+  const diag = (x: number, y: number, dx: number, dy: number) => {
+    let a = 0, b = 0; for (let d = 2; d <= t; d++) { if (ink(x + d * dx, y + d * dy) || ink(x + d * dx + 1, y + d * dy) || ink(x + d * dx - 1, y + d * dy)) a++; if (ink(x - d * dx, y - d * dy) || ink(x - d * dx + 1, y - d * dy) || ink(x - d * dx - 1, y - d * dy)) b++; }
+    const need = 0.8 * (t - 1);
+    return a >= need && b >= need && (!ink(x + far * dx, y + far * dy) || !ink(x - far * dx, y - far * dy));
+  };
+  // and the other diagonal clear on at least one side: inside a filled wall every diagonal is ink
+  const clear = (x: number, y: number, dx: number, dy: number) => { let a = 0, b = 0; for (let d = 2; d <= t; d++) { if (ink(x + d * dx, y + d * dy)) a++; if (ink(x - d * dx, y - d * dy)) b++; } return Math.min(a, b) <= 0.3 * (t - 1); };
+  const tick = (x: number, y: number) => (diag(x, y, 1, -1) && clear(x, y, 1, 1)) || (diag(x, y, 1, 1) && clear(x, y, 1, -1));
+  const scan = (horiz: boolean) => {
+    const A = horiz ? h : w, B = horiz ? w : h;
+    const at = (a: number, b: number) => (horiz ? ink(b, a) : ink(a, b));
+    for (let a = 0; a < A; a++) {
+      let b = 0;
+      while (b < B) {
+        if (!at(a, b)) { b++; continue; }
+        const b0 = b; while (b < B && at(a, b)) b++;
+        const b1 = b; if (b1 - b0 < 4 * t) continue;
+        // thin along most of its length: nothing just beside it
+        let thin = 0; for (let c = b0; c < b1; c++) if (!at(a - k, c) && !at(a + k, c)) thin++;
+        if (thin < 0.6 * (b1 - b0)) continue;
+        const ticks: number[] = [];
+        for (let c = b0; c < b1; c++) { const x = horiz ? c : a, y = horiz ? a : c; if (tick(x, y)) { if (!ticks.length || c - ticks[ticks.length - 1] > 2 * t) ticks.push(c); } }
+        if (ticks.length < 2) continue;
+        // hatching on a foundation or rated wall crosses its outline every few ticks' lengths; a dimension chain's ticks are feet apart
+        let close = false; for (let j = 1; j < ticks.length; j++) if (ticks[j] - ticks[j - 1] < 8 * t) close = true;
+        if (close) continue;
+        // a dimension line stops just past its end ticks; a wall line that a dimension's tick happens to sit on runs on
+        if (ticks[0] - b0 > 5 * t || b1 - 1 - ticks[ticks.length - 1] > 5 * t) continue;
+        // a line two or three pixels wide is one line: clear its neighbouring rows over the same span too
+        for (let e = a - 2; e <= a + 2; e++) { if (e < 0 || e >= A) continue;
+          for (let c = ticks[0]; c <= ticks[ticks.length - 1]; c++) if (at(e, c) && (!at(e - k, c) || !at(e + k, c))) { if (horiz) out[e * w + c] = 0; else out[c * w + e] = 0; } }
+      }
+    }
+  };
+  scan(true); scan(false);
+  return out;
+}
+
+export function wallsOf(img: Raster, wallOpenPx: number, threshold = 170, minSpanPx = 0, hatchPx = 0, tickPx = 0): { walls: Uint8Array; heavy: boolean } {
   let all = wallMask(img, threshold);
+  if (tickPx > 0) all = dropDimLines(all, img.w, img.h, tickPx);
   if (hatchPx > 0) all = dropFrame(all, img.w, img.h);
   if (wallOpenPx < 1) return { walls: all, heavy: false };
   // A wall drawn as two thin lines with cross-hatching between (a 2x6 or fire-rated wall) is no heavier than a dimension line until the
@@ -201,7 +249,7 @@ export function wallsOf(img: Raster, wallOpenPx: number, threshold = 170, minSpa
 
 export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
   const { w, h } = img, n = w * h;
-  const { walls, heavy } = wallsOf(img, o.wallOpenPx, o.threshold ?? 170, o.speckPx ?? 0, o.hatchPx ?? 0);
+  const { walls, heavy } = wallsOf(img, o.wallOpenPx, o.threshold ?? 170, o.speckPx ?? 0, o.hatchPx ?? 0, o.tickPx ?? 0);
   const Rbig = Math.max(1, Math.round(o.doorPx / 2));
   const q = new Int32Array(n), L = new Int16Array(n);
   const nbrs = (i: number, x: number) => [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i >= w ? i - w : -1, i < n - w ? i + w : -1];
@@ -363,7 +411,7 @@ export function planArea(texts: TextBit[], marginPu: number, linkPu: number): { 
  * (halls, closets) are picked up with the closed-shape method over what is left. Falls back to the closed-shape method alone when the plan has
  * fewer than two room labels. `origin` is where the raster's top-left sits on the sheet, in feet.
  */
-export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number, opts: { minSqFt?: number; maxSqFt?: number; doorFt?: number; origin?: Pt; prefs?: LabelPrefs; hints?: TextBit[] } = {}): { rooms: Room[]; labelled: number; missed: Seed[] } {
+export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number, opts: { minSqFt?: number; maxSqFt?: number; doorFt?: number; origin?: Pt; prefs?: LabelPrefs; hints?: TextBit[]; paperPx?: number } = {}): { rooms: Room[]; labelled: number; missed: Seed[] } {
   const origin = opts.origin ?? { x: 0, y: 0 };
   const seeds = roomSeeds(texts, opts.prefs);
   const shift = (rooms: Room[]) => (origin.x || origin.y ? rooms.map((r) => ({ ...r, poly: r.poly.map((p) => ({ x: p.x + origin.x, y: p.y + origin.y })) })) : rooms);
@@ -371,7 +419,7 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   if (seeds.length < 2 && !(seeds.length === 1 && seeds[0].type === "basement")) return { rooms: shift(roomsFromPlan(img, texts, feetPerPx, opts).rooms), labelled: 0, missed: [] };
   const ppf = 1 / feetPerPx, pxPerSqFt = ppf * ppf, door = opts.doorFt ?? 3.4;
   const px = (ft: number) => Math.max(1, Math.round(ft * ppf));
-  const run = (sd: Seed[], hatch = false) => growRooms(img, sd, { doorPx: px(door), wallOpenPx: Math.max(1, Math.round(0.0185 * ppf)), envPx: px(10), windowPx: [px(3.5), px(4.75)], hatchPx: hatch ? px(0.15) : 0, speckPx: px(1.2), thinPx: px(1.8), minAreaPx: Math.round((opts.minSqFt ?? 8) * pxPerSqFt), maxAreaPx: Math.round((opts.maxSqFt ?? 2500) * pxPerSqFt) });
+  const run = (sd: Seed[], hatch = false) => growRooms(img, sd, { doorPx: px(door), tickPx: opts.paperPx ? Math.round(0.04 * opts.paperPx) : 0, wallOpenPx: Math.max(1, Math.round(0.0185 * ppf)), envPx: px(10), windowPx: [px(3.5), px(4.75)], hatchPx: hatch ? px(0.15) : 0, speckPx: px(1.2), thinPx: px(1.8), minAreaPx: Math.round((opts.minSqFt ?? 8) * pxPerSqFt), maxAreaPx: Math.round((opts.maxSqFt ?? 2500) * pxPerSqFt) });
   let use = seeds, g = run(use);
   // labels that grew no room of their own: on plans that draw walls as two lines with cross-hatching the walls read as thin lines and
   // the rooms behind them leak outside. Try again with the hatching filled in, and keep that read only if it finds more rooms.

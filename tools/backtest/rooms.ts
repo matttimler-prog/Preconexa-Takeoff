@@ -9,7 +9,7 @@ import { join } from "node:path";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { sideTextBoxes, textBoxes, type TextItem } from "../../src/lib/textboxes";
 import { wordsToBoxes, type OcrWord } from "../../src/lib/ocr";
-import { roomLabelWords } from "../../src/lib/resi/ocrlabels";
+import { roomLabelWords, nameLoneNumbers } from "../../src/lib/resi/ocrlabels";
 import { roomSeeds } from "../../src/lib/resi/grow";
 import type { TextBit } from "../../src/lib/resi/detect";
 import { readSheet, type Box, type Rect } from "../../src/lib/resi/sheet";
@@ -72,6 +72,7 @@ export async function detect(pdfPath: string, pg: number, feetPerPaperInch: numb
     for (const b of inPage) { const cx = (b.x + b.w / 2 - x0) * s, cy = (b.y + b.h / 2 - y0) * s;
       if (rects.some((r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h)) continue;
       texts.push({ str: b.str, x: cx, y: cy, w: b.w * s, h: b.h * s }); rects.push({ x: (b.x - x0) * s, y: (b.y - y0) * s, w: b.w * s, h: b.h * s }); }
+    nameLoneNumbers(texts);
   } : undefined;
   let area0 = { x0: 0, y0: 0, x1: 0, y1: 0 };
   const r = await readSheet({ boxes, hints: side, page: { w: width, h: height }, ft, area: forcedArea, locate: drawn.length ? async () => inPage : undefined, extra,

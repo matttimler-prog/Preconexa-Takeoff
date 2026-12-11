@@ -8,7 +8,7 @@ import type { IconName } from "./components/Icons";
 import { useResi } from "./components/Resi";
 import { classify, eraseBoxes } from "./lib/resi/detect";
 import { roomSeeds, roomsFromSheet } from "./lib/resi/grow";
-import { roomLabelWords } from "./lib/resi/ocrlabels";
+import { nameLoneNumbers, roomLabelWords } from "./lib/resi/ocrlabels";
 import { readSheet } from "./lib/resi/sheet";
 import type { Room } from "./lib/resi/types";
 import { classifyStamps, legendSamples, type DrawnResult, type LegendRow, type PBox } from "./lib/resi/drawn";
@@ -2051,8 +2051,7 @@ export function App() {
             if (px.some((r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h)) continue; // already real text
             texts.push({ str: w.text.trim(), x: cx, y: cy, w: w.x1 - w.x0, h: w.y1 - w.y0 }); px.push({ x: w.x0, y: w.y0, w: w.x1 - w.x0, h: w.y1 - w.y0 });
           }
-          // Plans often print "BEDROOM #2" with the number set apart; a lone "#N" with no room word beside it is read as a bedroom number (an assumption: change it in Rooms).
-          for (const t of texts) if (/^#\d{1,2}$/.test(t.str) && !texts.some((u) => u !== t && /bed|bath|room|office|den/i.test(u.str) && Math.abs(u.x - t.x) < 14 * Math.max(t.h ?? 1, 1) && Math.abs(u.y - t.y) < 4 * Math.max(t.h ?? 1, 1))) t.str = `Bedroom ${t.str}`;
+          nameLoneNumbers(texts);
         } catch { if (!said) o?.onStatus?.("Could not read the drawn labels; using the plan's own text only."); }
       }
       said = true;

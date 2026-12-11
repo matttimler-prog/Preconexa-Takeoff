@@ -29,3 +29,9 @@ export function roomLabelWords(words: OcrWord[], minConf = 35): OcrWord[] {
   const tallest = kept.map((w) => w.y1 - w.y0).sort((a, b) => b - a)[Math.min(2, kept.length - 1)] ?? 0;
   return kept.filter((w) => w.y1 - w.y0 >= tallest * 0.5 || /^#\d/.test(w.text.trim()));
 }
+
+/** Plans often print "BEDROOM #2" with the number set apart, and reading the drawing can lose the word. A lone "#N" with no room word
+ *  beside it is read as a bedroom number (an assumption the person can change in Rooms). Changes the texts in place. */
+export function nameLoneNumbers(texts: { str: string; x: number; y: number; h?: number }[]): void {
+  for (const t of texts) if (/^#\d{1,2}$/.test(t.str) && !texts.some((u) => u !== t && /bed|bath|room|office|den/i.test(u.str) && Math.abs(u.x - t.x) < 14 * Math.max(t.h ?? 1, 1) && Math.abs(u.y - t.y) < 4 * Math.max(t.h ?? 1, 1))) t.str = `Bedroom ${t.str}`;
+}
