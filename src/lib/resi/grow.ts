@@ -22,7 +22,7 @@ const erode = (m: Uint8Array, w: number, h: number, r: number): Uint8Array => {
 const count = (m: Uint8Array) => { let c = 0; for (let i = 0; i < m.length; i++) if (m[i]) c++; return c; };
 
 /** Words that sit on a plan next to a room name but are not rooms (fixtures, appliances, notes). */
-const NOT_ROOMS = /\b(shower|tub|bathing|toilet|washer|dryer|vanity|lav|sink|range|oven|fridge|refrigerator|dishwasher|archer|acrylic|door|glass|above|raised|portion|attic|access|outline|room above|ceiling|vaulted|truss(es)?|down|up|countertop|pot|filler|island|detail|ref|heights?|wall|floor|dr)\b/i;
+const NOT_ROOMS = /\b(shower|tub|bathing|toilet|washer|dryer|vanity|lav|sink|range|oven|fridge|refrigerator|dishwasher|archer|acrylic|door|glass|above|raised|portion|attic|access|outline|room above|ceiling|vaulted|truss(es)?|down|up|countertop|pot|filler|island|detail|ref|heights?|wall|floor|dr|mounted|cabinets?|condo|duplex|townhomes?)\b/i;
 
 /** Group the words of a page into labels: neighbours on one line, or stacked one line under another, belong together. Needs word sizes. */
 /** Dimension strings and notes ride along beside room names ("19'-8", "1/", "$"). Only words, a "1/2", or a short number or #number stay in a label. */

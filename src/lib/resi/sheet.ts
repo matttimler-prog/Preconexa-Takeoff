@@ -1,6 +1,7 @@
 import type { Raster } from "../rasterfill";
 import { eraseBoxes, type TextBit } from "./detect";
 import { planArea, roomsFromSheet } from "./grow";
+import { area as polyArea } from "./geom";
 import type { LabelPrefs } from "./labelmemory";
 import type { Room } from "./types";
 
@@ -51,7 +52,7 @@ export async function readSheet(o: {
   let area = o.area ?? planArea(o.boxes.map(asText), 12 / ft, 32 / ft);
   if (!area) return null;
   const tries = o.area ? 1 : o.maxTries ?? 3;
-  let best: SheetRead | null = null;
+  let best: SheetRead | null = null, bestCut = Infinity;
   for (let t = 1; t <= tries; t++) {
     const x0 = Math.max(0, area.x0), y0 = Math.max(0, area.y0), x1 = Math.min(o.page.w, area.x1), y1 = Math.min(o.page.h, area.y1);
     const box = { x0, y0, x1, y1 }, s = planScale(box, ft);
@@ -65,8 +66,23 @@ export async function readSheet(o: {
       .map((b) => ({ str: b.str, x: (b.x + b.w / 2 - x0) * s, y: (b.y + b.h / 2 - y0) * s, w: b.w * s, h: b.h * s }));
     const r = roomsFromSheet(clean, texts, ft / s, { origin: { x: x0 * ft, y: y0 * ft }, prefs: o.prefs, hints });
     const read: SheetRead = { rooms: r.rooms, labelled: r.labelled, area: box, s, im, texts, tries: t };
-    if (!best || r.labelled > best.labelled) best = read;
-    const wider = t < tries ? widenFor(r.missed.map((m) => ({ x: m.x / s + x0, y: m.y / s + y0 })), box, o.page, ft) : null;
+    // a room that runs into the edge of the area was cut off there (a deep garage at the side of the plan). A flood that leaked out of the
+    // house runs into the edge too, so only rooms of a believable size count, and a wider read wins a tie only if it cuts fewer rooms.
+    const edge = 1.5 / ft, at: { x: number; y: number }[] = [];
+    const cutRooms = r.rooms.filter((m) => polyArea(m.poly) <= 1200).map((m) => m.poly.map((p) => ({ x: p.x / ft, y: p.y / ft })));
+    const touches = (f: (p: { x: number; y: number }) => boolean) => cutRooms.filter((ps) => ps.some(f)).length;
+    const right = touches((p) => p.x >= x1 - edge), left = touches((p) => p.x <= x0 + edge), bottom = touches((p) => p.y >= y1 - edge), top = touches((p) => p.y <= y0 + edge);
+    const cutN = (x1 < o.page.w ? right : 0) + (x0 > 0 ? left : 0) + (y1 < o.page.h ? bottom : 0) + (y0 > 0 ? top : 0);
+    // a wider read drawn at a coarser scale can leak walls and flood rooms together. It shows as more huge rooms than before, or as the
+    // rooms' total area growing much faster than the count of named rooms. Then the earlier read stands.
+    const total = (rs: SheetRead["rooms"]) => rs.reduce((a, m) => a + polyArea(m.poly), 0), huge = (rs: SheetRead["rooms"]) => rs.filter((m) => polyArea(m.poly) > 1200).length;
+    const flooded = !!best && (huge(r.rooms) > huge(best.rooms) || total(r.rooms) > 1.35 * total(best.rooms) * Math.max(1, r.labelled) / Math.max(1, best.labelled));
+    if (!best || (!flooded && (r.labelled > best.labelled || (r.labelled === best.labelled && cutN < bestCut)))) { best = read; bestCut = cutN; }
+    if (right && x1 < o.page.w) at.push({ x: x1 - 1e-6, y: (y0 + y1) / 2 });
+    if (left && x0 > 0) at.push({ x: x0 + 1e-6, y: (y0 + y1) / 2 });
+    if (bottom && y1 < o.page.h) at.push({ x: (x0 + x1) / 2, y: y1 - 1e-6 });
+    if (top && y0 > 0) at.push({ x: (x0 + x1) / 2, y: y0 + 1e-6 });
+    const wider = t < tries ? widenFor([...r.missed.map((m) => ({ x: m.x / s + x0, y: m.y / s + y0 })), ...at], box, o.page, ft) : null;
     if (!wider) break;
     area = wider;
   }
