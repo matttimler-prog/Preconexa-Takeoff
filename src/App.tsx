@@ -1408,10 +1408,11 @@ export function App() {
       const tpls = new Map<AtkEntry, Img>(), vecs = new Map<AtkEntry, VecSymbol>();
       for (const pg of [...new Set(picked.map((e) => e.page))]) {
         let v: Awaited<ReturnType<typeof pageVec>> | null = null; try { v = await pageVec(pg); } catch { /* scan */ }
-        const raster = picked.some((x) => x.page === pg && !(v && symbolFromCell(x.symbol, v.geo, v.texts)?.parts.some((q) => q.k !== "text"))) ? await renderRaster(pg, true) : null;
+        // a symbol that is only a code in letters (OC1, SW1) is found by its letters
+        const raster = picked.some((x) => x.page === pg && !(v && symbolFromCell(x.symbol, v.geo, v.texts))) ? await renderRaster(pg, true) : null;
         for (const e of picked.filter((x) => x.page === pg)) {
           const vs = v ? symbolFromCell(e.symbol, v.geo, v.texts) : null;
-          if (vs && vs.parts.some((q) => q.k !== "text")) { vecs.set(e, vs); continue; }
+          if (vs) { vecs.set(e, vs); continue; }
           if (!raster) continue;
           const tpl = trimTemplate(templateFrom(raster.raster, { x: e.symbol.x * raster.s, y: e.symbol.y * raster.s, w: e.symbol.w * raster.s, h: e.symbol.h * raster.s }));
           if (tpl.w >= 6 && tpl.h >= 6) tpls.set(e, tpl); else notes.push(`${e.name}: symbol too small to match`);

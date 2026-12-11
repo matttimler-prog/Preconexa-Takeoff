@@ -26,8 +26,16 @@ for (const e of es) {
   const sym = symbolFromCell(e.symbol, L.geo, L.all);
   if (!sym) { console.log(name.padEnd(36), "no drawing"); continue; }
   console.log(name.padEnd(36), "anchor", JSON.stringify(sym.anchor).slice(0, 50), "parts", sym.parts.map((p) => p.k[0] + (p.k === "text" ? ":" + p.str : "")).join(""));
-  found.set(name, findVecSymbol(sym, P.geo, P.all, { skip: area })); sizes.set(name, sym.size);
+  if (process.env.BT_DBG && name === process.env.BT_DBG) {
+    console.log(JSON.stringify(sym.parts.map((q) => q.k === "seg" || q.k === "arc" ? [q.k, +q.a.x.toFixed(1), +q.a.y.toFixed(1), +q.b.x.toFixed(1), +q.b.y.toFixed(1)] : q)), "size", sym.size);
+    const [x, y] = (process.env.BT_AT ?? "0,0").split(",").map(Number), R = 25;
+    const g = { ...P.geo, segs: P.geo.segs.filter((q) => Math.hypot(q[0] - x!, q[1] - y!) < R), arcs: (P.geo.arcs ?? []).filter((q) => Math.hypot(q[0] - x!, q[1] - y!) < R), circles: P.geo.circles.filter((c) => Math.hypot(c.x - x!, c.y - y!) < R) };
+    console.log("dbg hits", JSON.stringify(findVecSymbol(sym, g, P.all, { min: 0 })));
+  }
+  const ts = Date.now(); found.set(name, findVecSymbol(sym, P.geo, P.all, { skip: area, scales: process.env.BT_K ? (process.env.BT_K.split(",").map(Number) as [number, number]) : undefined })); if (process.env.BT_TIME) console.log("time", name, Date.now() - ts); sizes.set(name, sym.size);
 }
 const settled = settleOverlaps(found, sizes);
+if (process.env.BT_RAW) for (const h of found.get(process.env.BT_RAW) ?? []) console.log("rawhit", h.x.toFixed(1), h.y.toFixed(1), h.score.toFixed(3), h.weight.toFixed(1));
 for (const [k, hs] of settled) console.log(k.padEnd(36), "raw", String(found.get(k)!.length).padStart(4), "settled", String(hs.length).padStart(4), process.env.BT_PTS === k ? hs.map((h) => `${h.x.toFixed(0)},${h.y.toFixed(0)}`).join(" ") : "");
 console.log("ms", Date.now() - t0);
+if (process.env.BT_DUMP) (await import("node:fs")).writeFileSync(process.env.BT_DUMP, JSON.stringify([...settled].map(([k, hs]) => [k, hs.map((h) => [Math.round(h.x), Math.round(h.y)])])));

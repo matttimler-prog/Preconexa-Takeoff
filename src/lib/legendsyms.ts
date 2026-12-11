@@ -30,7 +30,9 @@ export function parseLegend(boxes: TBox[]): LegendEntry[] {
     const dh = boxes.filter((b) => isHead(b.str, /^DESCR(IPTION)?\.?$/) && Math.abs(b.y - sh.y) < 8 && b.x > sh.x).sort((a, b) => a.x - b.x)[0];
     if (!dh) return;
     const other = boxes.filter((b) => b.x > sh.x + 10 && Math.abs(b.y - sh.y) < 8 && isHead(b.str, /^(SYMBOLS?|ABBREV\.?|ABBREVIATION)$/)).map((b) => b.x);
-    const right = other.length ? Math.min(...other) - 4 : Infinity;
+    // Any other heading on the same line to the right of DESCRIPTION (SUBSCRIPTS, NOTES, MOUNTING) starts a new column.
+    const side = boxes.filter((b) => b !== dh && b.x > dh.x + dh.w + 4 && Math.abs(b.y - sh.y) < 8 && /^[A-Z][A-Z .&/()-]{2,20}$/.test(b.str.trim())).map((b) => b.x);
+    const right = Math.min(other.length ? Math.min(...other) - 4 : Infinity, side.length ? Math.min(...side) - 4 : Infinity);
     const left = sh.x - 28, top = sh.y + sh.h;
     // The DESCRIPTION heading is centred over the column, so the real left edge of the words is the most common start of longer text runs.
     const starts = new Map<number, number>();
@@ -38,10 +40,14 @@ export function parseLegend(boxes: TBox[]): LegendEntry[] {
     const mode = [...starts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
     const descX = (mode ? mode[0] : dh.x) - 4;
     // A heading further down (another legend section) ends this column's rows.
-    const stop = Math.min(Infinity, ...boxes.filter((b) => b.y > top + 40 && b.x > left && b.x < right && /LEGEND\s*$/i.test(b.str.trim())).map((b) => b.y));
+    // So does the next SYMBOL heading in the same column (a second table stacked below).
+    const stop = Math.min(Infinity, ...boxes.filter((b) => b.y > top + 40 && b.x > left && b.x < right && /LEGEND\s*$/i.test(b.str.trim())).map((b) => b.y),
+      ...symHeads.filter((o) => o !== sh && o.y > sh.y + 10 && Math.abs(o.x - sh.x) < 30).map((o) => o.y - 1));
     // Ratings printed inside the symbol (400AF/350AT, 60/40, 120V) are part of the drawing, not the words.
     const desc = boxes.filter((b) => b.x >= descX && b.x < right && b.y >= top - 1 && b.y < stop && b.str.trim() && !/^[\d./()-]*\d[\dA-Z./()-]*$/.test(b.str.trim()));
-    const lines = linesOf(desc);
+    const all = linesOf(desc), hs = all.map((l) => l.h).sort((a, b) => a - b), medH = hs[hs.length >> 1] ?? 0;
+    // A title in much bigger letters (RECEPTACLES above a stacked table) is not a row.
+    const lines = all.filter((l) => !(l.h > medH * 1.5));
     const groups: Line[][] = [];
     for (const l of lines) {
       const g = groups[groups.length - 1], prev = g?.[g.length - 1];
