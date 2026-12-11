@@ -354,6 +354,12 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
     if (best && best.d <= 30) alarm(best.o, "Smoke and CO alarm outside this sleeping area; each separate sleeping area needs its own (assumed placement).");
   }
   if (!alarmAt.size && bedrooms.length) alarm(bedrooms[0], "Smoke and CO alarm outside the sleeping areas (CO needed with fuel-burning appliances or an attached garage).");
+  // A story with no bedroom, hall or basement room read on it (a basement whose rooms are named for their use) still needs its alarm.
+  if (!bedrooms.length && !bBiggest.size && !alarmAt.size) {
+    const inside = rooms.filter((r) => !["garage", "porch", "closet", "bath"].includes(r.type)).sort((a, b) => area(b.poly) - area(a.poly));
+    const pick = inside.find((r) => r.type === "living") ?? inside[0];
+    if (pick) alarm(pick, "Smoke and CO alarm: one on each story, interconnected; no bedroom or hall was read on this level (assumed placement).");
+  }
   // Attached garage: a combination alarm in the room you enter from it (assumed; CO rules key on the attached garage).
   const gar = rooms.find((r) => r.type === "garage");
   if (gar) {

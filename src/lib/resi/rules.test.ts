@@ -236,3 +236,12 @@ describe("bath and garage lighting", () => {
     expect(g.devices.filter((d) => d.roomId === "g" && d.kind === "light").length).toBe(4);
   });
 });
+
+describe("alarms on a level with no bedroom", () => {
+  it("puts one smoke and CO alarm in the biggest living space of a basement whose rooms are named for their use", () => {
+    const rooms = [rect("rec", "Future Rec Room", "living", 0, 0, 24, 20), rect("mech", "Mech.", "utility", 24, 0, 12, 14), rect("st", "Storage", "closet", 24, 14, 12, 6)];
+    const g = generate(rooms, defaultAssumptions());
+    const al = g.devices.filter((d) => d.kind === "smoke" || d.kind === "smoke-co");
+    expect(al.length).toBe(1); expect(al[0].roomId).toBe("rec");
+  });
+});

@@ -23,7 +23,7 @@ const erode = (m: Uint8Array, w: number, h: number, r: number): Uint8Array => {
 const count = (m: Uint8Array) => { let c = 0; for (let i = 0; i < m.length; i++) if (m[i]) c++; return c; };
 
 /** Words that sit on a plan next to a room name but are not rooms (fixtures, appliances, notes). */
-const NOT_ROOMS = /\b(shower|tub|bathing|toilet|washer|dryer|vanity|lav|sink|range|oven|fridge|refrigerator|dishwasher|archer|acrylic|door|glass|above|raised|portion|attic|access|outline|room above|ceiling|vaulted|truss(es)?|down|up|countertop|pot|filler|island|detail|ref|heights?|wall|floor|dr|mounted|cabinets?|condo|duplex|townhomes?|rough[- ]?in)\b/i;
+const NOT_ROOMS = /\b(shower|tub|bathing|toilet|washer|dryer|vanity|lav|sink|range|oven|fridge|refrigerator|dishwasher|archer|acrylic|door|glass|above|raised|portion|attic|access|outline|room above|ceiling|vaulted|truss(es)?|down|up|countertop|pot|filler|island|detail|ref|heights?|wall|floor|dr|mounted|cabinets?|condo|duplex|townhomes?|rough[- ]?in|built[- ]?ins?)\b/i;
 
 /** Group the words of a page into labels: neighbours on one line, or stacked one line under another, belong together. Needs word sizes. */
 /** Dimension strings and notes ride along beside room names ("19'-8", "1/", "$"). Only words, a "1/2", or a short number or #number stay in a label. */
@@ -248,8 +248,18 @@ export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
       const sx = Math.round(seeds[si].x), sy = Math.round(seeds[si].y); let hit = -1;
       // a closet label in a closet too small to stay open at this radius would start in the hall outside: leave it to a smaller radius
       const reach = seeds[si].type === "closet" ? Math.max(3, Math.round(R * 0.3)) : R * 2 + 6;
+      // Only a start the label can reach without crossing a wall: in a room narrower than the doorway closing (a 2'-7" mechanical
+      // chase), the nearest open pixel is in the room on the other side of the wall, and the label would name that room.
+      const side = 2 * reach + 1, seen = new Uint8Array(side * side), lq: number[] = [];
+      const at = (x: number, y: number) => (y - sy + reach) * side + (x - sx + reach);
+      const inWin = (x: number, y: number) => Math.abs(x - sx) <= reach && Math.abs(y - sy) <= reach && x >= 0 && y >= 0 && x < w && y < h;
+      for (let r = 0; r <= reach && !lq.length; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+        const x = sx + dx, y = sy + dy; if (lq.length || !inWin(x, y) || walls[y * w + x]) continue; seen[at(x, y)] = 1; lq.push(y * w + x);
+      }
+      for (let hd = 0; hd < lq.length; hd++) { const i = lq[hd], x = i % w, y = (i - x) / w;
+        for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) if (inWin(nx, ny) && !walls[ny * w + nx] && !seen[at(nx, ny)]) { seen[at(nx, ny)] = 1; lq.push(ny * w + nx); } }
       for (let r = 0; r <= reach && hit < 0; r++) for (let dy = -r; dy <= r && hit < 0; dy++) for (let dx = -r; dx <= r; dx++) {
-        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue; if (free(sx + dx, sy + dy)) { hit = (sy + dy) * w + sx + dx; break; }
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue; if (free(sx + dx, sy + dy) && seen[at(sx + dx, sy + dy)]) { hit = (sy + dy) * w + sx + dx; break; }
       }
       if (hit >= 0) start.set(si, hit);
     }
@@ -258,7 +268,8 @@ export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
     for (const si of pending) {
       const c = start.get(si); if (c === undefined) continue;
       const t = seeds[si].type; let vis = typeSeen.get(t);
-      if (vis && vis[c]) continue;
+      // ...one kind and one name: a bedroom whose door the closing leaves open to the master suite is still its own room
+      if (vis && vis[c] && placed.some((pj) => seeds[pj].type === t && normLabel(seeds[pj].text) === normLabel(seeds[si].text))) continue;
       if (!vis) { vis = new Uint8Array(n); typeSeen.set(t, vis); }
       let tl = 0; q[tl++] = c; vis[c] = 1;
       for (let hd = 0; hd < tl; hd++) { const i = q[hd], x = i % w; for (const j of nbrs(i, x)) if (j >= 0 && !closed[j] && !vis[j]) { vis[j] = 1; q[tl++] = j; } }
@@ -270,11 +281,15 @@ export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
     let head = 0, tail = 0;
     placed.forEach((si, k) => { const c = start.get(si)!; L[c] = k + 1; q[tail++] = c; });
     for (let i = 0; i < n; i++) if (outside[i]) L[i] = 0;
-    const spread = (block: Uint8Array, maxDepth: number) => {
+    // A reach-in closet opens to its bedroom across its whole width, wider than any doorway, so nothing closes it off: grown at the same
+    // pace, its label would take the half of the bedroom nearest it. Closets grow at half pace; one closed in by walls still fills.
+    const slow = placed.map((si) => seeds[si].type === "closet");
+    const spread = (block: Uint8Array, maxDepth: number, paced = false) => {
       let layerEnd = tail, depth = 0;
       while (head < tail && depth < maxDepth) {
         while (head < layerEnd) {
           const i = q[head++], x = i % w, id = L[i];
+          if (paced && id > 0 && slow[id - 1] && depth % 2 === 1) { q[tail++] = i; continue; }
           if (x > 0 && !block[i - 1] && L[i - 1] < 0) { L[i - 1] = id; q[tail++] = i - 1; }
           if (x < w - 1 && !block[i + 1] && L[i + 1] < 0) { L[i + 1] = id; q[tail++] = i + 1; }
           if (i >= w && !block[i - w] && L[i - w] < 0) { L[i - w] = id; q[tail++] = i - w; }
@@ -283,7 +298,7 @@ export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
         layerEnd = tail; depth++;
       }
     };
-    spread(closed, 1 << 30);
+    spread(closed, 1 << 30, true);
     // give back the margin the doorway closing ate (square closing, so a corner is up to twice R away by 4-connected steps). Rooms only.
     head = 0; tail = 0;
     for (let i = 0; i < n; i++) if (L[i] > 0) q[tail++] = i;

@@ -62,6 +62,24 @@ describe("labels", () => {
   });
 });
 
+describe("growRooms starts", () => {
+  it("keeps a label in a room narrower than the doorway closing from naming the room across the wall", () => {
+    // a 2 ft mechanical chase under a bedroom: closed off at the doorway radius, its nearest open pixel is in the bedroom
+    const im = plan(440, 200, [...box(20, 20, 420, 180), [20, 150, 420, 155], [147, 150, 152, 180]]);
+    const sd = roomSeeds([word("BEDROOM", 200, 80), word("MECHANICAL", 85, 165)]);
+    const g = growRooms(im, sd, { doorPx: 34, wallOpenPx: 1, minAreaPx: 300, maxAreaPx: 250000 });
+    const mech = g.regions.find((r) => sd[r.seed].type === "utility"), bed = g.regions.find((r) => sd[r.seed].type === "bedroom");
+    expect(mech).toBeTruthy(); expect(mech!.bbox.y0).toBeGreaterThan(148);
+    expect(bed!.bbox.y1).toBeGreaterThan(140);
+  });
+  it("grows two bedrooms with their own names even where the closing leaves them one space", () => {
+    const im = plan(440, 240, [...box(20, 20, 420, 220), [217, 20, 222, 220]], [[215, 90, 224, 150]]);
+    const sd = roomSeeds([word("MASTER BEDROOM", 110, 120), word("BEDROOM", 320, 120)]);
+    const g = growRooms(im, sd, { doorPx: 34, wallOpenPx: 1, minAreaPx: 300, maxAreaPx: 250000 });
+    expect(g.regions.map((r) => sd[r.seed].text).sort()).toEqual(["BEDROOM", "MASTER BEDROOM"]);
+  });
+});
+
 describe("growRooms", () => {
   const seeds = roomSeeds(texts);
   const g = growRooms(img, seeds, { doorPx: 34, wallOpenPx: 1, envPx: 40, speckPx: 12, minAreaPx: 800, maxAreaPx: 250000 });
