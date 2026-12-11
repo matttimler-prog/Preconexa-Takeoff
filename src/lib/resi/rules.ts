@@ -17,10 +17,11 @@ export const GFCI_ROOMS: RoomType[] = ["bath", "halfbath", "kitchen", "laundry",
 type Ctx = { a: Assumptions; devices: Device[]; questions: Question[]; notes: string[]; n: Record<string, number>; lower?: boolean };
 const nid = (c: Ctx, k: string) => { c.n[k] = (c.n[k] ?? 0) + 1; return `${k}-${c.n[k]}`; };
 
-function add(c: Ctx, r: Room, kind: DeviceKind, at: Pt, reason: string, cite: string, extra: Partial<Device> = {}) {
+/** `loadSide`: a plain receptacle protected by the GFCI ahead of it on the run, so it stays a plain device in a GFCI room. */
+function add(c: Ctx, r: Room, kind: DeviceKind, at: Pt, reason: string, cite: string, extra: Partial<Device> = {}, loadSide = false) {
   const gf = GFCI_ROOMS.includes(r.type) && (kind === "receptacle" || kind === "receptacle-gfci");
   c.devices.push({
-    id: nid(c, `${r.id}-${kind}`), kind: gf && kind === "receptacle" ? "receptacle-gfci" : kind, at, roomId: r.id, reason, cite,
+    id: nid(c, `${r.id}-${kind}`), kind: gf && kind === "receptacle" && !loadSide ? "receptacle-gfci" : kind, at, roomId: r.id, reason, cite,
     gfci: gf || kind === "receptacle-gfci" || kind === "receptacle-weatherproof" || undefined,
     afci: !NO_AFCI.includes(r.type) && (kind.startsWith("receptacle") || kind.startsWith("light") || kind.startsWith("switch")) && kind !== "receptacle-weatherproof" ? true : undefined,
     ...extra,
@@ -85,6 +86,10 @@ function spaceReceptacles(c: Ctx, r: Room, gap: number, reason: string, cite: st
     }
   }
 }
+
+/** A primary bath: 70 sq ft or more and a door into its own closet, or named primary, master or owner's. */
+export const doubleVanity = (r: Room): boolean =>
+  r.type === "bath" && area(r.poly) >= 70 && (r.openings.some((o) => o.toCloset) || /\b(primary|master|owner'?s?|main)\b/i.test(r.name));
 
 function longestEdge(r: Room): number {
   let best = 0, bl = -1;
@@ -274,7 +279,15 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
         // a toilet room off a bath has no basin: a light and a fan, no receptacle
         const wc = /\b(toilet|w\.?\/?c\.?)(\s|$)/i.test(r.name) && area(r.poly) < 35;
         if (wc) add(c, r, "light", centroid(r.poly), "Toilet room light, switched.", "210.70(A)(1)");
-        else {
+        else if (doubleVanity(r)) {
+          // A primary bath (70 sq ft or more, opening to its own closet or named primary): a double vanity with a light over
+          // each basin (as the Kinas scope and the Richland plan both have it) and a receptacle beside each basin, the first
+          // one a GFCI feeding the second. Richland draws four along its vanity and Kinas one, so two is the code reading.
+          const L = edgeLen(r, e), V = Math.min(7, L * 0.75), mid = L / 2;
+          [-0.4, 0.4].forEach((f, i) => add(c, r, i ? "receptacle" : "receptacle-gfci", inset(r, edgePoint(r, e, mid + f * V), 0.5),
+            i ? "Receptacle by the second basin of the double vanity, protected by the GFCI by the first (assumed)." : "Bath: a receptacle within 3 ft of each basin; this GFCI also protects the one by the second basin. Double vanity assumed in a primary bath; move to the vanity.", "210.52(D), 210.8(A)", { assumed: true }, i > 0));
+          [-0.25, 0.25].forEach((f) => add(c, r, "light", inset(r, edgePoint(r, e, mid + f * V), 0.5), "Vanity light over each basin of the double vanity (assumed).", "210.70(A)(1)", { assumed: true }));
+        } else {
           add(c, r, "receptacle-gfci", at, "Bath: at least one GFCI receptacle within 3 ft of the basin edge. Basin location is assumed; move it to the vanity.", "210.52(D), 210.8(A)", { assumed: true });
           add(c, r, "light", { x: at.x, y: at.y }, "Vanity light, switched (assumed over the basin).", "210.70(A)(1)", { assumed: true });
         }

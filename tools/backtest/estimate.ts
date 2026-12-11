@@ -33,6 +33,7 @@ writeFileSync(join(outDir, "quantities.csv"), outputsCsv(out));
 const est = quickEstimate(out, defaultEstSettings());
 writeFileSync(join(outDir, "budget.csv"), estimateCsv(est, defaultEstSettings()));
 writeFileSync(join(outDir, "schematic.svg"), circuitSchematicSvg(l, s, { title: file.split("/").pop() }));
+if (process.env.BT_JSON) writeFileSync(join(outDir, "layout.json"), JSON.stringify({ ft: d.ft, rooms: l.rooms, devices: l.devices }));
 const count = (k: string) => l.devices.filter((x) => x.kind === k).length;
 console.log(`${d.rooms.length} rooms, ${l.devices.length} devices, ${l.circuits.length} circuits in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
 console.log(Object.entries(l.devices.reduce((m: Record<string, number>, x) => ((m[x.kind] = (m[x.kind] ?? 0) + 1), m), {})).map(([k, v]) => `${k} ${v}`).join(", "));

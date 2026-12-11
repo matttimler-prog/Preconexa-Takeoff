@@ -55,6 +55,14 @@ describe("generate", () => {
     expect(inRoom("bath", "receptacle-gfci").length).toBeGreaterThanOrEqual(1);
     expect(inRoom("bath", "fan-exhaust").length).toBe(1);
   });
+  it("a primary bath with its own closet gets a double vanity: a receptacle by each basin (one GFCI) and 2 vanity lights", () => {
+    const pb = rect("pb", "Bath", "bath", 0, 0, 10, 8, [{ edge: 3, offset: 1, width: 3, kind: "door" }, { edge: 1, offset: 1, width: 3, kind: "door", toCloset: true }]);
+    const gg = generate([pb], defaultAssumptions()).devices.filter((x) => x.roomId === "pb");
+    expect(gg.filter((x) => x.kind === "receptacle-gfci").length).toBe(1);
+    expect(gg.filter((x) => x.kind === "receptacle").length).toBe(1);
+    expect(gg.filter((x) => x.kind === "light").length).toBe(2);
+    expect(inRoom("bath", "receptacle").length).toBe(0); // an ordinary 64 sq ft bath keeps one GFCI
+  });
   it("kitchen counters are GFCI, assumed, and raise a question when none were drawn", () => {
     const k = inRoom("kit", "receptacle-gfci");
     expect(k.length).toBeGreaterThanOrEqual(3);
