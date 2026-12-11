@@ -68,8 +68,12 @@ export function perimeterRuns(r: Room): { pieces: [number, number, number][]; le
   return runs;
 }
 
+/** Wall between receptacles: the 6 ft rule (12 ft) unless the job spec is tighter. */
+const gapFt = (c: Ctx) => Math.min(12, Math.max(4, c.a.receptacleGapFt ?? 12));
+
 /** Receptacles along whole wall spaces: none more than `gap`/2 from a point on the wall, one on every space of 2 ft or more. */
 function spaceReceptacles(c: Ctx, r: Room, gap: number, reason: string, cite: string) {
+  if (gap < 12) reason += ` The job spec spaces them every ${+gap.toFixed(1)} ft of wall, tighter than code.`;
   for (const run of perimeterRuns(r)) {
     if (run.len < 2) continue;
     for (const d of spread(run.len, gap)) {
@@ -207,7 +211,7 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
     const sf = area(r.poly);
     switch (r.type) {
       case "bedroom": case "living": case "family": case "dining": case "office": case "other":
-        spaceReceptacles(c, r, 12, "Wall space: no point along the wall more than 6 ft from a receptacle, measured round corners, and every wall space of 2 ft or more gets one.", "210.52(A)");
+        spaceReceptacles(c, r, gapFt(c), "Wall space: no point along the wall more than 6 ft from a receptacle, measured round corners, and every wall space of 2 ft or more gets one.", "210.52(A)");
         break;
       case "foyer":
         if (sf >= 60) {
@@ -249,7 +253,7 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
         // An open kitchen and great room: the walls away from the counters are living space and follow the general wall-space rule.
         if (sf >= 400) {
           const cuts = counters.map((k) => ({ edge: k.edge, offset: k.from, width: k.to - k.from, kind: "opening" as const }));
-          spaceReceptacles(c, { ...r, type: "living", openings: [...r.openings, ...cuts] }, 12, "Living part of the open great room: no point along the wall more than 6 ft from a receptacle.", "210.52(A)");
+          spaceReceptacles(c, { ...r, type: "living", openings: [...r.openings, ...cuts] }, gapFt(c), "Living part of the open great room: no point along the wall more than 6 ft from a receptacle.", "210.52(A)");
         }
         // A kitchen that opens into the living area gets the living room's ceiling fan.
         if (c.a.ceilingFans && sf >= 600) { const cc = centroid(r.poly); add(c, r, "fan-ceiling", { x: cc.x, y: cc.y - 6 }, "Ceiling fan in the living part of the open great room (assumed).", "314.27(C)", { assumed: true }); }

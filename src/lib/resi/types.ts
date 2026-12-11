@@ -37,6 +37,7 @@ export type Assumptions = {
   allCans?: boolean;                // cans in every room as well: each bedroom (about 4), the office, closets and halls (an all-can spec)
   ceilingFans?: boolean;            // a ceiling fan outlet, on its own switch, in bedrooms and living rooms
   lowVoltage?: boolean;            // a TV outlet in each bedroom, living room and office, and a doorbell chime at the entry
+  receptacleGapFt?: number;        // most wall between receptacles in living rooms and bedrooms; 12 is the code minimum (6 ft rule), a builder spec is often 8-10
   generalAmps: 15 | 20;            // branch circuits for general receptacles
   wire: "nm" | "mc";               // cable type for costing
   wasteFraction: number;           // added to every cable length

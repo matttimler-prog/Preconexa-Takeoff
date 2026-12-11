@@ -148,6 +148,13 @@ describe("generate", () => {
     expect(rs.length).toBeGreaterThanOrEqual(6);
     expect(liv.poly.length).toBe(4);
   });
+  it("a tighter job spec adds wall receptacles and says so; the default stays the code 6 ft rule", () => {
+    const n = (gg: typeof g) => gg.devices.filter((x) => x.kind === "receptacle").length;
+    const tight = generate(house(), { ...defaultAssumptions(), receptacleGapFt: 8 });
+    expect(n(tight)).toBeGreaterThan(n(g));
+    expect(tight.devices.some((x) => /every 8 ft of wall/.test(x.reason))).toBe(true);
+    expect(n(generate(house(), { ...defaultAssumptions(), receptacleGapFt: 12 }))).toBe(n(g));
+  });
   it("is deterministic", () => expect(JSON.stringify(generate(house(), defaultAssumptions()))).toBe(JSON.stringify(g)));
   it("an empty plan produces no devices and no crash", () => expect(generate([], defaultAssumptions()).devices).toEqual([]));
 });
