@@ -300,17 +300,45 @@ export function inferOpenings(rooms: Room[]): Room[] {
   // (each entry of a duplex or a row of townhomes has its own)
   const foyers = out.map((r, i) => (r.type === "foyer" ? i : -1)).filter((i) => i >= 0);
   const foyer = foyers[0] ?? -1;
+  // (the outline is walked every half foot, so a ragged one with no long piece still finds the point nearest the porch)
+  const walk = (r: Room) => r.poly.flatMap((a, e) => { const b = r.poly[(e + 1) % r.poly.length], k = Math.max(1, Math.ceil(edgeLen(r, e) / 0.5));
+    return Array.from({ length: k }, (_, t) => ({ e, p: { x: a.x + ((b.x - a.x) * (t + 0.5)) / k, y: a.y + ((b.y - a.y) * (t + 0.5)) / k } })); });
+  const gapTo = (p: Pt, r: Room) => { let d = Infinity; for (let q = 0; q < r.poly.length; q++) d = Math.min(d, segGap(p, r.poly[q], r.poly[(q + 1) % r.poly.length])); return d; };
   for (const foyer of foyers) if (!doors.has(foyer)) {
-    const f = out[foyer];
-    const cands = out.map((r, i) => i).filter((i) => out[i].type === "porch" && !porchUsed.has(i)).flatMap((porch) => {
-      const pc = centroid(out[porch].poly);
-      return f.poly.map((_, e) => e).filter((e) => edgeLen(f, e) >= 3).map((e) => ({ e, porch, d: Math.hypot(mid(foyer, e).x - pc.x, mid(foyer, e).y - pc.y) }));
-    }).sort((a, b) => a.d - b.d);
-    const best = cands.find((c) => out[c.porch].poly.some((_, e) => Math.hypot(mid(c.porch, e).x - mid(foyer, c.e).x, mid(c.porch, e).y - mid(foyer, c.e).y) < 8));
-    if (best) { f.openings.push(opening(f, best.e, mid(foyer, best.e), 3, "exterior")); doors.add(foyer); }
+    const f = out[foyer], pts = walk(f);
+    let best: { e: number; p: Pt; porch: number; d: number } | undefined;
+    for (let porch = 0; porch < out.length; porch++) {
+      if (out[porch].type !== "porch" || porchUsed.has(porch)) continue;
+      for (const q of pts) { const d = gapTo(q.p, out[porch]); if (d <= 5 && (!best || d < best.d)) best = { ...q, porch, d }; }
+    }
+    if (best) { f.openings.push(opening(f, best.e, best.p, Math.min(3, edgeLen(f, best.e)), "exterior")); doors.add(foyer); porchUsed.add(best.porch); }
   }
   // an upper floor or a basement has no front or back door to guess at (doors onto a drawn patio were placed above)
   if (!isEntryLevel(out)) return out;
+  // an entry with no porch drawn and an outline too ragged for a long outside wall still has its front door: walk its outline and take
+  // the middle of the longest stretch (2.5 ft or more) that faces no other room within 1.5 ft, the outside
+  for (const fi of foyers) if (!doors.has(fi)) {
+    const f = out[fi], P = f.poly, pts: { e: number; p: Pt; free: boolean }[] = [];
+    for (let e = 0; e < P.length; e++) {
+      const a = P[e], b = P[(e + 1) % P.length], L = edgeLen(f, e), k = Math.max(1, Math.ceil(L / 0.5));
+      for (let t = 0; t < k; t++) {
+        const p = { x: a.x + ((b.x - a.x) * (t + 0.5)) / k, y: a.y + ((b.y - a.y) * (t + 0.5)) / k }; let d = Infinity;
+        for (let j = 0; j < out.length && d >= 1.5; j++) { if (j === fi || out[j].type === "porch") continue; const Q = out[j].poly; for (let q = 0; q < Q.length; q++) d = Math.min(d, segGap(p, Q[q], Q[(q + 1) % Q.length])); }
+        pts.push({ e, p, free: d >= 1.5 });
+      }
+    }
+    // longest run of free points around the closed outline (0.5 ft apart)
+    let best: { s: number; n: number } | undefined;
+    const N = pts.length, start = pts.findIndex((q) => !q.free);
+    if (start >= 0) for (let k = 0, run = 0, s0 = 0; k <= N; k++) {
+      const q = pts[(start + k) % N];
+      if (k < N && q.free) { if (!run) s0 = start + k; run++; } else { if (run && (!best || run > best.n)) best = { s: s0, n: run }; run = 0; }
+    }
+    if (best && best.n * 0.5 >= 2.5) {
+      const m = pts[(best.s + Math.floor(best.n / 2)) % N];
+      f.openings.push(opening(f, m.e, m.p, Math.min(3, edgeLen(f, m.e)), "exterior")); doors.add(fi);
+    }
+  }
   const front = doors.has(foyer) ? foyer : by(["foyer"])[0] ?? (doors.size ? [...doors][0] : by(["living"])[0] ?? by(["family"])[0]);
   if (front != null && !doors.has(front)) { const e = longest(front)!; out[front].openings.push(opening(out[front], e, mid(front, e), 3, "exterior")); doors.add(front); }
   const rear = by(["kitchen", "dining", "family", "living"]).filter((i) => !doors.has(i))[0];

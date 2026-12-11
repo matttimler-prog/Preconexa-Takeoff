@@ -1,3 +1,4 @@
+import { edgePoint } from "./geom";
 import { describe, expect, it } from "vitest";
 import type { Raster } from "../rasterfill";
 import { classify, detectRegions, inferOpenings, rectify, regionsToRooms, roomsFromPlan, sharedWalls } from "./detect";
@@ -176,6 +177,20 @@ describe("doors for rooms read apart from their neighbours", () => {
     const rooms = inferOpenings([box("h", "Hall", "hall", 0, 0, 20, 4), box("b", "Bedroom", "bedroom", 0, 6.5, 12, 12), box("p", "Porch", "porch", 40, 40, 8, 8)]);
     expect(rooms.find((r) => r.id === "b")!.openings.some((o) => o.kind === "door" && o.edge === 0)).toBe(true);
     expect(rooms.find((r) => r.id === "p")!.openings.length).toBe(0);
+  });
+  it("a ragged entry finds its front door at the porch, and one with no porch on the side facing out", () => {
+    // an 8 x 8 entry traced as 1 ft steps along its bottom (no piece 3 ft long there), a porch 1.5 ft below its bottom right corner
+    const steps = [{ x: 0, y: 0 }, { x: 8, y: 0 }, { x: 8, y: 8 }];
+    for (let k = 7; k >= 1; k--) steps.push({ x: k + 0.5, y: 8 - (k % 2) * 0.4 }, { x: k, y: 8 - (k % 2) * 0.4 });
+    steps.push({ x: 0, y: 8 });
+    const entry: Room = { id: "f", name: "Foyer", type: "foyer", poly: steps, openings: [] };
+    const liv: Room = { id: "l", name: "Living", type: "living", poly: [{ x: -14, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 14 }, { x: -14, y: 14 }], openings: [] };
+    const porch: Room = { id: "p", name: "Porch", type: "porch", poly: [{ x: 6, y: 9.5 }, { x: 14, y: 9.5 }, { x: 14, y: 15 }, { x: 6, y: 15 }], openings: [] };
+    const ext = (rs: Room[]) => rs.find((r) => r.id === "f")!.openings.filter((o) => o.kind === "exterior");
+    const a = ext(inferOpenings([entry, liv, porch]));
+    expect(a.length).toBe(1);
+    expect(edgePoint(entry, a[0].edge, a[0].offset).x).toBeGreaterThan(4);
+    expect(ext(inferOpenings([entry, liv])).length).toBe(1);
   });
 });
 
