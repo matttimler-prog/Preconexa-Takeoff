@@ -259,7 +259,7 @@ describe("unfinished basement on a foundation plan", () => {
   });
   it("adds a smoke alarm and a 3-way pair for the stairs", () => {
     expect(of("smoke-co").length).toBe(1);
-    expect(of("switch").length).toBe(2);
+    expect(of("switch-3way").length).toBe(2);
   });
 });
 

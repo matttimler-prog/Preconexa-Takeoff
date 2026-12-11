@@ -245,3 +245,17 @@ describe("alarms on a level with no bedroom", () => {
     expect(al.length).toBe(1); expect(al[0].roomId).toBe("rec");
   });
 });
+
+describe("3-way switches", () => {
+  it("switches basement lights on a 3-way pair at the stairs, with or without a door drawn", () => {
+    for (const openings of [[], [{ edge: 0, offset: 2, width: 3, kind: "door" as const }]]) {
+      const g = generate([rect("b", "Basement", "basement", 0, 0, 40, 30, openings)], defaultAssumptions());
+      const sw = g.devices.filter((d) => d.roomId === "b" && d.kind.startsWith("switch"));
+      expect(sw.map((d) => d.kind)).toEqual(["switch-3way", "switch-3way"]);
+    }
+  });
+  it("gives a closet with two doors one switch, not a 3-way pair", () => {
+    const g = generate([rect("c", "Closet", "closet", 0, 0, 5, 5, [{ edge: 0, offset: 1, width: 2, kind: "door" }, { edge: 2, offset: 1, width: 2, kind: "door" }])], defaultAssumptions());
+    expect(g.devices.filter((d) => d.roomId === "c" && d.kind.startsWith("switch")).map((d) => d.kind)).toEqual(["switch"]);
+  });
+});

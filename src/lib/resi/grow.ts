@@ -114,7 +114,7 @@ export function roomSeeds(texts: TextBit[], prefs?: LabelPrefs): Seed[] {
   return seeds;
 }
 
-export type GrowOpts = { doorPx: number; tickPx?: number; wallOpenPx: number; envPx?: number; windowPx?: number[]; hatchPx?: number; speckPx?: number; thinPx?: number; minAreaPx: number; maxAreaPx: number; threshold?: number; simplifyEps?: number };
+export type GrowOpts = { doorPx: number; tickPx?: number; wallOpenPx: number; envPx?: number; garagePx?: number; windowPx?: number[]; hatchPx?: number; speckPx?: number; thinPx?: number; minAreaPx: number; maxAreaPx: number; threshold?: number; simplifyEps?: number };
 export type GrowResult = { regions: (Region & { seed: number })[]; walls: Uint8Array; heavy: boolean; claimed: Uint8Array; outside: Uint8Array; outWin?: Uint8Array | null; hatched?: boolean };
 
 /** Opening: drop every stroke thinner than 2r+1 pixels. */
@@ -271,6 +271,11 @@ export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
     return out;
   };
   const outside = flood(o.envPx && o.envPx > 0 ? closeWalls(o.envPx) : walls);
+  // A garage drawn with its overhead doors left open (no line across them) is open to the outside wider than that closing, and its label
+  // starts outside. Close the walls across a gap as wide as a garage front (28 ft) as well, and let only a garage take what that keeps in.
+  const gar = o.garagePx && o.garagePx > (o.envPx ?? 0) && seeds.some((s) => s.type === "garage") ? flood(closeWalls(o.garagePx)) : null;
+  const garOnly = gar ? outside.map((v, i) => (v && !gar[i] ? 1 : 0)) : null;
+  const outFor = (t: RoomType) => (gar && t === "garage" ? gar : outside);
   // The closing that keeps the outside out of the windows also fills any notch or court of the house narrower than twice its radius, and
   // the paper between the house and the dimension chains: a room then grows out through a window into it. With the walls closed only by
   // a window's width the outside does reach those, and a room whose label it does not reach gives back whatever of it lies out there.
@@ -291,7 +296,7 @@ export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
     const blocked = new Uint8Array(n); const near = dilate(claimed, w, h, 1);
     for (let i = 0; i < n; i++) blocked[i] = walls[i] | near[i];
     const closed = dilate(blocked, w, h, R);
-    const free = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h && !closed[y * w + x] && !outside[y * w + x];
+    const free = (x: number, y: number, out = outside) => x >= 0 && y >= 0 && x < w && y < h && !closed[y * w + x] && !out[y * w + x];
     const start = new Map<number, number>();
     for (const si of pending) {
       const sx = Math.round(seeds[si].x), sy = Math.round(seeds[si].y); let hit = -1;
@@ -308,7 +313,7 @@ export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
       for (let hd = 0; hd < lq.length; hd++) { const i = lq[hd], x = i % w, y = (i - x) / w;
         for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) if (inWin(nx, ny) && !walls[ny * w + nx] && !seen[at(nx, ny)]) { seen[at(nx, ny)] = 1; lq.push(ny * w + nx); } }
       for (let r = 0; r <= reach && hit < 0; r++) for (let dy = -r; dy <= r && hit < 0; dy++) for (let dx = -r; dx <= r; dx++) {
-        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue; if (free(sx + dx, sy + dy) && seen[at(sx + dx, sy + dy)]) { hit = (sy + dy) * w + sx + dx; break; }
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue; if (free(sx + dx, sy + dy, outFor(seeds[si].type)) && seen[at(sx + dx, sy + dy)]) { hit = (sy + dy) * w + sx + dx; break; }
       }
       if (hit >= 0) start.set(si, hit);
     }
@@ -329,20 +334,22 @@ export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
     L.fill(-1);
     let head = 0, tail = 0;
     placed.forEach((si, k) => { const c = start.get(si)!; L[c] = k + 1; q[tail++] = c; });
-    for (let i = 0; i < n; i++) if (outside[i]) L[i] = 0;
+    for (let i = 0; i < n; i++) if (gar ? gar[i] : outside[i]) L[i] = 0;
     // A reach-in closet opens to its bedroom across its whole width, wider than any doorway, so nothing closes it off: grown at the same
     // pace, its label would take the half of the bedroom nearest it. Closets grow at half pace; one closed in by walls still fills.
     const slow = placed.map((si) => seeds[si].type === "closet");
+    const isGar = placed.map((si) => seeds[si].type === "garage");
+    const ok = (j: number, id: number) => L[j] < 0 && (!garOnly || !garOnly[j] || isGar[id - 1]);
     const spread = (block: Uint8Array, maxDepth: number, paced = false) => {
       let layerEnd = tail, depth = 0;
       while (head < tail && depth < maxDepth) {
         while (head < layerEnd) {
           const i = q[head++], x = i % w, id = L[i];
           if (paced && id > 0 && slow[id - 1] && depth % 2 === 1) { q[tail++] = i; continue; }
-          if (x > 0 && !block[i - 1] && L[i - 1] < 0) { L[i - 1] = id; q[tail++] = i - 1; }
-          if (x < w - 1 && !block[i + 1] && L[i + 1] < 0) { L[i + 1] = id; q[tail++] = i + 1; }
-          if (i >= w && !block[i - w] && L[i - w] < 0) { L[i - w] = id; q[tail++] = i - w; }
-          if (i < n - w && !block[i + w] && L[i + w] < 0) { L[i + w] = id; q[tail++] = i + w; }
+          if (x > 0 && !block[i - 1] && ok(i - 1, id)) { L[i - 1] = id; q[tail++] = i - 1; }
+          if (x < w - 1 && !block[i + 1] && ok(i + 1, id)) { L[i + 1] = id; q[tail++] = i + 1; }
+          if (i >= w && !block[i - w] && ok(i - w, id)) { L[i - w] = id; q[tail++] = i - w; }
+          if (i < n - w && !block[i + w] && ok(i + w, id)) { L[i + w] = id; q[tail++] = i + w; }
         }
         layerEnd = tail; depth++;
       }
@@ -420,7 +427,7 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   if (seeds.length < 2 && !(seeds.length === 1 && seeds[0].type === "basement")) return { rooms: shift(roomsFromPlan(img, texts, feetPerPx, opts).rooms), labelled: 0, missed: [] };
   const ppf = 1 / feetPerPx, pxPerSqFt = ppf * ppf, door = opts.doorFt ?? 3.4;
   const px = (ft: number) => Math.max(1, Math.round(ft * ppf));
-  const run = (sd: Seed[], hatch = false) => growRooms(img, sd, { doorPx: px(door), tickPx: opts.paperPx ? Math.round(0.04 * opts.paperPx) : 0, wallOpenPx: Math.max(1, Math.round(0.0185 * ppf)), envPx: px(10), windowPx: [px(3.5), px(4.75)], hatchPx: hatch ? px(0.15) : 0, speckPx: px(1.2), thinPx: px(1.8), minAreaPx: Math.round((opts.minSqFt ?? 8) * pxPerSqFt), maxAreaPx: Math.round((opts.maxSqFt ?? 2500) * pxPerSqFt) });
+  const run = (sd: Seed[], hatch = false) => growRooms(img, sd, { doorPx: px(door), tickPx: opts.paperPx ? Math.round(0.04 * opts.paperPx) : 0, wallOpenPx: Math.max(1, Math.round(0.0185 * ppf)), envPx: px(10), garagePx: px(14), windowPx: [px(3.5), px(4.75)], hatchPx: hatch ? px(0.15) : 0, speckPx: px(1.2), thinPx: px(1.8), minAreaPx: Math.round((opts.minSqFt ?? 8) * pxPerSqFt), maxAreaPx: Math.round((opts.maxSqFt ?? 2500) * pxPerSqFt) });
   let use = seeds, g = run(use);
   // labels that grew no room of their own: on plans that draw walls as two lines with cross-hatching the walls read as thin lines and
   // the rooms behind them leak outside. Try again with the hatching filled in, and keep that read only if it finds more rooms.

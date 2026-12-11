@@ -144,11 +144,12 @@ function switches(c: Ctx, r: Room) {
     const L = edgeLen(r, o.edge), d = o.offset + o.width + 0.5 <= L ? o.offset + o.width + 0.5 : Math.max(0, o.offset - 0.5);
     return inset(r, edgePoint(r, o.edge, d), 0.4);
   };
-  const threeWay = doors.length >= 2 || r.type === "hall" || r.type === "stairs";
+  // a basement's lights are on a 3-way pair at the top and bottom of the stairs (a door it has is one end; the rest are added with the basement). A closet with two doors still has one switch
+  const threeWay = (doors.length >= 2 && r.type !== "closet") || r.type === "hall" || r.type === "stairs" || r.type === "basement";
   // Big open rooms with many doors get a third control point (a 4-way between two 3-ways).
   const big = area(r.poly) >= 400 && doors.length >= 3 && r.type !== "garage";
   const entries = threeWay ? doors.slice(0, big ? 3 : 2) : doors.slice(0, 1);
-  entries.forEach((o, i) => add(c, r, threeWay && entries.length > 1 ? "switch-3way" : "switch", pos(o),
+  entries.forEach((o, i) => add(c, r, threeWay && (entries.length > 1 || r.type === "basement") ? "switch-3way" : "switch", pos(o),
     i === 2 ? "Third control point for the room lighting; this one is a 4-way between the two 3-ways (assumed)." : threeWay && entries.length > 1 ? "Switch at each entry so lights can be controlled from either door." : "Switch for the room lighting at the entry.", threeWay ? "210.70(A)(2)(b)" : "210.70(A)(1)", i === 2 ? { assumed: true } : undefined));
   // Recessed cans are switched in zones: one more switch leg, on a dimmer, for about every 8 cans.
   const cans = c.devices.filter((d) => d.roomId === r.id && d.kind === "light-recessed").length;
@@ -289,7 +290,7 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
         }
         // the stairs come down from the floor above, so the lights are switched at the top and the bottom
         const doors = r.openings.filter((o) => o.kind !== "garage-overhead").length;
-        for (let i = doors; i < 2; i++) add(c, r, "switch", inset(r, edgePoint(r, runs[0]?.e ?? 0, 1 + i * 1.5), 0.4), `3-way switch for the basement lights at the ${i ? "top" : "bottom"} of the stairs (assumed; the stairs and their door are on the floor above).`, "210.70(A)(2)(c)", { assumed: true });
+        for (let i = doors; i < 2; i++) add(c, r, "switch-3way", inset(r, edgePoint(r, runs[0]?.e ?? 0, 1 + i * 1.5), 0.4), `3-way switch for the basement lights at the ${i ? "top" : "bottom"} of the stairs (assumed; the stairs and their door are on the floor above).`, "210.70(A)(2)(c)", { assumed: true });
         break;
       }
       default: break;
