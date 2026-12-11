@@ -25,7 +25,7 @@ import { DEFAULT_SNAP, SnapIndex } from "./lib/snapindex";
 import type { Seg, SnapHit, SnapOpts } from "./lib/snapindex";
 import { extractGeometry } from "./lib/pdfgeom";
 import type { OpList, OpsTable } from "./lib/pdfgeom";
-import { canonicalScale, detectScales, parseScaleText, sheetInfo } from "./lib/scaledetect";
+import { canonicalScale, detectScales, parseScaleText, planScale, sheetInfo } from "./lib/scaledetect";
 import type { ScaleCandidate } from "./lib/scaledetect";
 import { centroid, insertPoint, nearestOnSegment, removePoint, translate } from "./lib/geom";
 import { MeasureLabel, ShapeView, textSize } from "./components/ShapeView";
@@ -1499,7 +1499,8 @@ export function App() {
     const items = tc.items.map((i) => ("str" in i ? i.str : ""));
     const vp = p.getViewport({ scale: 1 });
     const r = detectScales(items);
-    return { cands: r.candidates, nts: r.nts, noText: items.join("").trim().length === 0, info: sheetInfo(vp.width, vp.height) };
+    const pos = tc.items.flatMap((i) => ("str" in i && "transform" in i ? [{ str: i.str, x: i.transform[4] as number, y: vp.height - (i.transform[5] as number) }] : []));
+    return { cands: r.candidates, nts: r.nts, noText: items.join("").trim().length === 0, info: sheetInfo(vp.width, vp.height), plan: planScale(pos) };
   };
   useEffect(() => {
     if (!doc || !fileKey || fpu != null) return;
@@ -1516,6 +1517,10 @@ export function App() {
           const c = r.cands[0];
           apply((x) => (x.feetPerUnit[page] != null ? x : setScale(x, [page], presetFeetPerUnit(c.feetPerPaperInch), `auto-detected "${c.text}"`)));
           setMsg(`Page ${page}: scale set to ${c.text} from the sheet's text. Check it against a known dimension.`);
+        } else if (r.cands.length > 1 && r.plan && r.info.trusted && !r.nts) {
+          const c = r.plan;
+          apply((x) => (x.feetPerUnit[page] != null ? x : setScale(x, [page], presetFeetPerUnit(c.feetPerPaperInch), `auto-detected "${c.text}" beside the floor plan title`)));
+          setMsg(`Page ${page}: this sheet prints several scales. Using ${c.text}, the one beside the floor plan's title. Check it against a known dimension.`);
         } else if (r.cands.length > 0) { setRightTab("qty"); setMsg(`Page ${page}: found ${r.cands.length > 1 ? "several scales" : "a scale on a reduced or not-to-scale sheet"}. Pick the right one in the Measurements panel.`); }
       } catch { done = true; }
     })();
@@ -1976,6 +1981,13 @@ export function App() {
     aiWait.current.set(id, (r) => { clearTimeout(timer); if (r.error) reject(new Error(r.error)); else resolve(r.text ?? ""); });
     window.parent.postMessage({ type: AI_REQUEST, id, messages }, po);
   });
+  /** The scale printed beside the floor plan's title on this page, if there is one. */
+  const printedScale = async (): Promise<{ text: string; feetPerPaperInch: number } | null> => {
+    if (!doc) return null;
+    const r = await runDetect(page);
+    return r.plan ?? (r.cands.length === 1 && !r.nts ? { text: r.cands[0]!.text, feetPerPaperInch: r.cands[0]!.feetPerPaperInch } : null);
+  };
+  const applyPrintedScale = (c: { text: string; feetPerPaperInch: number }) => apply((x) => setScale(x, [page], presetFeetPerUnit(c.feetPerPaperInch), `set to the printed scale "${c.text}"`));
   const lastSheet = useRef<{ im: { w: number; h: number; data: Uint8ClampedArray }; texts: { str: string; x: number; y: number; w: number; h: number }[]; s: number; x0: number; y0: number; ft: number } | null>(null);
   /** Save a picture of each confirmed room's label into the label library, so later plans find it without reading characters or an AI. */
   const learnLabels = (rooms: Room[]): number => {
@@ -1996,11 +2008,11 @@ export function App() {
     if (ok.length) saveLib(addEntries(loadLib(), ok));
     return ok.length;
   };
-  const detectRooms = async (o?: { ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => {
+  const detectRooms = async (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => {
     // Walk the room labels first: they say where the floor plan is on a busy sheet (a detail drawing at another scale sits beside it) and
     // where each room starts. The plan area is then redrawn at a sharp scale so thin lines and heavy walls can be told apart.
     const boxes = await pageBoxes(page);
-    const ft = fpu ?? 1;
+    const ft = o?.ft ?? fpu ?? 1;
     const asText = (b: { str: string; x: number; y: number; w: number; h: number }) => ({ str: b.str, x: b.x + b.w / 2, y: b.y + b.h / 2, w: b.w, h: b.h });
     const area = o?.area ?? planArea(boxes.map(asText), 12 / ft, 32 / ft);
     if (area) {
@@ -2048,7 +2060,7 @@ export function App() {
     const clean = eraseBoxes(raster, boxes.map((b) => ({ x: b.x * s, y: b.y * s, w: b.w * s, h: b.h * s })));
     return roomsFromSheet(clean, texts, ft / s, { prefs: loadPrefs() }).rooms;
   };
-  const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, embedded: !!parentOrigin(window, window, document.referrer), askAI, learnLabels, projectName: fileName.replace(/\.pdf$/i, "") });
+  const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, embedded: !!parentOrigin(window, window, document.referrer), askAI, learnLabels, printedScale, applyPrintedScale, projectName: fileName.replace(/\.pdf$/i, "") });
 
   const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Compare revisions" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : rightTab === "resi" ? "Residential layout" : "Keyboard shortcuts";
 

@@ -65,3 +65,23 @@ export function sheetInfo(wPts: number, hPts: number): { wIn: number; hIn: numbe
   const hit = SHEETS.find((s) => Math.abs(s.w - lo) < 0.6 && Math.abs(s.h - hi) < 0.6);
   return { wIn: +hi.toFixed(1), hIn: +lo.toFixed(1), label: hit?.label ?? `${hi.toFixed(1)} × ${lo.toFixed(1)}`, trusted: hit ? hit.full : true };
 }
+
+export type PosItem = { str: string; x: number; y: number };
+const TITLE = /\b(main|first|second|third|upper|lower|ground|basement|1st|2nd)?\s*(floor|level)\s*(plan|layout)\b|\b(electrical|lighting|power)\s*plan\b/i;
+/**
+ * A sheet with several drawings prints several scales (the plan at 1/4", a detail at 1/2"). The scale that belongs to the floor plan is the one
+ * printed closest to its title ("MAIN FLOOR PLAN"). Returns feet per paper inch, or null when there is no title or no scale to pair.
+ */
+export function planScale(items: PosItem[]): { text: string; feetPerPaperInch: number } | null {
+  const titles = items.filter((i) => TITLE.test(normalize(i.str)));
+  if (!titles.length) return null;
+  const scales: { f: number; x: number; y: number }[] = [];
+  for (const it of items) {
+    const found = detectScales([it.str]).candidates[0];
+    if (found) scales.push({ f: found.feetPerPaperInch, x: it.x, y: it.y });
+  }
+  if (!scales.length) return null;
+  let best: { f: number; d: number } | null = null;
+  for (const t of titles) for (const s of scales) { const d = Math.hypot(s.x - t.x, s.y - t.y); if (!best || d < best.d) best = { f: s.f, d }; }
+  return best ? { text: canonicalScale(best.f), feetPerPaperInch: best.f } : null;
+}

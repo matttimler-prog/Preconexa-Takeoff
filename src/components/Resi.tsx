@@ -14,6 +14,7 @@ import { applyToTakeoff, isResi } from "../lib/resi/takeoffmap";
 import { buildMessages, parseReply, previewOps, type AiMessage, type Preview } from "../lib/resi/aiops";
 import { area } from "../lib/resi/geom";
 import { panelOf } from "../lib/resi/circuits";
+import { canonicalScale } from "../lib/scaledetect";
 import { addEntries, exportLib, importLib, loadLib, saveLib } from "../lib/resi/labellib";
 
 type Mode =
@@ -34,7 +35,7 @@ const CIRCUIT_COLORS = ["#e11d48", "#2563eb", "#16a34a", "#d97706", "#7c3aed", "
 export type ResiArgs = {
   t: Takeoff; apply: (f: (t: Takeoff) => Takeoff) => void; page: number; fpu: number | undefined; zoom: number;
   svgRef: RefObject<SVGSVGElement | null>; tool: string; say: (s: string) => void;
-  detectRooms: (o?: { ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => Promise<Room[]>; embedded: boolean; learnLabels: (rooms: Room[]) => number; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
+  detectRooms: (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => Promise<Room[]>; embedded: boolean; learnLabels: (rooms: Room[]) => number; printedScale: () => Promise<{ text: string; feetPerPaperInch: number } | null>; applyPrintedScale: (c: { text: string; feetPerPaperInch: number }) => void; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
 };
 
 const dist = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -55,6 +56,13 @@ function nearestEdge(rooms: Room[], p: Pt, tol: number, only?: (r: Room) => bool
   return best;
 }
 const download = (name: string, text: string) => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" })); a.download = name; a.click(); URL.revokeObjectURL(a.href); };
+
+const perInchOf = (fpu: number) => +(fpu * 72).toFixed(3);
+/** A house: several rooms of plausible size and a believable total. */
+export function looksLikeHouse(rooms: Room[]): boolean {
+  const sizes = rooms.map((r) => area(r.poly)), total = sizes.reduce((t, v) => t + v, 0);
+  return sizes.filter((v) => v >= 15 && v <= 900).length >= 3 && total >= 500 && total <= 9000;
+}
 
 export function useResi(a: ResiArgs) {
   const { t, apply, page, fpu, zoom, svgRef, say } = a;
@@ -99,10 +107,29 @@ export function useResi(a: ResiArgs) {
 
   const makeLayout = (rooms: Room[]) => setLayout(newLayout(rooms, layout?.assumptions ?? defaultAssumptions()));
 
-  async function findRooms(replace: boolean) {
-    if (!fpu) { say("Set the sheet's scale first, so rooms come out in real feet."); return; }
+  /** Read the printed scale, then try the usual house scales until the rooms look like a house. Applies the first that does. */
+  async function searchScale(why: string): Promise<boolean> {
+    const ps = await a.printedScale();
+    const order = [ps?.feetPerPaperInch, 4, 16 / 3, 8, 8 / 3, 2].filter((v, i, l): v is number => v != null && l.indexOf(v) === i);
+    const box0 = planBox[page];
+    for (const f of order) {
+      say(`${why}. Trying ${canonicalScale(f)}…`);
+      const got = await a.detectRooms({ ft: f / 72, ocr: readDrawn, area: box0 && fpu ? { x0: box0.x0 / fpu, y0: box0.y0 / fpu, x1: box0.x1 / fpu, y1: box0.y1 / fpu } : box0 ? undefined : undefined, onStatus: () => {} });
+      if (looksLikeHouse(got)) {
+        a.applyPrintedScale({ text: canonicalScale(f), feetPerPaperInch: f }); makeLayout(got);
+        say(`${why}, so I read ${got.length} rooms at ${canonicalScale(f)}, the first scale that gives a house of believable size. Check it against a known dimension and change the scale if it is wrong.`);
+        return true;
+      }
+    }
+    say(`${why} and none of the usual house scales gave believable rooms. Set the scale from the toolbar, or use Set plan area around the floor plan, then try again.`);
+    return false;
+  }
+
+  async function findRooms(replace: boolean, retried = false) {
     setBusy(true); say("Looking for rooms…");
     try {
+      if (!fpu) { await searchScale("No scale is set"); return; }
+
       const box = planBox[page]; const key = `${page}#${fpu}#${readDrawn}#${JSON.stringify(box ?? null)}#${JSON.stringify(loadPrefs())}`;
       const rooms = detected.current?.key === key ? detected.current.rooms : await a.detectRooms({ ocr: readDrawn, area: box && fpu ? { x0: box.x0 / fpu, y0: box.y0 / fpu, x1: box.x1 / fpu, y1: box.y1 / fpu } : undefined, onStatus: say });
       detected.current = { key, rooms };
@@ -110,6 +137,7 @@ export function useResi(a: ResiArgs) {
       // A wrong scale is the commonest reason for a poor result: rooms come out tiny and almost all are dropped.
       const total = rooms.reduce((t, r) => t + area(r.poly), 0), perInch = fpu * 72;
       const scaleOff = perInch > 0 && (perInch < 0.9 || perInch > 40 || total < 300 || rooms.length < 3);
+      if (scaleOff && replace && !retried) { if (await searchScale(`The scale (${perInch.toFixed(2)} ft per paper inch) gave only ${rooms.length} room${rooms.length === 1 ? "" : "s"}`)) return; return; }
       if (scaleOff) say(`Only ${rooms.length} room${rooms.length === 1 ? "" : "s"} (${Math.round(total)} sq ft) found. The sheet scale may be wrong: it is set to ${perInch.toFixed(2)} ft per paper inch. A 1/4" = 1'-0" plan should read 4. Fix the scale, then Find rooms again.`);
       if (replace) {
         if (layout && layout.devices.some((d) => d.edited) && !confirm("Replace the rooms and rebuild the layout? Devices you added, moved or edited will be lost.")) return;
@@ -268,7 +296,7 @@ export function useResi(a: ResiArgs) {
     <div>
       {!fpu && <p style={{ color: "#b45309" }}>This sheet has no scale yet. Set it first (calibrate on a known dimension, or type the printed scale) so the rooms and cable lengths come out in feet.</p>}
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-        <button className="btn" disabled={busy || !fpu} onClick={() => void findRooms(true)}>{busy ? "Working…" : layout ? "Find rooms again" : "Find rooms on this page"}</button>
+        <button className="btn" disabled={busy} onClick={() => void findRooms(true)}>{busy ? "Working…" : layout ? "Find rooms again" : "Find rooms on this page"}</button>
         <label className="muted" style={{ display: "flex", gap: 4, alignItems: "center", width: "100%" }}><input type="checkbox" checked={readDrawn} onChange={(e) => setReadDrawn(e.target.checked)} />Also read labels drawn as lines (slower, about a minute)</label>
         <button className={`btn${mode.k === "area" ? " on" : ""}`} disabled={!fpu} onClick={() => setMode({ k: "area" })}>{planBox[page] ? "Reset plan area" : "Set plan area"}</button>
         {planBox[page] && <button className="btn" onClick={() => setPlanBox((b) => { const n = { ...b }; delete n[page]; return n; })}>Clear area</button>}

@@ -37,3 +37,17 @@ describe("scale detection", () => {
     expect(sheetInfo(11 * 72, 17 * 72)).toMatchObject({ label: "Tabloid 11 × 17", trusted: false });
   });
 });
+
+import { planScale } from "./scaledetect";
+describe("planScale", () => {
+  it("pairs the floor plan's title with the scale printed beside it, not the detail's", () => {
+    const items = [
+      { str: "KITCHEN DETAIL", x: 1100, y: 300 }, { str: "SCALE: 1/2\" = 1'-0\"", x: 1100, y: 330 },
+      { str: "MAIN FLOOR PLAN", x: 800, y: 880 }, { str: "SCALE: 1/4\" = 1'-0\"", x: 800, y: 910 },
+    ];
+    expect(planScale(items)).toMatchObject({ feetPerPaperInch: 4 });
+  });
+  it("returns null without a plan title", () => {
+    expect(planScale([{ str: "SCALE: 1/4\" = 1'-0\"", x: 1, y: 1 }])).toBeNull();
+  });
+});
