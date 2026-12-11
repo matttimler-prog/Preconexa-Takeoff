@@ -360,6 +360,8 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
   // Alarms: each sleeping room, outside sleeping areas, and CO.
   const bedrooms = rooms.filter((r) => r.type === "bedroom" || r.sleeping);
   for (const r of bedrooms) add(c, r, "smoke", inset(r, centroid(r.poly), 0), "Smoke alarm in each sleeping room, interconnected with the rest.", "IRC R314.3 / NFPA 72");
+  // an office, den or sewing room with a door can be slept in, and designers and inspectors treat it as one: it gets its alarm too
+  for (const r of rooms) if (r.type === "office" && !r.sleeping) add(c, r, "smoke", inset(r, centroid(r.poly), 0), "Smoke alarm in the office or den, which can serve as a bedroom (assumed).", "IRC R314.3 / NFPA 72", { assumed: true });
   // and one on each story, basements included
   // An open basement can be read as several pieces split by its furnace or closet notes, with no wall between them: one alarm covers
   // the pieces that touch, on the biggest. Two units' basements meet only across a foundation wall, which keeps them apart.

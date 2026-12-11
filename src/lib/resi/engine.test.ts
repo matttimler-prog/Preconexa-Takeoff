@@ -210,7 +210,9 @@ describe("ops", () => {
   it("changing a room type regenerates for the new type", () => {
     const l = L();
     const r = applyOps(l, [{ op: "setRoomType", roomId: "bed2", type: "office" }]);
-    expect(r.layout.devices.filter((d) => d.roomId === "bed2" && d.kind === "smoke").length).toBe(0);
+    const smoke = r.layout.devices.filter((d) => d.roomId === "bed2" && d.kind === "smoke");
+    expect(smoke.length).toBe(1);
+    expect(smoke[0].reason).toMatch(/office or den/);
   });
   it("setAssumption validates the panel room", () => {
     expect(setAssumption(defaultAssumptions(), "panelRoomId", "nowhere", rooms()).error).toMatch(/No room/);
