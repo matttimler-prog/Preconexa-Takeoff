@@ -23,7 +23,7 @@ const erode = (m: Uint8Array, w: number, h: number, r: number): Uint8Array => {
 const count = (m: Uint8Array) => { let c = 0; for (let i = 0; i < m.length; i++) if (m[i]) c++; return c; };
 
 /** Words that sit on a plan next to a room name but are not rooms (fixtures, appliances, notes). */
-const NOT_ROOMS = /\b(shower|tub|bathing|toilet|washer|dryer|vanity|lav|sink|range|oven|fridge|refrigerator|dishwasher|archer|acrylic|door|glass|above|raised|portion|attic|access|outline|room above|ceiling|vaulted|truss(es)?|down|up|countertop|pot|filler|island|detail|ref|heights?|wall|floor|dr|mounted|cabinets?|condo|duplex|townhomes?|rough[- ]?in|built[- ]?ins?)\b/i;
+const NOT_ROOMS = /\b(shower|tub|bathing|toilet|washer|dryer|vanity|lav|sink|range|oven|fridge|refrigerator|dishwasher|archer|acrylic|door|glass|above|raised|portion|attic|access|outline|room above|ceiling|vaulted|truss(es)?|down|up|countertop|pot|filler|island|detail|ref|heights?|walls?|floor|dr|mounted|cabinets?|condo|duplex|townhomes?|rough[- ]?in|built[- ]?ins?)\b/i;
 
 /** Group the words of a page into labels: neighbours on one line, or stacked one line under another, belong together. Needs word sizes. */
 /** Dimension strings and notes ride along beside room names ("19'-8", "1/", "$"). Only words, a "1/2", or a short number or #number stay in a label. */
@@ -38,14 +38,15 @@ const keepsInLabel = (str: string) => {
 export function labelClusters(texts: TextBit[]): { str: string; x: number; y: number }[] {
   // a text run can carry a label and its dimension together ("GREAT ROOM 19'-8" x 21'-0""): keep the label's words and drop the rest
   // OCR leaves stray symbols inside words ("ROO™M"); ceiling-height notes ("9'-1" CLG. HT.") sit under room names and are not part of them
-  const t = texts.map((b) => ({ ...b, str: b.str.trim().replace(/[^\x20-\x7E]/g, "").split(/\s+/).filter((w) => keepsInLabel(w) && !/^(clg|ht|ceil|ceiling|hgt)\.?$/i.test(w)).join(" ") })).filter((b) => b.str);
+  const t = texts.map((b) => ({ ...b, chars: b.str.replace(/\s/g, "").length, str: b.str.trim().replace(/[^\x20-\x7E]/g, "").split(/\s+/).filter((w) => keepsInLabel(w) && !/^(clg|ht|ceil|ceiling|hgt)\.?$/i.test(w)).join(" ") })).filter((b) => b.str);
   const n = t.length, parent = t.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   const hOf = (b: TextBit) => b.h ?? 12, wOf = (b: TextBit) => b.w ?? b.str.length * (b.h ?? 12) * 0.6;
   for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
     const a = t[i], b = t[j], h = Math.max(hOf(a), hOf(b));
     // same lettering size. OCR can draw one word's box taller than its letters (a stray mark above it): then the letters' width says it
-    const perChar = (x: TextBit) => wOf(x) / Math.max(1, x.str.replace(/\s/g, "").length);
+    // counted over the whole run as the page drew it: the box is that wide, not just the label words kept from it
+    const perChar = (x: TextBit & { chars: number }) => wOf(x) / Math.max(1, x.chars);
     const sameSize = Math.abs(hOf(a) - hOf(b)) <= h * 0.35 || (a.w !== undefined && b.w !== undefined && Math.min(a.str.length, b.str.length) >= 3 && Math.abs(hOf(a) - hOf(b)) <= h * 0.5 && Math.abs(perChar(a) - perChar(b)) <= 0.2 * Math.max(perChar(a), perChar(b)));
     if (!sameSize) continue;
     const dy = Math.abs(a.y - b.y), dx = Math.abs(a.x - b.x);

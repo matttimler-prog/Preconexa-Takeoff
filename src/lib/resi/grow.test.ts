@@ -46,6 +46,12 @@ describe("labels", () => {
     const c = labelClusters([{ str: "GREAT", x: 3347, y: 1126, w: 142, h: 46 }, { str: "3", x: 3445, y: 1130, w: 14, h: 30 }, { str: "ROOM", x: 3347, y: 1184, w: 129, h: 29 }]).map((x) => x.str);
     expect(c).toEqual(["GREAT ROOM"]);
   });
+  it("keeps a big room name apart from the smaller note lines under it", () => {
+    // Richland foundation: BASEMENT at 16 units over notes at 10 whose dimensions are dropped from the label, not from the box's width
+    const c = labelClusters([{ str: "BASEMENT", x: 911, y: 643, w: 86, h: 16 }, { str: "4\" CONCRETE SLAB", x: 904, y: 662, w: 94, h: 10 },
+      { str: "8\" CONCRETE WALLS 8'", x: 883, y: 673, w: 114, h: 10 }]).map((x) => x.str);
+    expect(c).toContain("BASEMENT");
+  });
   it("ignores fixture and note text", () => {
     const s = roomSeeds([word("SHOWER", 50, 10), word("WASHER", 10, 80), word("PRIMARY", 10, 150), word("BATH", 55, 150), word("W/C", 10, 220)]);
     expect(s.map((x) => x.type).sort()).toEqual(["bath", "halfbath"]);
