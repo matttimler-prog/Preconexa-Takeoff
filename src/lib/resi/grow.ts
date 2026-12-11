@@ -458,5 +458,7 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
     openNames.push({ type: "porch", name: (k?.name ?? "Patio") + " (open, size assumed)", src: sd.text });
   }
   if (open.length) missed = missed.filter((sd) => !(sd.type === "porch" && open.some((r) => inPoly(sd, r.poly))));
-  return { rooms: inferOpenings(regionsToRooms([...regions, ...open], texts, feetPerPx, [...forced, ...openNames], origin)), labelled: g.regions.length, missed };
+  // dirt under a porch on a foundation plan, or where a deck may go some day: its label still holds its space, but it is no room to wire
+  const notRoom = /\bunexcavated\b|\bfuture\s+deck\b/i;
+  return { rooms: inferOpenings(regionsToRooms([...regions, ...open], texts, feetPerPx, [...forced, ...openNames], origin).filter((r) => !notRoom.test(r.name))), labelled: g.regions.length, missed };
 }
