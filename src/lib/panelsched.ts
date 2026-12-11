@@ -4,7 +4,7 @@ import type { TBox } from "./textboxes";
  * Reading engineered panel schedules (the CKT | LOAD DESCRIPTION | TRIP | POLE | A B C | POLE | TRIP | LOAD DESCRIPTION | CKT
  * table that Revit and most engineers print) into circuits, so the breakers and branch circuits can be taken off.
  */
-export type PanelCircuit = { ckt: number; desc: string; trip: number | null; poles: number; spare: boolean; space: boolean };
+export type PanelCircuit = { ckt: number; desc: string; trip: number | null; poles: number; spare: boolean; space: boolean; at?: { x: number; y: number } };
 export type PanelSchedule = { name: string; volts: string | null; mains: string | null; mainsType: string | null; circuits: PanelCircuit[]; at: { x: number; y: number } };
 
 const cx = (b: TBox) => b.x + b.w / 2, cy = (b: TBox) => b.y + b.h / 2;
@@ -42,7 +42,7 @@ function readRows(boxes: TBox[], sides: Side[]): Row[] {
       const tb = row.find((b) => Math.abs(cx(b) - cx(sd.trip)) < Math.max(12, sd.trip.w) && /^\d{1,4}\s*A?$/i.test(b.str.trim()));
       const pb = row.find((b) => Math.abs(cx(b) - cx(sd.pole)) < Math.max(12, sd.pole.w) && /^[123]$/.test(b.str.trim()));
       const trip = tb ? parseInt(tb.str, 10) : null;
-      rows.push({ side, ckt: Number(n.str.trim()), desc, trip, poles: pb ? Number(pb.str.trim()) : trip ? 1 : 0, pRead: !!pb, dash, spare: /\bSPARE\b/i.test(desc), space: /\bSPACE\b/i.test(desc) || (!trip && !desc) });
+      rows.push({ side, at: { x: n.x + n.w / 2, y: n.y + n.h / 2 }, ckt: Number(n.str.trim()), desc, trip, poles: pb ? Number(pb.str.trim()) : trip ? 1 : 0, pRead: !!pb, dash, spare: /\bSPARE\b/i.test(desc), space: /\bSPACE\b/i.test(desc) || (!trip && !desc) });
     }
   });
   return rows;

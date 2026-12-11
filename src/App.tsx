@@ -1302,11 +1302,22 @@ export function App() {
         const head = `Panel ${p.name}${p.volts ? `, ${p.volts}` : ""}${p.mains ? `, ${p.mains}` : ""}${p.mainsType ? ` ${p.mainsType}` : ""}`;
         const text = `${head}. ${p.circuits.length} circuit spaces: ${loaded.length} loaded breakers, ${spares} spares, ${spaces} spaces. Breakers: ${bk || "none read"}. Loads: ${loaded.map((c) => `${c.ckt} ${c.desc || "unnamed"} (${c.trip}A ${c.poles || 1}P)`).join("; ")}`;
         add.push({ id: newId("m"), layerId: r.layerId, kind: "markup", shape: "note", page, label: `Panel ${p.name}`, pts: [{ x: p.at.x - 14, y: p.at.y }], text } as Measurement);
+        // the panelboard itself, counted once, so it prices with the takeoff
+        const pb = `Panelboard${p.mains ? ` ${p.mains}` : ""}${p.mainsType ? ` ${p.mainsType}` : ""}, ${p.circuits.length > 42 ? 84 : p.circuits.length > 30 ? 42 : p.circuits.length > 24 ? 30 : p.circuits.length} circuits`.replace(/\s+/g, " ");
+        const lp = ensureLayer(tk, pb, "#7c3aed", r.layerId); tk = lp.takeoff;
+        add.push({ id: newId("m"), layerId: lp.layerId, kind: "count", shape: "point", page, label: pb, pts: [{ x: p.at.x - 6, y: p.at.y - 6 }], color: "#7c3aed", lineWidth: 2, symbol: { shape: "ring", size: 10 } } as Measurement);
       }
+      // every breaker a count mark on its circuit number, one layer per size, so the breakers price with the takeoff
+      const sizes = new Map<string, { x: number; y: number }[]>();
+      for (const p of panels) for (const c of p.circuits) if (c.trip && !c.space && c.at) { const k = `Breaker ${c.trip}A ${c.poles || 1}-pole`; sizes.set(k, [...(sizes.get(k) ?? []), c.at]); }
+      [...sizes].sort((x, y) => parseInt(x[0].slice(8)) - parseInt(y[0].slice(8)) || x[0].localeCompare(y[0])).forEach(([k, pts], i) => {
+        const col = COLORS[i % COLORS.length]; const lb = ensureLayer(tk, k, col, r.layerId); tk = lb.takeoff;
+        for (const at of pts) add.push({ id: newId("m"), layerId: lb.layerId, kind: "count", shape: "point", page, label: k, pts: [at], color: col, lineWidth: 2, symbol: { shape: "ring", size: 8 } } as Measurement);
+      });
       return finishAuto(tk, add, page);
     });
     const total = panels.reduce((n, p) => n + breakerList(p).reduce((m, b) => m + b.count, 0), 0);
-    say(`Read ${panels.length} panel schedule${panels.length === 1 ? "" : "s"} (${panels.map((p) => p.name).join(", ")}) with ${total} breakers in all. Each panel's breakers and loads are a note on the Panel schedules layer.`);
+    say(`Read ${panels.length} panel schedule${panels.length === 1 ? "" : "s"} (${panels.map((p) => p.name).join(", ")}) with ${total} breakers in all. Every breaker is now a count mark on its circuit number (one layer per size) and each panelboard is counted, so they price with the takeoff; each panel's loads are a note.`);
   };
 
   /** Adds a callout label ("F1220 - 473 ft") with a leader touching each measured length on this page, kept clear of sheet text and of each other. */
