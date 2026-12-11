@@ -1,4 +1,5 @@
 import type { Assumptions, Device, DeviceKind, Layout, Pt, Question, Room, RoomType } from "./types";
+import { isLowerLevel } from "./types";
 import { area, centroid, dist, edgeLen, edgePoint, inset, lerp, pointInPoly, wallRuns } from "./geom";
 import { autoCircuits } from "./circuits";
 
@@ -12,7 +13,7 @@ const isHab = (t: RoomType) => HABITABLE.includes(t);
 export const NO_AFCI: RoomType[] = ["garage", "porch", "bath", "halfbath", "utility", "basement"];
 export const GFCI_ROOMS: RoomType[] = ["bath", "halfbath", "kitchen", "laundry", "garage", "basement", "utility", "porch"];
 
-type Ctx = { a: Assumptions; devices: Device[]; questions: Question[]; notes: string[]; n: Record<string, number> };
+type Ctx = { a: Assumptions; devices: Device[]; questions: Question[]; notes: string[]; n: Record<string, number>; lower?: boolean };
 const nid = (c: Ctx, k: string) => { c.n[k] = (c.n[k] ?? 0) + 1; return `${k}-${c.n[k]}`; };
 
 function add(c: Ctx, r: Room, kind: DeviceKind, at: Pt, reason: string, cite: string, extra: Partial<Device> = {}) {
@@ -107,13 +108,13 @@ function lightsFor(c: Ctx, r: Room) {
     return;
   }
   const cc = centroid(r.poly);
-  const fan = !!c.a.ceilingFans && FAN_ROOMS.includes(r.type) && sf >= 90;
+  const fan = !!c.a.ceilingFans && FAN_ROOMS.includes(r.type) && sf >= 90 && !(c.lower && r.type !== "bedroom"); // basement ceilings are low: no fan in a rec room
   if (fan) add(c, r, "fan-ceiling", cc, "Ceiling fan outlet on a fan-rated box, on its own switch (assumed, as most new-build plans draw them).", "314.27(C)", { assumed: true });
   const cans = !!c.a.canLights && CAN_ROOMS.includes(r.type) && !(r.type === "bedroom" && sf < 250) && !(r.type === "office" && sf < 200);
   if (fan && !cans) return; // the fan's light kit is the room light
   if (r.type === "dining") { add(c, r, "light", cc, "Pendant or chandelier over the table, switched (assumed).", "210.70(A)(1)", { assumed: true }); return; }
   const pantry = r.type === "closet" && /pantry/i.test(r.name);
-  const k = pantry ? Math.max(1, Math.round(sf / 30)) : r.type === "closet" ? 1 : r.type === "basement" ? Math.max(1, Math.round(sf / 200)) : cans ? Math.max(2, Math.round(sf / (CAN_SF[r.type] ?? 55))) : Math.max(1, Math.round(sf / (r.type === "foyer" ? 120 : 130)));
+  const k = pantry ? Math.max(1, Math.round(sf / 30)) : r.type === "closet" ? 1 : r.type === "basement" ? Math.max(1, Math.round(sf / 200)) : cans ? Math.max(2, Math.round(sf / (c.lower && r.type !== "bedroom" ? 110 : CAN_SF[r.type] ?? 55))) : Math.max(1, Math.round(sf / (r.type === "foyer" ? 120 : 130)));
   // with cans through the house, the pantry, laundry and a covered entry get them too (as the contractor takeoffs draw them)
   const smallCan = !!c.a.canLights && (pantry || r.type === "laundry" || (r.type === "porch" && /cover/i.test(r.name)));
   const kind = cans || smallCan || (r.type === "kitchen" && c.a.recessedKitchen) ? "light-recessed" : "light";
@@ -156,7 +157,7 @@ function switches(c: Ctx, r: Room) {
 }
 
 export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; questions: Question[]; notes: string[]; assumptions: Assumptions } {
-  const c: Ctx = { a: { ...a }, devices: [], questions: [], notes: [], n: {} };
+  const c: Ctx = { a: { ...a }, devices: [], questions: [], notes: [], n: {}, lower: isLowerLevel(rooms) };
   const asm = c.a;
   const ext: { room: Room; edge: number; at: Pt }[] = [];
 

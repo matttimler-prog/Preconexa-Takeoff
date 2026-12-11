@@ -1,5 +1,5 @@
 import { dilate, simplify, traceContour, wallMask, type Raster } from "../rasterfill";
-import type { Opening, Pt, Room, RoomType } from "./types";
+import { isEntryLevel, type Opening, type Pt, type Room, type RoomType } from "./types";
 import { area, centroid, edgeLen } from "./geom";
 
 export type Region = { poly: Pt[]; areaPx: number; bbox: { x0: number; y0: number; x1: number; y1: number }; radiusPx: number };
@@ -283,6 +283,8 @@ export function inferOpenings(rooms: Room[]): Room[] {
     const best = cands.find((c) => out[c.porch].poly.some((_, e) => Math.hypot(mid(c.porch, e).x - mid(foyer, c.e).x, mid(c.porch, e).y - mid(foyer, c.e).y) < 8));
     if (best) { f.openings.push(opening(f, best.e, mid(foyer, best.e), 3, "exterior")); doors.add(foyer); }
   }
+  // an upper floor or a basement has no front or back door to guess at (doors onto a drawn patio were placed above)
+  if (!isEntryLevel(out)) return out;
   const front = doors.has(foyer) ? foyer : by(["foyer"])[0] ?? (doors.size ? [...doors][0] : by(["living"])[0] ?? by(["family"])[0]);
   if (front != null && !doors.has(front)) { const e = longest(front)!; out[front].openings.push(opening(out[front], e, mid(front, e), 3, "exterior")); doors.add(front); }
   const rear = by(["kitchen", "dining", "family", "living"]).filter((i) => !doors.has(i))[0];

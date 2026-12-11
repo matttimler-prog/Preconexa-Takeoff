@@ -79,6 +79,11 @@ export type Layout = {
   suppressed: string[];
 };
 
+/** A floor with none of the rooms a house is entered through (kitchen, entry, garage, porch) is an upper floor or a basement: it has no outside doors to infer. */
+export const isEntryLevel = (rooms: Room[]): boolean => rooms.some((r) => ["kitchen", "foyer", "garage", "porch"].includes(r.type));
+/** Below grade: not the entry floor, and it holds the mechanical room or an unfinished basement. */
+export const isLowerLevel = (rooms: Room[]): boolean => !isEntryLevel(rooms) && rooms.some((r) => r.type === "utility" || r.type === "basement");
+
 export const defaultAssumptions = (): Assumptions => ({
   edition: "2023", range: "electric", dryer: "electric", waterHeater: "electric",
   hvac: { condenser: true, furnace: true, heatPumpOrElectricHeat: false },

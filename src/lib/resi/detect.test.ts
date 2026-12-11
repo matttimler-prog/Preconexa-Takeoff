@@ -142,3 +142,17 @@ describe("classify OCR text", () => {
     expect(classify("HEADER")).toBeNull();
   });
 });
+
+describe("floors without an entry", () => {
+  const sq = (id: string, name: string, type: import("./types").RoomType, x: number, w: number) => ({ id, name, type, poly: [{ x, y: 0 }, { x: x + w, y: 0 }, { x: x + w, y: 20 }, { x, y: 20 }], openings: [] });
+  it("a basement or upper floor gets no guessed outside doors", () => {
+    const out = inferOpenings([sq("rec", "Rec Room", "living", 0, 24), sq("mech", "Mechanical", "utility", 24, 16)]);
+    expect(out.some((r) => r.openings.some((o) => o.kind === "exterior"))).toBe(false);
+  });
+  it("a basement rec room gets no ceiling fan and fewer cans than a main-floor living room", () => {
+    const rooms = [sq("rec", "Rec Room", "living", 0, 24), sq("mech", "Mechanical", "utility", 24, 16)];
+    const g = gen2(rooms, { ...da2(), canLights: true, ceilingFans: true });
+    expect(g.devices.some((d) => d.kind === "fan-ceiling")).toBe(false);
+    expect(g.devices.filter((d) => d.kind === "light-recessed").length).toBe(4);
+  });
+});
