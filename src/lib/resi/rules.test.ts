@@ -224,3 +224,15 @@ describe("low voltage", () => {
     expect(g.devices.filter((d) => d.kind === "doorbell").length).toBe(1);
   });
 });
+
+describe("bath and garage lighting", () => {
+  it("a hall bath gets its vanity light and shower can, not a third ceiling light", () => {
+    const g = generate([rect("b", "Bath", "bath", 0, 0, 8, 9, [{ edge: 3, offset: 1, width: 3, kind: "door" }])], defaultAssumptions());
+    const lights = g.devices.filter((d) => d.roomId === "b" && d.kind.startsWith("light"));
+    expect(lights.map((d) => d.kind).sort()).toEqual(["light", "light-recessed"]);
+  });
+  it("a three-car garage gets about one light per 200 sq ft", () => {
+    const g = generate([rect("g", "Garage", "garage", 0, 0, 34, 24, [], { bays: 3 })], defaultAssumptions());
+    expect(g.devices.filter((d) => d.roomId === "g" && d.kind === "light").length).toBe(4);
+  });
+});

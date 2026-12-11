@@ -96,6 +96,8 @@ const CAN_SF: Partial<Record<Room["type"], number>> = { living: 65, family: 65, 
 function lightsFor(c: Ctx, r: Room) {
   const sf = area(r.poly);
   if (r.type === "stairs") return;
+  // a bath under 100 sq ft is lit by its vanity light (and the shower can when it has one), as the takeoffs draw it; a toilet room has its own light
+  if ((r.type === "bath" || r.type === "halfbath") && sf < 100) return;
   if (r.type === "hall") {
     const xs = r.poly.map((p) => p.x), ys = r.poly.map((p) => p.y);
     const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys), len = Math.max(w, h);
@@ -114,7 +116,7 @@ function lightsFor(c: Ctx, r: Room) {
   if (fan && !cans) return; // the fan's light kit is the room light
   if (r.type === "dining") { add(c, r, "light", cc, "Pendant or chandelier over the table, switched (assumed).", "210.70(A)(1)", { assumed: true }); return; }
   const pantry = r.type === "closet" && /pantry/i.test(r.name);
-  const k = pantry ? Math.max(1, Math.round(sf / 30)) : r.type === "closet" ? 1 : r.type === "basement" ? Math.max(1, Math.round(sf / 200)) : cans ? Math.max(2, Math.round(sf / (c.lower && r.type !== "bedroom" ? 110 : CAN_SF[r.type] ?? 55))) : Math.max(1, Math.round(sf / (r.type === "foyer" ? 120 : 130)));
+  const k = pantry ? Math.max(1, Math.round(sf / 30)) : r.type === "closet" ? 1 : r.type === "basement" || r.type === "garage" ? Math.max(1, Math.round(sf / 200)) : cans ? Math.max(2, Math.round(sf / (c.lower && r.type !== "bedroom" ? 110 : CAN_SF[r.type] ?? 55))) : Math.max(1, Math.round(sf / (r.type === "foyer" ? 120 : 130)));
   // with cans through the house, the pantry, laundry and a covered entry get them too (as the contractor takeoffs draw them)
   const smallCan = !!c.a.canLights && (pantry || r.type === "laundry" || (r.type === "porch" && /cover/i.test(r.name)));
   const kind = cans || smallCan || (r.type === "kitchen" && c.a.recessedKitchen) ? "light-recessed" : "light";
