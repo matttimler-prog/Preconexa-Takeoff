@@ -86,6 +86,24 @@ export function inBubble(r: Raster, b: TBox, s: number): boolean {
   return ringInk(r, b, s) < 0.34;
 }
 
+/**
+ * Whether the frame around a run is a box with straight sides and square corners (a fixture tag box) rather than a keynote
+ * oval: rays from the middle of each side of the text find the frame, and there is ink where those sides would meet. An
+ * oval through the same four points passes well inside the corners.
+ */
+export function boxFrame(r: Raster, b: TBox, s: number): boolean {
+  const x0 = b.x * s, y0 = b.y * s, x1 = (b.x + b.w) * s, y1 = (b.y + b.h) * s, H = b.h * s, tol = Math.max(1, 0.1 * H);
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const ray = (x: number, y: number, dx: number, dy: number) => {
+    for (let t = Math.max(1, 0.12 * H); t <= 1.6 * H; t += 0.5) if (inkAt(r, x + dx * t, y + dy * t)) return t;
+    return -1;
+  };
+  const up = ray(cx, y0, 0, -1), dn = ray(cx, y1, 0, 1), lf = ray(x0, cy, -1, 0), rt = ray(x1, cy, 1, 0);
+  if (up < 0 || dn < 0 || lf < 0 || rt < 0) return false;
+  const inkNear = (x: number, y: number) => { for (let dy = -tol; dy <= tol; dy += 0.5) for (let dx = -tol; dx <= tol; dx += 0.5) if (inkAt(r, x + dx, y + dy)) return true; return false; };
+  return inkNear(x0 - lf, y0 - up) && inkNear(x1 + rt, y0 - up) && inkNear(x0 - lf, y1 + dn) && inkNear(x1 + rt, y1 + dn);
+}
+
 export type TagCount = { tag: string; pts: Pt[]; listed: number; bubbled: number };
 
 /**
@@ -100,7 +118,8 @@ export function countTags(boxes: TBox[], tags: string[], raster?: Raster, s = 1)
   boxes.forEach((b, i) => {
     const k = tagOf(b.str, want), c = k ? res.get(k) : undefined; if (!c) return;
     if (listed.has(i)) { c.listed++; return; }
-    runs.push({ b, c, bub: !!raster && inBubble(raster, b, s) });
+    // a tag in a straight-sided box is a fixture tag drawn in a tag box; a slanted run's box is only its bounds, so no test
+    runs.push({ b, c, bub: !!raster && b.rot === undefined && inBubble(raster, b, s) && !boxFrame(raster, b, s) });
   });
   // Keynote numbers are usually set in their own text size. Where one size is mostly bubbled, the whole size is keynotes;
   // where it is mostly not, a stray "bubble" is a fixture tag that happens to sit inside a round fixture symbol.

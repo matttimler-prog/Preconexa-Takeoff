@@ -1,11 +1,11 @@
 // Commercial back-test: env BT_LIB= npx vite-node tools/backtest/com.ts <schedule.pdf|-> <plan.pdf> [truth.json] [page]
 // Reads fixture tags from the schedule sheet (or guesses them from the plan), counts them on the plan from the PDF text, compares to truth.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
-import { sideTextBoxes, textBoxes, type TBox, type TextItem } from "../../src/lib/textboxes";
+import { sideTextBoxes, textBoxes, tiltedTextBoxes, type TBox, type TextItem } from "../../src/lib/textboxes";
 import { guessTags } from "../../src/lib/textauto";
 import { countTags, discoverTags, inBubble, ringInk } from "../../src/lib/tagcount";
 
@@ -13,11 +13,11 @@ async function boxesOf(file: string, pg = 1) {
   const doc = await pdfjs.getDocument({ data: new Uint8Array(readFileSync(file)), isEvalSupported: false, useSystemFonts: false, verbosity: 0 }).promise;
   const p = await doc.getPage(pg); const vp = p.getViewport({ scale: 1 });
   const items = (await p.getTextContent()).items as TextItem[];
-  return { boxes: textBoxes(items, vp.transform as number[]), side: sideTextBoxes(items, vp.transform as number[]), w: vp.width, h: vp.height };
+  return { boxes: textBoxes(items, vp.transform as number[]), side: [...sideTextBoxes(items, vp.transform as number[]), ...tiltedTextBoxes(items, vp.transform as number[])], w: vp.width, h: vp.height };
 }
 function raster(file: string, pg: number, dpi: number) {
-  const d = mkdtempSync(join(tmpdir(), "com")); execFileSync("pdftoppm", ["-r", String(dpi), "-f", String(pg), "-l", String(pg), "-singlefile", file, join(d, "p")], { stdio: "ignore" });
-  const b = readFileSync(join(d, "p.ppm")); let p = 0; const tok = () => { while (b[p]! <= 32) p++; let s = ""; while (b[p]! > 32) s += String.fromCharCode(b[p++]!); return s; };
+  const d = mkdtempSync(join(tmpdir(), "com")); execFileSync("pdftoppm", ["-hide-annotations", "-r", String(dpi), "-f", String(pg), "-l", String(pg), "-singlefile", file, join(d, "p")], { stdio: "ignore" });
+  const b = readFileSync(join(d, "p.ppm")); rmSync(d, { recursive: true, force: true }); let p = 0; const tok = () => { while (b[p]! <= 32) p++; let s = ""; while (b[p]! > 32) s += String.fromCharCode(b[p++]!); return s; };
   tok(); const w = +tok(), h = +tok(); tok(); p++;
   const data = new Uint8ClampedArray(w * h * 4); for (let i = 0; i < w * h; i++) { data[i * 4] = b[p + i * 3]!; data[i * 4 + 1] = b[p + i * 3 + 1]!; data[i * 4 + 2] = b[p + i * 3 + 2]!; data[i * 4 + 3] = 255; }
   return { w, h, data };

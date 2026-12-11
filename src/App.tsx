@@ -198,6 +198,7 @@ export function App() {
   const pdfBytes = useRef<Uint8Array | null>(null);
   const boxCache = useRef(new Map<number, TBox[]>());
   const sideCache = useRef(new Map<number, TBox[]>()); // sideways text: names rooms with no label, and fixture tags on turned sheets
+  const tiltCache = useRef(new Map<number, TBox[]>()); // text at a slant: fixture tags in a wing drawn at an angle
   const imgIn = useRef<HTMLInputElement>(null);
   const imgAt = useRef<Pt | null>(null);
   const imgDef = useRef<ToolDef | null>(null);
@@ -256,7 +257,7 @@ export function App() {
   };
   /** Open a print from its bytes. `over` replaces whatever takeoff was saved for it (a reopen from Preconexa). */
   const openBytes = async (name: string, size: number, buf: ArrayBuffer, over: { takeoff: Takeoff; job: JobLink | null } | null = null) => {
-    pdfBytes.current = new Uint8Array(buf.slice(0)); boxCache.current.clear(); setHits([]); setSearched("");
+    pdfBytes.current = new Uint8Array(buf.slice(0)); boxCache.current.clear(); sideCache.current.clear(); tiltCache.current.clear(); setHits([]); setSearched("");
     const d = await pdfjs.getDocument({ data: buf }).promise;
     const key = keyFor(name, size);
     const rec = await loadSaved(key);
@@ -514,7 +515,7 @@ export function App() {
     const items = tc.items.filter((i) => "str" in i) as unknown as TextItem[];
     const vt = p.getViewport({ scale: 1 }).transform as number[];
     const b = textBoxes(items, vt);
-    sideCache.current.set(pg, sideTextBoxes(items, vt));
+    sideCache.current.set(pg, sideTextBoxes(items, vt)); tiltCache.current.set(pg, tiltedTextBoxes(items, vt));
     boxCache.current.set(pg, b); return b;
   };
   const commitTextMark = async (def: ToolDef, pts: Pt[]) => {
@@ -565,13 +566,14 @@ export function App() {
     const u = safeUrl(r.url); if (u) window.open(u, "_blank", "noopener,noreferrer");
   };
 
-  const renderRaster = async (pg: number): Promise<{ raster: Raster; s: number; canvas: HTMLCanvasElement; pw: number; ph: number }> => {
+  const renderRaster = async (pg: number, bare = false): Promise<{ raster: Raster; s: number; canvas: HTMLCanvasElement; pw: number; ph: number }> => {
     const p = await doc!.getPage(pg), base = p.getViewport({ scale: 1 });
     const s = Math.min(3, 3200 / Math.max(base.width, base.height)), vp = p.getViewport({ scale: s });
     const c = document.createElement("canvas"); c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
     const cx = c.getContext("2d"); if (!cx) throw new Error("no canvas");
     cx.fillStyle = "#fff"; cx.fillRect(0, 0, c.width, c.height);
-    await p.render({ canvasContext: cx, viewport: vp }).promise;
+    // bare: the sheet's own drawing, without markups already on the PDF
+    await p.render({ canvasContext: cx, viewport: vp, ...(bare ? { annotationMode: pdfjs.AnnotationMode.DISABLE } : {}) }).promise;
     const im = cx.getImageData(0, 0, c.width, c.height);
     return { raster: { w: im.width, h: im.height, data: im.data }, s, canvas: c, pw: base.width, ph: base.height };
   };
@@ -1196,7 +1198,7 @@ export function App() {
         // schedule drawn as linework (no text): suggest the short codes that repeat on the plan sheets
         const n = new Map<string, number>();
         for (let pg = 1; pg <= pageCount; pg++) {
-          try { const b = await pageBoxes(pg); if (looksLikeScheduleSheet(b)) continue; for (const [k, c] of tagFrequencies([...b, ...(sideCache.current.get(pg) ?? [])])) n.set(k, (n.get(k) ?? 0) + c); } catch { /* no text */ }
+          try { const b = await pageBoxes(pg); if (looksLikeScheduleSheet(b)) continue; for (const [k, c] of tagFrequencies([...b, ...(sideCache.current.get(pg) ?? []), ...(tiltCache.current.get(pg) ?? [])])) n.set(k, (n.get(k) ?? 0) + c); } catch { /* no text */ }
         }
         guess = [...n].filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, 60); fromPlan = guess.length > 0;
       }
@@ -1209,11 +1211,11 @@ export function App() {
         let boxes: TBox[] = []; try { boxes = await pageBoxes(pg); } catch { continue; }
         if (boxes.length) anyText = true;
         if (looksLikeScheduleSheet(boxes)) { skippedSheets++; continue; }
-        const all = [...boxes, ...(sideCache.current.get(pg) ?? [])];
+        const all = [...boxes, ...(sideCache.current.get(pg) ?? []), ...(tiltCache.current.get(pg) ?? [])];
         const want = new Set(tags);
         if (!all.some((b) => want.has(b.str.trim().toUpperCase()))) continue;
         // render the sheet so tags inside keynote bubbles can be told apart from fixture tags
-        let rs: { raster: Raster; s: number } | undefined; try { rs = await renderRaster(pg); } catch { /* count from text alone */ }
+        let rs: { raster: Raster; s: number } | undefined; try { rs = await renderRaster(pg, true); } catch { /* count from text alone */ }
         for (const c of countTags(all, tags, rs?.raster, rs?.s ?? 1)) {
           leftOut.listed += c.listed; leftOut.bubbled += c.bubbled;
           if (c.pts.length) found.set(c.tag, [...(found.get(c.tag) ?? []), { page: pg, pts: c.pts }]);

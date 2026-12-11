@@ -3,7 +3,8 @@ import { mulM } from "./pdfgeom";
 /** A text run from pdf.js getTextContent(). */
 export type TextItem = { str: string; transform: number[]; width: number; height?: number };
 export type Rect = { x: number; y: number; w: number; h: number };
-export type TBox = Rect & { str: string };
+/** A text run's box. rot is set (radians) for a run set at a slant, whose box is only its axis-aligned bounds. */
+export type TBox = Rect & { str: string; rot?: number };
 
 /** Boxes (page units, y down) for each text run, using the viewport transform at scale 1. Rotated or vertical text is skipped. */
 export function textBoxes(items: TextItem[], vt: number[]): TBox[] {
@@ -32,17 +33,42 @@ export function sideTextBoxes(items: TextItem[], vt: number[]): TBox[] {
   return out;
 }
 
+/**
+ * Joins runs that continue one another on the same slanted line (a PDF often splits "LF-3" into "LF", "-" and "3").
+ * Level text is left alone: textBoxes and the readers built on it already deal with split level runs.
+ */
+export function joinSlantedRuns(items: TextItem[]): TextItem[] {
+  const out: TextItem[] = [];
+  for (const it of items) {
+    // blank runs (spacing) are dropped: one stretched across a gap would chain separate tags together
+    if (!it.str || !it.str.trim()) continue;
+    const prev = out[out.length - 1], t = it.transform, q = prev?.transform;
+    if (prev && t && q && t.length >= 6 && q.length >= 6 && Math.abs(q[1]!) > 1e-6 && Math.abs(q[0]!) > 1e-6) {
+      const adv = Math.hypot(q[0]!, q[1]!), fs = Math.hypot(q[2]!, q[3]!);
+      const same = [0, 1, 2, 3].every((i) => Math.abs(t[i]! - q[i]!) <= 0.02 * adv);
+      const ux = q[0]! / adv, uy = q[1]! / adv, dx = t[4]! - q[4]!, dy = t[5]! - q[5]!;
+      const along = dx * ux + dy * uy - prev.width, across = Math.abs(-dx * uy + dy * ux);
+      if (same && across < 0.2 * fs && along > -0.3 * fs && along < 0.6 * fs) {
+        out[out.length - 1] = { ...prev, str: prev.str + (along > 0.2 * fs ? " " : "") + it.str, width: dx * ux + dy * uy + it.width };
+        continue;
+      }
+    }
+    out.push(it);
+  }
+  return out;
+}
+
 /** Boxes for text set at a slant (neither level nor sideways), like GFI written along an angled wall. Axis-aligned bounds. */
 export function tiltedTextBoxes(items: TextItem[], vt: number[]): TBox[] {
   const out: TBox[] = [], sx = Math.hypot(vt[0], vt[1]);
-  for (const it of items) {
+  for (const it of joinSlantedRuns(items)) {
     if (!it.str || !it.str.trim() || !it.transform || it.transform.length < 6) continue;
     const m = mulM(vt, it.transform), adv = Math.hypot(m[0], m[1]), fh = Math.hypot(m[2], m[3]);
     if (!(adv > 0) || !(fh > 0) || Math.abs(m[1]) <= Math.abs(m[0]) * 0.2 || Math.abs(m[0]) <= Math.abs(m[1]) * 0.2) continue;
     const len = Math.max(0, it.width * sx), ax = (m[0] / adv) * len, ay = (m[1] / adv) * len, ux = m[2] * 0.82, uy = m[3] * 0.82;
     const xs = [m[4], m[4] + ax, m[4] + ux, m[4] + ax + ux], ys = [m[5], m[5] + ay, m[5] + uy, m[5] + ay + uy];
     const x0 = Math.min(...xs), y0 = Math.min(...ys);
-    out.push({ x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0, str: it.str });
+    out.push({ x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0, str: it.str, rot: Math.atan2(m[1], m[0]) });
   }
   return out;
 }

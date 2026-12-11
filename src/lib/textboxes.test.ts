@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boxesInRect, findUrls, lineRects, parseLinkTarget, safeUrl, searchBoxes, sideTextBoxes, textBoxes, tiltedTextBoxes } from "./textboxes";
+import { boxesInRect, findUrls, lineRects, parseLinkTarget, safeUrl, searchBoxes, sideTextBoxes, textBoxes, tiltedTextBoxes, joinSlantedRuns } from "./textboxes";
 
 const VT = [1, 0, 0, -1, 0, 792]; // PDF y-up to page y-down
 const item = (str: string, x: number, y: number, w: number, fs = 10) => ({ str, transform: [fs, 0, 0, fs, x, y], width: w });
@@ -56,5 +56,14 @@ describe("tiltedTextBoxes", () => {
     const b = tiltedTextBoxes([slant, { str: "level", transform: [10, 0, 0, 10, 0, 0], width: 20 }, { str: "up", transform: [0, 10, -10, 0, 50, 50], width: 20 }], VT);
     expect(b.map((x) => x.str)).toEqual(["GFI"]);
     expect(b[0]!.w).toBeGreaterThan(0); expect(b[0]!.h).toBeGreaterThan(0);
+  });
+});
+
+describe("joinSlantedRuns", () => {
+  const T = (str: string, x: number, y: number, width: number) => ({ str, transform: [9.16, 2.62, -2.63, 9.16, x, y], width });
+  it("joins a slanted tag split into pieces, keeps separate tags apart and leaves level text alone", () => {
+    const r = joinSlantedRuns([T("LF", 378.48, 455.88, 10.68), T("-", 388.8, 458.88, 2.97), T("3", 391.66, 459.7, 5.3), T(" ", 397, 461, 60), T("LF", 449.28, 476.16, 10.68),
+      { str: "A", transform: [10, 0, 0, 10, 0, 0], width: 6 }, { str: "B", transform: [10, 0, 0, 10, 6, 0], width: 6 }]);
+    expect(r.map((x) => x.str)).toEqual(["LF-3", "LF", "A", "B"]);
   });
 });

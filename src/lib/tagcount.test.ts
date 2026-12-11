@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Raster } from "./rasterfill";
 import type { TBox } from "./textboxes";
-import { countTags, discoverTags, inBubble, listedTagRuns } from "./tagcount";
+import { boxFrame, countTags, discoverTags, inBubble, listedTagRuns } from "./tagcount";
 
 const box = (str: string, x: number, y: number, w = 15, h = 10): TBox => ({ str, x, y, w, h });
 const blank = (w: number, h: number): Raster => ({ w, h, data: new Uint8ClampedArray(w * h * 4).fill(255) });
@@ -70,5 +70,16 @@ describe("zoned tags", () => {
   it("suggests the type, not each zone", () => {
     const boxes = [box("A-H", 10, 10), box("A-C", 60, 80), box("OC2-E", 160, 60), box("OC2-A", 300, 300)];
     expect(discoverTags(boxes).sort()).toEqual(["A", "OC2"]);
+  });
+});
+
+describe("boxFrame", () => {
+  const rect = (r: Raster, x0: number, y0: number, x1: number, y1: number) => { for (let x = x0; x <= x1; x++) { dot(r, x, y0); dot(r, x, y1); } for (let y = y0; y <= y1; y++) { dot(r, x0, y); dot(r, x1, y); } };
+  it("tells a tag box from an oval keynote bubble", () => {
+    const b = box("LF-1", 40, 40, 20, 10);
+    const r1 = blank(120, 100); rect(r1, 36, 36, 64, 54);
+    expect(boxFrame(r1, b, 1)).toBe(true);
+    const r2 = blank(120, 100); oval(r2, 50, 45, 15, 8);
+    expect(boxFrame(r2, b, 1)).toBe(false);
   });
 });
