@@ -57,6 +57,7 @@ import { guessTags, looksLikeScheduleSheet } from "./lib/textauto";
 import { countTags, tagFrequencies } from "./lib/tagcount";
 import { groupName, roundSymbols } from "./lib/vecsyms";
 import { feederText, perFoot, readOneLine } from "./lib/oneline";
+import { breakerList, readPanelSchedules } from "./lib/panelsched";
 import { isCountable, parseLegend, shortName, type LegendEntry } from "./lib/legendsyms";
 import { attachLabels, circuitSummary, panelSpots } from "./lib/devlabels";
 import { proposeRuns } from "./lib/autopipe";
@@ -1284,6 +1285,30 @@ export function App() {
     say(`Read ${rows.length} breaker${rows.length === 1 ? "" : "s"} (${named} with a named load) and ${feeders.length} feeder callout${feeders.length === 1 ? "" : "s"}. Each is a note on the One-line layer; measure the feeder runs on the plan for their lengths.`);
   };
 
+  /** Reads each panel schedule on the sheet into a note: panel name, ratings, the breakers to buy and the loaded circuits. */
+  const panelScheds = async () => {
+    if (!doc) return;
+    let boxes: TBox[] = []; try { boxes = await pageBoxes(page); } catch { /* no text */ }
+    if (!boxes.length) { say("This sheet has no text to read (it's a scan). Use the OCR command first."); return; }
+    const panels = readPanelSchedules(boxes);
+    if (!panels.length) { say("No panel schedule tables (CKT, trip and pole columns) were found on this sheet."); return; }
+    apply((x) => {
+      let tk = x; const add: Measurement[] = [];
+      const r = ensureLayer(tk, "Panel schedules", "#a855f7"); tk = r.takeoff;
+      for (const p of panels) {
+        const loaded = p.circuits.filter((c) => c.trip && !c.space && !c.spare);
+        const spares = p.circuits.filter((c) => c.spare && c.trip).length, spaces = p.circuits.filter((c) => c.space).length;
+        const bk = breakerList(p).map((b) => `${b.count} x ${b.size}`).join(", ");
+        const head = `Panel ${p.name}${p.volts ? `, ${p.volts}` : ""}${p.mains ? `, ${p.mains}` : ""}${p.mainsType ? ` ${p.mainsType}` : ""}`;
+        const text = `${head}. ${p.circuits.length} circuit spaces: ${loaded.length} loaded breakers, ${spares} spares, ${spaces} spaces. Breakers: ${bk || "none read"}. Loads: ${loaded.map((c) => `${c.ckt} ${c.desc || "unnamed"} (${c.trip}A ${c.poles || 1}P)`).join("; ")}`;
+        add.push({ id: newId("m"), layerId: r.layerId, kind: "markup", shape: "note", page, label: `Panel ${p.name}`, pts: [{ x: p.at.x - 14, y: p.at.y }], text } as Measurement);
+      }
+      return finishAuto(tk, add, page);
+    });
+    const total = panels.reduce((n, p) => n + breakerList(p).reduce((m, b) => m + b.count, 0), 0);
+    say(`Read ${panels.length} panel schedule${panels.length === 1 ? "" : "s"} (${panels.map((p) => p.name).join(", ")}) with ${total} breakers in all. Each panel's breakers and loads are a note on the Panel schedules layer.`);
+  };
+
   /** Adds a callout label ("F1220 - 473 ft") with a leader touching each measured length on this page, kept clear of sheet text and of each other. */
   const idLabels = async () => {
     if (!doc) return;
@@ -1474,6 +1499,7 @@ export function App() {
       case "autotags": void autoTags(); break;
       case "roundsyms": void roundSyms(); break;
       case "oneline": void oneLine(); break;
+      case "panels": void panelScheds(); break;
       case "idlabels": void idLabels(); break;
       case "autotakeoff": setRightTab("autotk"); break;
       case "resi": setRightTab("resi"); break;
@@ -1649,6 +1675,7 @@ export function App() {
       { label: "Auto-count tags from the sheet text…", disabled: !doc || busy, onClick: () => run("autotags") },
       { label: "Count round symbols on this sheet", disabled: !doc || busy, onClick: () => run("roundsyms") },
       { label: "Read the one-line on this sheet (breakers, feeders, loads)", disabled: !doc || busy, onClick: () => run("oneline") },
+      { label: "Read the panel schedules on this sheet (breakers and circuits)", disabled: !doc || busy, onClick: () => run("panels") },
       { label: "Label measured runs with IDs and lengths (this sheet)", disabled: !doc || busy, onClick: () => run("idlabels") },
       { label: "Project pipe footage", disabled: !doc, onClick: () => setRightTab("pipe") },
       { label: "Import markups already in this PDF", disabled: !doc || busy, onClick: () => run("import:annots") },
@@ -1718,7 +1745,7 @@ export function App() {
     { id: "xpc", label: "Send to Preconexa", run: () => run("export:preconexa") },
     { id: "xpf", label: "Save Preconexa file (JSON)", run: () => run("export:preconexa-file") },
     { id: "ocr", label: "Read this scanned sheet (OCR)", run: () => run("ocr:page") },
-    { id: "autotakeoff", label: "Auto takeoff: legend symbols, circuits, runs and specs", run: () => run("autotakeoff") }, { id: "resi", label: "Residential layout: rooms, devices, circuits, panel", run: () => run("resi") }, { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "roundsyms", label: "Count round symbols on this sheet (receptacles, J-boxes, rough-ins)", run: () => run("roundsyms") }, { id: "oneline", label: "Read the one-line: breakers, feeders and loads", run: () => run("oneline") }, { id: "idlabels", label: "Label measured runs with IDs and lengths", run: () => run("idlabels") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
+    { id: "autotakeoff", label: "Auto takeoff: legend symbols, circuits, runs and specs", run: () => run("autotakeoff") }, { id: "resi", label: "Residential layout: rooms, devices, circuits, panel", run: () => run("resi") }, { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "roundsyms", label: "Count round symbols on this sheet (receptacles, J-boxes, rough-ins)", run: () => run("roundsyms") }, { id: "oneline", label: "Read the one-line: breakers, feeders and loads", run: () => run("oneline") }, { id: "panels", label: "Read panel schedules: breakers and circuits", run: () => run("panels") }, { id: "idlabels", label: "Label measured runs with IDs and lengths", run: () => run("idlabels") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
     { id: "cp", label: "Copy selected markups to other pages (same spot)", run: () => run("copy:pages") }, { id: "cmp", label: "Compare with an older revision", run: () => run("compare:open") },
     { id: "ext", label: "Extract pages to a new PDF", run: () => run("doc:extract") }, { id: "dpg", label: "Delete pages (new PDF)", run: () => run("doc:delete") }, { id: "rot", label: "Rotate pages (new PDF)", run: () => run("doc:rotate") },
     { id: "mrg", label: "Merge another PDF", run: () => run("doc:merge") }, { id: "hdr", label: "Add header / footer / page numbers", run: () => run("doc:stamp") },

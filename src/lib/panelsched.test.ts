@@ -1,0 +1,40 @@
+import { describe, expect, it } from "vitest";
+import { breakerList, readPanelSchedules, splitWords } from "./panelsched";
+import type { TBox } from "./textboxes";
+
+const b = (str: string, x: number, y: number, w = 20): TBox => ({ str, x, y, w, h: 10 });
+
+describe("splitWords", () => {
+  it("places each word of a merged header cell by its characters", () => {
+    const w = splitWords(b("Amps Poles Notes", 0, 0, 160));
+    expect(w.map((x) => [x.str, Math.round(x.x)])).toEqual([["Amps", 0], ["Poles", 50], ["Notes", 110]]);
+  });
+});
+
+describe("readPanelSchedules", () => {
+  it("reads a one-line heading table with both circuit columns", () => {
+    const boxes = [
+      b("PANEL: D2", 100, 10, 60), b("VOLTS:", 100, 30, 30), b("208Y/120", 135, 30, 40),
+      b("CKT", 100, 60), b("LOAD DESCRIPTION", 130, 60, 80), b("TRIP", 230, 60), b("POLE", 260, 60), b("A", 300, 60, 8), b("B", 320, 60, 8),
+      b("POLE", 350, 60), b("TRIP", 380, 60), b("LOAD DESCRIPTION", 410, 60, 80), b("CKT", 510, 60),
+      b("1", 105, 75, 6), b("FRYER", 130, 75, 30), b("50", 232, 75, 10), b("3", 265, 75, 6), b("3", 355, 75, 6), b("20", 382, 75, 10), b("SPARE", 410, 75, 30), b("2", 515, 75, 6),
+      b("3", 105, 89, 6), b("SPACE", 130, 89, 30), b("1", 355, 89, 6), b("20", 382, 89, 10), b("LIGHTS", 410, 89, 30), b("4", 515, 89, 6),
+    ];
+    const [p] = readPanelSchedules(boxes);
+    expect(p!.name).toBe("D2"); expect(p!.volts).toBe("208Y/120");
+    expect(p!.circuits.map((c) => [c.ckt, c.trip, c.poles, c.desc])).toEqual([[1, 50, 3, "FRYER"], [2, 20, 3, "SPARE"], [3, null, 0, "SPACE"], [4, 20, 1, "LIGHTS"]]);
+    expect(breakerList(p!)).toEqual([{ size: "20A 1P", count: 1 }, { size: "20A 3P", count: 1 }, { size: "50A 3P", count: 1 }]);
+  });
+  it("reads a two-line heading (Trip over Amps, merged Poles cell) and a title split from its name", () => {
+    const boxes = [
+      b("Lighting and Appliance Panelboard:", 100, 0, 200), b("MDP", 320, 0, 30), b("Bus Rating:", 400, 20, 50), b("800 A", 455, 20, 25),
+      b("Trip", 260, 50), b("Trip", 560, 50),
+      b("CKT", 100, 61), b("Circuit Description", 130, 61, 90), b("Amps Poles Notes", 256, 61, 80), b("A", 380, 61, 6),
+      b("Notes Poles", 500, 61, 55), b("Amps", 558, 61, 25), b("Circuit Description", 600, 61, 90), b("CKT", 720, 61),
+      b("1", 105, 76, 6), b("WASH BAY", 130, 76, 40), b("20", 262, 76, 10), b("1", 290, 76, 6), b("1", 540, 76, 6), b("125", 562, 76, 15), b("PANEL BP1", 600, 76, 40), b("2", 725, 76, 6),
+    ];
+    const [p] = readPanelSchedules(boxes);
+    expect(p!.name).toBe("MDP"); expect(p!.mains).toBe("800 A");
+    expect(p!.circuits.map((c) => [c.ckt, c.trip, c.poles, c.desc])).toEqual([[1, 20, 1, "WASH BAY"], [2, 125, 1, "PANEL BP1"]]);
+  });
+});
