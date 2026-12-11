@@ -265,8 +265,9 @@ export function inferOpenings(rooms: Room[]): Room[] {
     const r = out[i];
     if (NO_DOOR.includes(r.type) || r.openings.some((o) => (o.kind === "door" || o.kind === "opening") && !o.toCloset)) continue;
     let best: { e: number; j: number; d: number; m: Pt } | undefined;
+    // a ragged outline is all short pieces: any piece of a foot or more
     for (let e = 0; e < r.poly.length; e++) {
-      if (edgeLen(r, e) < 2.5) continue;
+      if (edgeLen(r, e) < 1) continue;
       const a = r.poly[e], b = r.poly[(e + 1) % r.poly.length], m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       for (let j = 0; j < out.length; j++) {
         if (j === i || NO_DOOR.includes(out[j].type) && out[j].type !== "stairs") continue;
@@ -296,8 +297,10 @@ export function inferOpenings(rooms: Room[]): Room[] {
     if (doors.size >= 2) break;
   }
   // the entry always gets the front door. One drawn with a ragged outline may not line up with the porch wall: use its edge nearest a free porch
-  const foyer = out.findIndex((r) => r.type === "foyer");
-  if (foyer >= 0 && !doors.has(foyer)) {
+  // (each entry of a duplex or a row of townhomes has its own)
+  const foyers = out.map((r, i) => (r.type === "foyer" ? i : -1)).filter((i) => i >= 0);
+  const foyer = foyers[0] ?? -1;
+  for (const foyer of foyers) if (!doors.has(foyer)) {
     const f = out[foyer];
     const cands = out.map((r, i) => i).filter((i) => out[i].type === "porch" && !porchUsed.has(i)).flatMap((porch) => {
       const pc = centroid(out[porch].poly);
