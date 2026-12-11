@@ -2,6 +2,7 @@ import { dilate, simplify, traceContour, wallMask, type Raster } from "../raster
 import { classify, detectRegions, inferOpenings, regionsToRooms, roomsFromPlan, type Region, type TextBit } from "./detect";
 import { normLabel, type LabelPrefs } from "./labelmemory";
 import type { Pt, Room, RoomType } from "./types";
+import { area } from "./geom";
 
 /**
  * Label-anchored room finding. A room label on the plan ("KITCHEN", "PRIMARY BEDROOM") says a room is there and roughly where, so every label
@@ -22,7 +23,7 @@ const erode = (m: Uint8Array, w: number, h: number, r: number): Uint8Array => {
 const count = (m: Uint8Array) => { let c = 0; for (let i = 0; i < m.length; i++) if (m[i]) c++; return c; };
 
 /** Words that sit on a plan next to a room name but are not rooms (fixtures, appliances, notes). */
-const NOT_ROOMS = /\b(shower|tub|bathing|toilet|washer|dryer|vanity|lav|sink|range|oven|fridge|refrigerator|dishwasher|archer|acrylic|door|glass|above|raised|portion|attic|access|outline|room above|ceiling|vaulted|truss(es)?|down|up|countertop|pot|filler|island|detail|ref|heights?|wall|floor|dr|mounted|cabinets?|condo|duplex|townhomes?)\b/i;
+const NOT_ROOMS = /\b(shower|tub|bathing|toilet|washer|dryer|vanity|lav|sink|range|oven|fridge|refrigerator|dishwasher|archer|acrylic|door|glass|above|raised|portion|attic|access|outline|room above|ceiling|vaulted|truss(es)?|down|up|countertop|pot|filler|island|detail|ref|heights?|wall|floor|dr|mounted|cabinets?|condo|duplex|townhomes?|rough[- ]?in)\b/i;
 
 /** Group the words of a page into labels: neighbours on one line, or stacked one line under another, belong together. Needs word sizes. */
 /** Dimension strings and notes ride along beside room names ("19'-8", "1/", "$"). Only words, a "1/2", or a short number or #number stay in a label. */
@@ -324,7 +325,19 @@ export function planArea(texts: TextBit[], marginPu: number, linkPu: number): { 
   const parent = seeds.map((_, i) => i); const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   for (let i = 0; i < seeds.length; i++) for (let j = i + 1; j < seeds.length; j++) if (Math.hypot(seeds[i].x - seeds[j].x, seeds[i].y - seeds[j].y) < linkPu) parent[find(i)] = find(j);
   const groups = new Map<number, Seed[]>(); seeds.forEach((s, i) => { const r = find(i); (groups.get(r) ?? groups.set(r, []).get(r)!).push(s); });
-  const best = [...groups.values()].sort((a, b) => b.length - a.length)[0];
+  const sorted = [...groups.values()].sort((a, b) => b.length - a.length);
+  let best = sorted[0];
+  // a duplex or condo drawn side by side: each unit's labels make a group of their own, and each has its own kitchen (or, on the
+  // foundation plan, its own basement). Another group that repeats that room close by is the next unit, not a second drawing; a sheet
+  // with two floors of one house side by side repeats neither.
+  const box = (g: Seed[]) => ({ x0: Math.min(...g.map((s) => s.x)), y0: Math.min(...g.map((s) => s.y)), x1: Math.max(...g.map((s) => s.x)), y1: Math.max(...g.map((s) => s.y)) });
+  const unitRoom = (g: Seed[]) => g.some((s) => s.type === "kitchen") ? "kitchen" : g.some((s) => s.type === "basement") ? "basement" : null;
+  const key = unitRoom(best);
+  if (key) for (const g of sorted.slice(1)) {
+    if (g.length < 2 || unitRoom(g) !== key || g.length < best.length * 0.3) continue;
+    const a = box(best), b = box(g), gap = Math.hypot(Math.max(0, b.x0 - a.x1, a.x0 - b.x1), Math.max(0, b.y0 - a.y1, a.y0 - b.y1));
+    if (gap < linkPu * 2.5) best = [...best, ...g];
+  }
   // two or fewer labels (a foundation plan) say little about where the drawing ends: look further out from them
   if (best.length < 3) marginPu *= 2.5;
   return { x0: Math.min(...best.map((s) => s.x)) - marginPu, y0: Math.min(...best.map((s) => s.y)) - marginPu, x1: Math.max(...best.map((s) => s.x)) + marginPu, y1: Math.max(...best.map((s) => s.y)) + marginPu };
@@ -384,7 +397,7 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
       // except a porch tucked into a corner of the house: square enough, open to the outside on a side, porch-sized
       if (tot && out > 0.5 * tot && !(sqft(r) >= 30 && sqft(r) <= 300 && Math.min(bw, bh) >= px(4) && fill >= 0.6 && openShare(r) >= 0.2)) return false; }
     // a foundation plan's unexcavated parts (the slab under a porch or garage, with its wall and footing notes) are not rooms
-    if (texts.some((t) => /\b(foundation|unexcavated|footings?)\b/i.test(t.str) && inPoly({ x: t.x, y: t.y }, r.poly))) return false;
+    if (texts.some((t) => /\b(foundation|unexcavated|unex|footings?)\b/i.test(t.str) && inPoly({ x: t.x, y: t.y }, r.poly))) return false;
     return sqft(r) <= 300 ? Math.min(bw, bh) >= px(2.2) && fill >= 0.55 : Math.min(bw, bh) >= px(8) && fill >= 0.35; });
   // a bath is often drawn as several pieces (the shower, the vanity, the space by the door) split only by the thin lines of the shower,
   // the counter and the door swing. Small unlabeled pieces that meet a labeled bath across a thin line, not a wall, are part of it.
@@ -465,5 +478,9 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   if (open.length) missed = missed.filter((sd) => !(sd.type === "porch" && open.some((r) => inPoly(sd, r.poly))));
   // dirt under a porch on a foundation plan, or where a deck may go some day: its label still holds its space, but it is no room to wire
   const notRoom = /\bunexcavated\b|\bfuture\s+deck\b/i;
-  return { rooms: inferOpenings(regionsToRooms([...regions, ...open], texts, feetPerPx, [...forced, ...openNames], origin).filter((r) => !notRoom.test(r.name))), labelled: g.regions.length, missed };
+  let rooms = regionsToRooms([...regions, ...open], texts, feetPerPx, [...forced, ...openNames], origin).filter((r) => !notRoom.test(r.name));
+  // An unfinished basement's future rooms are drawn with dashed lines that do not close, so the furnace or linen closet note grows over the
+  // open basement around it. A closet or furnace space bigger than any real one is that basement.
+  if (use.some((sd) => sd.type === "basement")) rooms = rooms.map((r) => ((r.type === "utility" || r.type === "closet") && area(r.poly) > 150 ? { ...r, type: "basement" as RoomType, name: "Basement" } : r));
+  return { rooms: inferOpenings(rooms), labelled: g.regions.length, missed };
 }

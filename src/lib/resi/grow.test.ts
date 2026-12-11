@@ -50,6 +50,12 @@ describe("labels", () => {
     const s = roomSeeds([word("SHOWER", 50, 10), word("WASHER", 10, 80), word("PRIMARY", 10, 150), word("BATH", 55, 150), word("W/C", 10, 220)]);
     expect(s.map((x) => x.type).sort()).toEqual(["bath", "halfbath"]);
   });
+  it("takes both units of a side-by-side duplex foundation into the plan area, but not a second floor plan beside the first", () => {
+    const duplex = planArea([word("BASEMENT", 100, 300), word("BEDROOM", 150, 100), word("BASEMENT", 1300, 250), word("BEDROOM", 1500, 100)], 50, 600);
+    expect(duplex!.x0).toBeLessThan(100); expect(duplex!.x1).toBeGreaterThan(1500);
+    const twoFloors = planArea([word("KITCHEN", 100, 100), word("LIVING", 300, 100), word("BATH", 200, 300), word("BEDROOM", 1300, 100), word("BATH", 1500, 300)], 50, 600);
+    expect(twoFloors!.x1).toBeLessThan(1000);
+  });
   it("picks the cluster with most rooms as the plan area, not a lone label far away", () => {
     const a = planArea([word("KITCHEN", 100, 100), word("BEDROOM", 300, 100), word("BATH", 200, 300), word("KITCHEN", 3000, 100)], 50, 600);
     expect(a!.x1).toBeLessThan(1000);
