@@ -1,0 +1,34 @@
+// End-to-end back-test: read a plan page, find rooms, lay out devices and circuits, then write the load calc,
+// panel schedule, quantities and circuiting schematic. Usage:
+//   BT_LIB=1 npx vite-node tools/backtest/estimate.ts <plan.pdf> <page> <feetPerPaperInch> <outDir>
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { detect } from "./rooms";
+import { defaultAssumptions } from "../../src/lib/resi/types";
+import { newLayout } from "../../src/lib/resi/rules";
+import { loadCalc } from "../../src/lib/resi/loadcalc";
+import { buildSchedule, scheduleCsv, scheduleText } from "../../src/lib/resi/schedule";
+import { circuitSchematicSvg } from "../../src/lib/resi/schematic";
+import { layoutOutputs, outputsCsv } from "../../src/lib/resi/output";
+import { defaultEstSettings, estimateCsv, quickEstimate } from "../../src/lib/resi/estimate";
+
+const [file, pg, fpi, outDir] = process.argv.slice(2).filter((a) => a !== "--");
+const t0 = Date.now();
+const d = await detect(file, +pg, +fpi);
+mkdirSync(outDir, { recursive: true });
+const l = newLayout(d.rooms, defaultAssumptions());
+const lc = loadCalc(l);
+const s = buildSchedule(l, lc.panelSpaces);
+const out = layoutOutputs(l);
+writeFileSync(join(outDir, "schedule.txt"), scheduleText(s));
+writeFileSync(join(outDir, "schedule.csv"), scheduleCsv(s));
+writeFileSync(join(outDir, "quantities.csv"), outputsCsv(out));
+const est = quickEstimate(out, defaultEstSettings());
+writeFileSync(join(outDir, "budget.csv"), estimateCsv(est, defaultEstSettings()));
+writeFileSync(join(outDir, "schematic.svg"), circuitSchematicSvg(l, s, { title: file.split("/").pop() }));
+const count = (k: string) => l.devices.filter((x) => x.kind === k).length;
+console.log(`${d.rooms.length} rooms, ${l.devices.length} devices, ${l.circuits.length} circuits in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+console.log(`receptacles ${l.devices.filter((x) => x.kind.startsWith("receptacle")).length}, switches ${count("switch") + count("switch-3way") + count("switch-dimmer")}, lights ${count("light") + count("light-recessed") + count("light-exterior")}, smoke ${count("smoke") + count("smoke-co")}`);
+console.log(`service ${lc.serviceAmps} A, demand ${lc.demandAmps} A, panel ${s.used}/${s.spaces}, legs A ${s.legA} B ${s.legB} (${s.imbalancePct}% apart)`);
+console.log(`budget: material $${est.material}, ${est.hours} hrs, total $${est.total}`);
+for (const w of [...s.warnings, ...out.warnings].slice(0, 8)) console.log("warn:", w);

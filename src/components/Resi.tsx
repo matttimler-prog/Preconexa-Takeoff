@@ -8,7 +8,10 @@ import { newLayout } from "../lib/resi/rules";
 import { applyOps, ASSUMPTION_PATHS, DEVICE_KINDS, ROOM_TYPES, unassigned, type Op } from "../lib/resi/ops";
 import { loadCalc } from "../lib/resi/loadcalc";
 import { emptyPrefs, learnIgnore, learnType, loadPrefs, prefCount, savePrefs } from "../lib/resi/labelmemory";
-import { buildDirectory, directoryText } from "../lib/resi/directory";
+import { directoryText } from "../lib/resi/directory";
+import { buildSchedule, scheduleCsv } from "../lib/resi/schedule";
+import { circuitSchematicSvg } from "../lib/resi/schematic";
+import { defaultEstSettings, estimateCsv, quickEstimate, type EstSettings } from "../lib/resi/estimate";
 import { DEVICE_LABEL, layoutOutputs, outputsCsv } from "../lib/resi/output";
 import { applyToTakeoff, isResi } from "../lib/resi/takeoffmap";
 import { buildMessages, parseReply, previewOps, type AiMessage, type Preview } from "../lib/resi/aiops";
@@ -68,6 +71,8 @@ export function useResi(a: ResiArgs) {
   const { t, apply, page, fpu, zoom, svgRef, say } = a;
   const layout: Layout | null = t.resi ?? null;
   const [mode, setMode] = useState<Mode>({ k: "none" });
+  const [estSet, setEstSet] = useState<EstSettings>(() => { try { const v = JSON.parse(localStorage.getItem("resi-est") ?? "null"); return v && typeof v.laborRate === "number" ? { ...defaultEstSettings(), ...v } : defaultEstSettings(); } catch { return defaultEstSettings(); } });
+  const saveEst = (v: EstSettings) => { setEstSet(v); try { localStorage.setItem("resi-est", JSON.stringify(v)); } catch { /* storage may be off */ } };
   const [readDrawn, setReadDrawn] = useState(false); // also read lettering that is drawn as lines (slower)
   const [planBox, setPlanBox] = useState<Record<number, { x0: number; y0: number; x1: number; y1: number }>>({}); // plan area picked by hand, in feet, per page
   const [libN, setLibN] = useState(() => loadLib().length); // saved label pictures
@@ -366,7 +371,7 @@ export function useResi(a: ResiArgs) {
   );
 
   const lc = layout ? loadCalc(layout) : null;
-  const dir = layout && lc ? buildDirectory(layout.circuits, lc.panelSpaces) : null;
+  const dir = layout && lc ? buildSchedule(layout, lc.panelSpaces) : null;
   const serviceTab = !layout || !lc ? <p className="muted">Find rooms first.</p> : (
     <div>
       <table className="qty"><tbody>
@@ -383,34 +388,77 @@ export function useResi(a: ResiArgs) {
     </div>
   );
 
-  const panelTab = !layout || !dir ? <p className="muted">Find rooms first.</p> : (
-    <div>
-      <p className="muted">Built from the circuits as they are tied together. Two-pole breakers sit at the top, taking two slots on one side.</p>
-      <table className="qty" style={{ fontSize: 12 }}><tbody>
-        {dir.rows.slice(0, Math.max(...dir.slots.filter((s) => s.circuitId).map((s) => Math.ceil(s.n / 2)), 1) + 2).map((r) => (
-          <tr key={r.row}>{[r.left, r.right].map((s, i) => (
-            <td key={i} style={{ width: "50%", color: s.circuitId ? undefined : "#94a3b8", fontStyle: s.continued ? "italic" : undefined }}>
-              <b>{s.n}</b> {s.circuitId ? (s.continued ? "↓ 2-pole" : `${s.amps}A ${s.label}${s.protection !== "Standard" ? ` [${s.protection}]` : ""}`) : "SPARE"}</td>))}</tr>))}
-      </tbody></table>
-      <p className="muted">{dir.used} of {dir.spaces} spaces used · {dir.spare} spare</p>
-      <div style={{ display: "flex", gap: 6 }}>
-        <button className="btn" onClick={() => void navigator.clipboard?.writeText(directoryText(dir))}>Copy directory</button>
-        <button className="btn" onClick={() => download("panel-directory.txt", directoryText(dir))}>Download</button>
+  const panelTab = !layout || !dir ? <p className="muted">Find rooms first.</p> : (() => {
+    const name = a.projectName || "residential";
+    const svg = circuitSchematicSvg(layout, dir, { title: `${a.projectName || "Residential"} circuiting schematic` });
+    const lastRow = Math.max(...dir.slots.filter((s) => s.circuitId).map((s) => Math.ceil(s.n / 2)), 1) + 2;
+    const cellOf = (s: (typeof dir.slots)[number]) => s.circuitId ? (s.continued ? "↓ 2-pole" : `${s.amps}A ${s.label}${s.protection !== "Standard" ? ` [${s.protection}]` : ""}`) : "SPARE";
+    const saveSvg = () => { const x = document.createElement("a"); x.href = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" })); x.download = `${name}-circuit-schematic.svg`; x.click(); URL.revokeObjectURL(x.href); };
+    const printSvg = () => { const w = window.open("", "_blank"); if (!w) return; w.document.title = `${name} circuiting schematic`; w.document.body.style.margin = "0"; w.document.body.innerHTML = svg; setTimeout(() => w.print(), 300); };
+    return (
+      <div>
+        <p className="muted">Panel schedule built from the circuits as they are tied together. Two-pole breakers sit at the top; single-pole circuits are placed to balance the two legs. Loads are planning estimates from Settings.</p>
+        <table className="qty" style={{ fontSize: 12 }}><tbody>
+          <tr><th>Leg</th><th style={{ textAlign: "left" }}>Odd side</th><th>VA</th><th style={{ textAlign: "left" }}>Even side</th><th>VA</th></tr>
+          {dir.rows.slice(0, lastRow).map((r) => (
+            <tr key={r.row}><td>{r.leg}</td>{[r.left, r.right].map((s, i) => [
+              <td key={`n${i}`} style={{ color: s.circuitId ? undefined : "#94a3b8", fontStyle: s.continued ? "italic" : undefined }}><b>{s.n}</b> {cellOf(s)}</td>,
+              <td key={`v${i}`} style={{ textAlign: "right", color: "#64748b" }}>{s.va ? s.va.toLocaleString() : ""}</td>])}</tr>))}
+        </tbody></table>
+        <p className="muted">Leg A {dir.legA.toLocaleString()} VA · Leg B {dir.legB.toLocaleString()} VA · {dir.imbalancePct}% apart · {dir.used} of {dir.spaces} spaces used · {dir.spare} spare</p>
+        {dir.warnings.map((w, i) => <p key={i} style={{ color: "#b45309", margin: "2px 0" }}>{w}</p>)}
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          <button className="btn" onClick={() => void navigator.clipboard?.writeText(directoryText(dir))}>Copy directory</button>
+          <button className="btn" onClick={() => download("panel-directory.txt", directoryText(dir))}>Download directory</button>
+          <button className="btn" onClick={() => download(`${name}-panel-schedule.csv`, scheduleCsv(dir))}>Schedule CSV</button>
+          <button className="btn" onClick={saveSvg}>Schematic SVG</button>
+          <button className="btn" onClick={printSvg}>Print schematic</button>
+        </div>
+        <h4 className="sec">Circuiting schematic</h4>
+        <div style={{ overflow: "auto", maxHeight: 420, border: "1px solid #e2e8f0", background: "#fff" }} dangerouslySetInnerHTML={{ __html: svg }} />
       </div>
-    </div>
-  );
+    );
+  })();
 
   const out = layout ? layoutOutputs(layout) : null;
-  const outputTab = !layout || !out ? <p className="muted">Find rooms first.</p> : (
+  const estm = out ? quickEstimate(out, estSet) : null;
+  const money = (n: number) => `$${Math.round(n).toLocaleString()}`;
+  const setUnit = (label: string, k: "mat" | "hrs", v: number, cur: { mat: number; hrs: number }) => saveEst({ ...estSet, book: { ...estSet.book, [label]: { ...cur, [k]: Number.isFinite(v) ? v : 0 } } });
+  const estNum = (v: number, on: (n: number) => void, w = 54) => <input type="number" min={0} step="any" value={v} onChange={(e) => on(parseFloat(e.target.value))} style={{ width: w, textAlign: "right" }} />;
+  const outputTab = !layout || !out || !estm ? <p className="muted">Find rooms first.</p> : (
     <div>
       {out.warnings.slice(0, 6).map((w, i) => <p key={i} style={{ color: "#b45309", margin: "2px 0" }}>{w}</p>)}
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", margin: "4px 0" }}>
+        <label>Labor $/hr {estNum(estSet.laborRate, (n) => saveEst({ ...estSet, laborRate: n || 0 }))}</label>
+        <label>Overhead % {estNum(estSet.overheadPct, (n) => saveEst({ ...estSet, overheadPct: n || 0 }), 44)}</label>
+        <label>Profit % {estNum(estSet.profitPct, (n) => saveEst({ ...estSet, profitPct: n || 0 }), 44)}</label>
+        {Object.keys(estSet.book).length > 0 && <button className="btn" onClick={() => saveEst({ ...estSet, book: {} })}>Reset unit prices</button>}
+      </div>
       {(["Devices", "Boxes and plates", "Wire", "Breakers", "Panel"] as const).map((s) => (
-        <div key={s}><h4 className="sec">{s}</h4><table className="qty"><tbody>{out.rows.filter((r) => r.section === s).map((r) => <tr key={r.label} title={r.note}><td>{r.label}</td><td style={{ textAlign: "right" }}>{r.qty.toLocaleString()} {r.unit}</td></tr>)}</tbody></table></div>))}
+        <div key={s}><h4 className="sec">{s}</h4><table className="qty" style={{ fontSize: 12 }}><tbody>
+          <tr><th style={{ textAlign: "left" }}>Item</th><th>Qty</th><th>$/unit</th><th>Hrs/unit</th><th>Line</th></tr>
+          {estm.lines.filter((r) => r.section === s).map((r) => {
+            const row = out.rows.find((x) => x.label === r.label && x.section === s);
+            return (<tr key={r.label} title={row?.note}><td>{r.label}</td><td style={{ textAlign: "right" }}>{r.qty.toLocaleString()} {r.unit}</td>
+              <td style={{ textAlign: "right" }}>{estNum(r.mat, (n) => setUnit(r.label, "mat", n, r))}</td>
+              <td style={{ textAlign: "right" }}>{estNum(r.hrs, (n) => setUnit(r.label, "hrs", n, r), 48)}</td>
+              <td style={{ textAlign: "right" }}>{money(r.matTotal + r.hrsTotal * estSet.laborRate)}</td></tr>);
+          })}</tbody></table></div>))}
+      <h4 className="sec">Budget estimate</h4>
+      <table className="qty"><tbody>
+        <tr><td>Material</td><td style={{ textAlign: "right" }}>{money(estm.material)}</td></tr>
+        <tr><td>Labor, {estm.hours.toLocaleString()} hrs at {money(estSet.laborRate)}/hr</td><td style={{ textAlign: "right" }}>{money(estm.labor)}</td></tr>
+        <tr><td>Overhead {estSet.overheadPct}%</td><td style={{ textAlign: "right" }}>{money(estm.overhead)}</td></tr>
+        <tr><td>Profit {estSet.profitPct}%</td><td style={{ textAlign: "right" }}>{money(estm.profit)}</td></tr>
+        <tr><td><b>Total</b></td><td style={{ textAlign: "right" }}><b>{money(estm.total)}</b></td></tr>
+      </tbody></table>
+      {estm.unpriced.length > 0 && <p style={{ color: "#b45309", margin: "2px 0" }}>No starter price for {estm.unpriced.join(", ")}. Type one in.</p>}
       <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
         <button className="btn" disabled={!fpu} onClick={() => { if (!fpu) return; apply((x) => applyToTakeoff(x, layout, page, fpu)); say(`Quantities are now takeoff markups on layers named Residential. They update as you edit. Use Send to Preconexa to bring them into an estimate.`); }}>{syncOn ? "Refresh takeoff markups" : "Put quantities on the takeoff"}</button>
-        <button className="btn" onClick={() => download(`${a.projectName || "residential"}-estimate-quantities.csv`, outputsCsv(out))}>Download CSV</button>
+        <button className="btn" onClick={() => download(`${a.projectName || "residential"}-estimate-quantities.csv`, outputsCsv(out))}>Quantities CSV</button>
+        <button className="btn" onClick={() => download(`${a.projectName || "residential"}-budget-estimate.csv`, estimateCsv(estm, estSet))}>Budget CSV</button>
       </div>
-      <p className="muted" style={{ marginTop: 6 }}>{syncOn ? "Takeoff markups are on and follow your edits." : "Not on the takeoff yet."} Quantities: devices, boxes, cable footage (plan run + vertical drops + waste), breakers and the panel. Review the rows in Preconexa before they go into an estimate.</p>
+      <p className="muted" style={{ marginTop: 6 }}>{syncOn ? "Takeoff markups are on and follow your edits." : "Not on the takeoff yet."} The budget uses starter prices (fixtures by owner) that you can change here; they stay on this device. For the bid, Send to Preconexa prices the same rows from your own pricebook.</p>
     </div>
   );
 
