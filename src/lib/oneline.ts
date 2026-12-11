@@ -1,0 +1,66 @@
+import type { TBox } from "./textboxes";
+
+/**
+ * Reading a commercial one-line diagram from its text: feeder callouts ("2 SETS: 3#1/0, 1#3 GND IN 2" C."), breakers
+ * ("200A/3P") and the loads they feed ("RTU-1" over "(58.0 KVA)"), paired by row the way the diagram lays them out.
+ */
+export type Wire = { count: number; size: string; material: "CU" | "AL"; ground: boolean };
+export type Feeder = { sets: number; wires: Wire[]; conduit: string | null; text: string };
+export type OneLineRow = { breaker: string; load: string | null; kva: number | null; feeder: Feeder | null; factoryWired: boolean; at: { x: number; y: number } };
+
+const SIZE = String.raw`(\d\/0|\d{3}(?:\s*KCMIL)?|\d{1,2})`;
+
+/** Parses one feeder callout. Returns null when the text names no conductors. */
+export function parseFeeder(text: string): Feeder | null {
+  const t = text.toUpperCase().replace(/\s+/g, " ");
+  const re = new RegExp(String.raw`(\d+)\s*#\s*${SIZE}\s*(AL|CU|COPPER|ALUMINUM)?[^,&#]*?(GND|GROUND|EGC)?(?=\s*(?:,|&|IN\b|$|#|\d+\s*#))`, "g");
+  const wires: Wire[] = [];
+  for (const m of t.matchAll(re)) {
+    const mat = /AL/.test(m[3] ?? "") ? "AL" : "CU";
+    wires.push({ count: Number(m[1]), size: m[2]!.replace(/\s*KCMIL/, ""), material: mat, ground: !!m[4] });
+  }
+  if (!wires.length) return null;
+  // a material named once ("4#500 AL") covers the set; a ground with no material is copper
+  const sets = Number(/(\d+)\s*SETS?\b/.exec(t)?.[1] ?? 1);
+  const conduit = /IN\s+(\d+(?:-\d\/\d)?|\d\/\d)\s*(?:"|IN\.?)\s*(?:C\b|C\.|CONDUIT|EMT|PVC|RMC|GRC)?/.exec(t)?.[1] ?? null;
+  return { sets, wires, conduit, text: text.trim() };
+}
+
+/** Material per foot of run: conductor feet by size and the conduit feet. */
+export function perFoot(f: Feeder): { item: string; ft: number }[] {
+  const out = new Map<string, number>();
+  for (const w of f.wires) { const k = `#${w.size} ${w.material}${w.ground ? " ground" : ""}`; out.set(k, (out.get(k) ?? 0) + w.count * f.sets); }
+  if (f.conduit) out.set(`${f.conduit}" conduit`, f.sets);
+  return [...out].map(([item, ft]) => ({ item, ft }));
+}
+
+export const feederText = (f: Feeder) => `${f.sets > 1 ? `${f.sets} sets of ` : ""}${f.wires.map((w) => `${w.count} #${w.size}${w.material === "AL" ? " AL" : ""}${w.ground ? " ground" : ""}`).join(" + ")}${f.conduit ? ` in ${f.conduit}" conduit` : ""}`;
+
+/** Breaker rows of a one-line: each breaker with the feeder on its row and the load named to its right. */
+export function readOneLine(boxes: TBox[]): { rows: OneLineRow[]; feeders: (Feeder & { x: number; y: number })[] } {
+  // join a callout broken over two lines ("... 4#500 AL 'XHHW'" / "IN 3-1/2" CONDUIT.")
+  const used = new Set<TBox>();
+  const feeders: (Feeder & { x: number; y: number })[] = [];
+  for (const b of boxes) {
+    if (used.has(b) || !/#\s*\d/.test(b.str) || /GROUND$|BUSMANN|CAT\./i.test(b.str.trim())) continue;
+    let text = b.str;
+    if (!/\bIN\s+\d/i.test(text)) {
+      const nx = boxes.find((c) => c !== b && Math.abs(c.x - b.x) < 4 && c.y > b.y && c.y - b.y < 2 * b.h && /^IN\s+\d/i.test(c.str.trim()));
+      if (nx) { text += " " + nx.str; used.add(nx); }
+    }
+    const f = parseFeeder(text); if (f) feeders.push({ ...f, x: b.x, y: b.y + b.h / 2 });
+  }
+  const kvas = boxes.filter((b) => /^\(\s*[\d.]+\s*KVA\s*\)$/i.test(b.str.trim()));
+  const loads = kvas.map((k) => ({ k, name: boxes.find((c) => Math.abs(c.x - k.x) < 4 && k.y - c.y > 0 && k.y - c.y < 2 * k.h) })).filter((l) => l.name);
+  const rows: OneLineRow[] = [];
+  for (const b of boxes) {
+    const m = /^(\d{2,4})\s*A\s*\/\s*([123])\s*P$/i.exec(b.str.trim()); if (!m) continue;
+    const cy = b.y + b.h / 2;
+    const fd = feeders.filter((f) => f.x > b.x && Math.abs(f.y - cy) < 1.2 * b.h).sort((p, q) => p.x - q.x)[0] ?? null;
+    const fw = boxes.some((c) => c.x > b.x && c.x - b.x < 250 && Math.abs(c.y + c.h / 2 - cy) < 1.2 * b.h && /FACTORY WIRED/i.test(c.str));
+    const ld = loads.filter((l) => l.name!.x > b.x + 100 && l.name!.y - b.y > -b.h && l.name!.y - b.y < 4 * b.h).sort((p, q) => Math.abs(p.name!.y - b.y) - Math.abs(q.name!.y - b.y))[0];
+    rows.push({ breaker: `${m[1]}A/${m[2]}P`, load: ld ? ld.name!.str.trim().replace(/[`'"]/g, "") : null, kva: ld ? Number(/[\d.]+/.exec(ld.k.str)![0]) : null, feeder: fd ? (({ x: _x, y: _y, ...f }) => f)(fd) : null, factoryWired: fw, at: { x: b.x, y: cy } });
+  }
+  rows.sort((a, b) => a.at.y - b.at.y);
+  return { rows, feeders };
+}
