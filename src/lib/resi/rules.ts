@@ -160,7 +160,22 @@ function switches(c: Ctx, r: Room) {
   // Big open rooms with many doors get a third control point (a 4-way between two 3-ways).
   const big = area(r.poly) >= 400 && doors.length >= 3 && r.type !== "garage";
   const entries = threeWay ? doors.slice(0, big ? 3 : 2) : doors.slice(0, 1);
-  entries.forEach((o, i) => add(c, r, threeWay && (entries.length > 1 || r.type === "basement") ? "switch-3way" : "switch", pos(o),
+  // A garage's lights switch at the door into the house and again at the overhead door, so they can be turned off from either end.
+  const overhead = r.type === "garage" && entries.length === 1 && !entries[0].toCloset ? r.openings.find((o) => o.kind === "garage-overhead") : undefined;
+  // A hall's lights switch at both ends. The bedrooms and baths off it carry the doors, so a long hall can read as having one way in.
+  const ends = (() => {
+    if (r.type !== "hall" || entries.length !== 1) return null;
+    const xs = r.poly.map((p) => p.x), ys = r.poly.map((p) => p.y), w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
+    if (Math.max(w, h) < 10) return null;
+    const m = centroid(r.poly), k = w >= h ? { x: w / 2 - 1.5, y: 0 } : { x: 0, y: h / 2 - 1.5 };
+    return [{ x: m.x - k.x, y: m.y - k.y }, { x: m.x + k.x, y: m.y + k.y }].filter((p) => pointInPoly(p, r.poly));
+  })();
+  if (overhead) {
+    add(c, r, "switch-3way", pos(entries[0]), "3-way switch for the garage lights at the door into the house.", "210.70(A)(2)(b)");
+    add(c, r, "switch-3way", pos(overhead), "3-way switch for the garage lights by the overhead door (assumed).", "Common practice", { assumed: true });
+  } else if (ends && ends.length === 2) {
+    for (const p of ends) add(c, r, "switch-3way", p, "3-way switch at each end of the hall (assumed; the rooms off it hold the doors).", "210.70(A)(2)(b)", { assumed: true });
+  } else entries.forEach((o, i) => add(c, r, threeWay && (entries.length > 1 || r.type === "basement") ? "switch-3way" : "switch", pos(o),
     i === 2 ? "Third control point for the room lighting; this one is a 4-way between the two 3-ways (assumed)." : threeWay && entries.length > 1 ? "Switch at each entry so lights can be controlled from either door." : "Switch for the room lighting at the entry.", threeWay ? "210.70(A)(2)(b)" : "210.70(A)(1)", i === 2 ? { assumed: true } : undefined));
   // Recessed cans are switched in zones: one more switch leg, on a dimmer, for about every 8 cans.
   const cans = c.devices.filter((d) => d.roomId === r.id && d.kind === "light-recessed").length;

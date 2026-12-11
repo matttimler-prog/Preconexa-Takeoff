@@ -189,3 +189,18 @@ describe("an all-can spec", () => {
     expect([cans(all, "b"), cans(all, "c"), cans(all, "o")]).toEqual([4, 1, 2]);
   });
 });
+
+describe("3-way switches", () => {
+  const rect = (id: string, name: string, type: Room["type"], x: number, y: number, w: number, h: number, openings: Room["openings"] = []): Room => ({ id, name, type, poly: [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }], openings });
+  const kinds = (g: ReturnType<typeof gen2>, id: string) => g.devices.filter((d) => d.roomId === id && d.kind.startsWith("switch")).map((d) => d.kind).sort();
+  it("switches a garage at the house door and at the overhead door", () => {
+    const g = gen2([rect("g", "Garage", "garage", 0, 0, 22, 22, [{ edge: 2, offset: 3, width: 16, kind: "garage-overhead" }, { edge: 0, offset: 4, width: 3, kind: "door" }])], da2());
+    expect(kinds(g, "g").filter((k) => k === "switch-3way").length).toBe(2);
+  });
+  it("switches a long hall at both ends even when the rooms off it hold the doors", () => {
+    const g = gen2([rect("h", "Hall", "hall", 0, 0, 16, 4, [{ edge: 0, offset: 1, width: 6, kind: "opening" }])], da2());
+    expect(kinds(g, "h")).toEqual(["switch-3way", "switch-3way"]);
+    const s = gen2([rect("h", "Hall", "hall", 0, 0, 6, 4, [{ edge: 0, offset: 1, width: 3, kind: "opening" }])], da2());
+    expect(kinds(s, "h")).toEqual(["switch"]);
+  });
+});
