@@ -146,6 +146,13 @@ describe("bath pieces", () => {
     expect(area(b.poly)).toBeGreaterThan(85);
     expect(r.rooms.filter((x) => x.type !== "bedroom" && x !== b).length).toBe(0);
   });
+  it("finds a bath whose label the text missed by its shower note, and joins its pieces", () => {
+    const im = plan(420, 200, [...box(20, 20, 120, 140), ...box(115, 20, 280, 140), ...box(275, 20, 400, 140), [25, 60, 115, 63]], [[115, 90, 125, 120], [275, 60, 285, 90]]);
+    const r = roomsFromSheet(im, [word("3'X5'", 60, 38), word("SHWR", 60, 50), word("BEDROOM", 200, 80), word("KITCHEN", 330, 80)], 0.1);
+    const b = r.rooms.filter((x) => x.type === "bath");
+    expect(b.length).toBe(1);
+    expect(area(b[0].poly)).toBeGreaterThan(85);
+  });
   it("leaves a space behind a real wall as its own room", () => {
     const im = plan(300, 200, [...box(20, 20, 120, 140), ...box(115, 20, 280, 140), [25, 60, 115, 65]], [[115, 90, 125, 120]]);
     const r = roomsFromSheet(im, [word("BATH", 70, 100), word("BEDROOM", 200, 80)], 0.1);

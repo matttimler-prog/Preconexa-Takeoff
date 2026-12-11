@@ -70,7 +70,7 @@ export function labelClusters(texts: TextBit[]): { str: string; x: number; y: nu
 
 /** Appliance and fixture notes that only appear in a kitchen. */
 const KITCHEN_WORDS = /^(range|cooktop|oven|ref\.?|refrig(erator)?|fridge|dw|d\/w|dishwasher|island|pantry)$/i;
-const BATH_WORDS = /\b(shower|tub|bathtub|toilet|w\.?c\.?|vanity|lav|whirlpool|\d{2}\s*sh)\b/i;
+const BATH_WORDS = /\b(shower|shwr|tub|bathtub|toilet|w\.?c\.?|vanity|lav|whirlpool|\d{2}\s*sh)\b/i;
 const FURNITURE = /\b(billiards?|pool|ping\s*pong)\s+table\b/i;
 const LAUNDRY_WORDS = /\b(washer|dryer|w\/d|wd|laundry)\b/i;
 const CLOSET_WORDS = /\b(shelving|shelves|shelf|she|rod|s\s*&\s*r|closet|clos\.?|linen|lin\.?)\b/i;
@@ -495,10 +495,33 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
     if (parts.length < 2 || !main || sqft(main) < 250 || parts.reduce((t, q) => t + q.areaPx, 0) < 0.85 * r.areaPx) return [r];
     return parts;
   });
+  // A bath label set among the fixture marks (an exhaust fan box, a dimension line down the middle of a narrow bath) can be closed in by
+  // them at the doorway radius and keep only the few square feet around its own words. No bath is that small: read its space again with
+  // the narrow radii, the rooms already grown around it standing in for its walls, and take the piece that holds the label.
+  for (const b of g.regions) {
+    if (use[b.seed].type !== "bath" || sqft(b) >= 15) continue;
+    const W = img.w, own = taken.slice();
+    for (let y = Math.max(0, Math.floor(b.bbox.y0) - 3); y <= Math.min(img.h - 1, Math.ceil(b.bbox.y1) + 3); y++) for (let x = Math.max(0, Math.floor(b.bbox.x0) - 3); x <= Math.min(W - 1, Math.ceil(b.bbox.x1) + 3); x++) if (!g.claimed[y * W + x] || inPoly({ x: x + 0.5, y: y + 0.5 }, b.poly)) own[y * W + x] = 0;
+    for (let y = Math.max(0, Math.floor(b.bbox.y0)); y <= Math.min(img.h - 1, Math.ceil(b.bbox.y1)); y++) for (let x = Math.max(0, Math.floor(b.bbox.x0)); x <= Math.min(W - 1, Math.ceil(b.bbox.x1)); x++) if (inPoly({ x: x + 0.5, y: y + 0.5 }, b.poly)) own[y * W + x] = 0;
+    const at = { x: (b.bbox.x0 + b.bbox.x1) / 2, y: (b.bbox.y0 + b.bbox.y1) / 2 };
+    const part = detectRegions(img, { radiiPx: [...new Set([0.45, 0.12].map(px))], minAreaPx: Math.round(15 * pxPerSqFt), maxAreaPx: Math.round(120 * pxPerSqFt), walls: wallsIn, taken: own })
+      .find((q) => inPoly(at, q.poly) || inPoly({ x: use[b.seed].x, y: use[b.seed].y }, q.poly));
+    if (!part) continue;
+    Object.assign(b, { poly: part.poly, areaPx: part.areaPx, bbox: part.bbox });
+    const pm = new Uint8Array(W * img.h);
+    for (let y = Math.max(0, Math.floor(part.bbox.y0)); y <= Math.min(img.h - 1, Math.ceil(part.bbox.y1)); y++) for (let x = Math.max(0, Math.floor(part.bbox.x0)); x <= Math.min(W - 1, Math.ceil(part.bbox.x1)); x++) if (inPoly({ x: x + 0.5, y: y + 0.5 }, part.poly)) pm[y * W + x] = 1;
+    // a leftover that the old reading left around the label is this bath now
+    leftovers = leftovers.filter((r) => { let n = 0, t = 0;
+      for (let y = Math.max(0, Math.floor(r.bbox.y0)); y <= Math.min(img.h - 1, Math.ceil(r.bbox.y1)); y += 2) for (let x = Math.max(0, Math.floor(r.bbox.x0)); x <= Math.min(W - 1, Math.ceil(r.bbox.x1)); x += 2) if (inPoly({ x: x + 0.5, y: y + 0.5 }, r.poly)) { t++; if (pm[y * W + x]) n++; }
+      return !t || n < 0.4 * t; });
+  }
   // a bath is often drawn as several pieces (the shower, the vanity, the space by the door) split only by the thin lines of the shower,
   // the counter and the door swing. Small unlabeled pieces that meet a labeled bath across a thin line, not a wall, are part of it.
-  for (const b of g.regions) {
-    if (use[b.seed].type !== "bath" || sqft(b) > 120) continue;
+  // A bath whose label the sheet's text missed is found by its shower or tub note: that piece gathers the others the same way.
+  const fixtureWords = (r: Region) => (opts.hints?.length ? [...texts, ...opts.hints] : texts).some((t) => BATH_WORDS.test(t.str) && inPoly({ x: t.x, y: t.y }, r.poly));
+  const bathSeeds: Region[] = [...g.regions.filter((b) => use[b.seed].type === "bath"), ...leftovers.filter((r) => sqft(r) <= 60 && fixtureWords(r) && !g.regions.some((b) => use[b.seed].type === "bath" && Math.hypot((b.bbox.x0 + b.bbox.x1) / 2 - (r.bbox.x0 + r.bbox.x1) / 2, (b.bbox.y0 + b.bbox.y1) / 2 - (r.bbox.y0 + r.bbox.y1) / 2) < px(10)))];
+  for (const b of bathSeeds) {
+    if (sqft(b) > 120 || !leftovers.includes(b) && !g.regions.includes(b as Region & { seed: number })) continue;
     const W = img.w, mask = (r: Region) => { const m = new Uint8Array(W * img.h);
       for (let y = Math.max(0, Math.floor(r.bbox.y0)); y <= Math.min(img.h - 1, Math.ceil(r.bbox.y1)); y++) for (let x = Math.max(0, Math.floor(r.bbox.x0)); x <= Math.min(W - 1, Math.ceil(r.bbox.x1)); x++) if (inPoly({ x: x + 0.5, y: y + 0.5 }, r.poly)) m[y * W + x] = 1;
       return m; };
@@ -507,7 +530,7 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
     for (let pass = 0; pass < 3; pass++) {
       const near = dilate(bm, W, img.h, gap); let grew = false;
       for (const r of leftovers) {
-        if (join.includes(r) || sqft(r) > 80 || total + sqft(r) > 160) continue;
+        if (r === b || join.includes(r) || sqft(r) > 80 || total + sqft(r) > 160) continue;
         if (r.bbox.x1 < b.bbox.x0 - px(12) || r.bbox.x0 > b.bbox.x1 + px(12) || r.bbox.y1 < b.bbox.y0 - px(12) || r.bbox.y0 > b.bbox.y1 + px(12)) continue;
         const rm = mask(r); let n = 0; for (let i = 0; i < rm.length; i++) if (rm[i] && near[i]) n++;
         if (n < touch * gap) continue; // they meet along at least a foot and a half, across a line thinner than a wall
