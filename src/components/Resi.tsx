@@ -18,6 +18,7 @@ import { applyToTakeoff, isResi } from "../lib/resi/takeoffmap";
 import { buildMessages, parseReply, previewOps, type AiMessage, type Preview } from "../lib/resi/aiops";
 import { area } from "../lib/resi/geom";
 import { panelOf } from "../lib/resi/circuits";
+import { unitLayouts } from "../lib/resi/units";
 import { canonicalScale } from "../lib/scaledetect";
 import { addEntries, exportLib, importLib, loadLib, saveLib } from "../lib/resi/labellib";
 
@@ -73,6 +74,9 @@ export function looksLikeHouse(rooms: Room[]): boolean {
 export function useResi(a: ResiArgs) {
   const { t, apply, page, fpu, zoom, svgRef, say } = a;
   const layout: Layout | null = t.resi ?? null;
+  // A duplex or multi-unit plan: one service, panel and schedule per dwelling unit.
+  const unitParts = layout ? unitLayouts(layout) : [];
+  const multiUnit = unitParts.length > 1;
   const [mode, setMode] = useState<Mode>({ k: "none" });
   const [estSet, setEstSet] = useState<EstSettings>(() => { try { const v = JSON.parse(localStorage.getItem("resi-est") ?? "null"); return v && typeof v.laborRate === "number" ? { ...defaultEstSettings(), ...v } : defaultEstSettings(); } catch { return defaultEstSettings(); } });
   const saveEst = (v: EstSettings) => { setEstSet(v); try { localStorage.setItem("resi-est", JSON.stringify(v)); } catch { /* storage may be off */ } };
@@ -340,6 +344,7 @@ export function useResi(a: ResiArgs) {
           <div style={{ display: "flex", gap: 4 }}>
             <input style={{ flex: 1, minWidth: 0 }} value={r.name} onChange={(e) => run([{ op: "updateRoom", roomId: r.id, patch: { name: e.target.value } }])} />
             <select value={r.type} onChange={(e) => { const type = e.target.value as RoomType; if (r.src) { savePrefs(learnType(loadPrefs(), r.src, type)); setTaught((n) => n + 1); } run([{ op: "setRoomType", roomId: r.id, type }]); }}>{ROOM_TYPES.map((x) => <option key={x}>{x}</option>)}</select>
+            {multiUnit && <select title="Dwelling unit: each unit has its own panel" value={r.unit ?? 0} onChange={(e) => run([{ op: "updateRoom", roomId: r.id, patch: { unit: Number(e.target.value) } }])}>{unitParts.map((u) => <option key={u.unit} value={u.unit}>Unit {u.unit}</option>)}</select>}
             <button className="tbtn" title="Delete room (a room that came from a plan label also teaches it that label is not a room)" onClick={() => { if (r.src) { savePrefs(learnIgnore(loadPrefs(), r.src)); setTaught((n) => n + 1); } run([{ op: "deleteRoom", roomId: r.id }]); }}>✕</button>
           </div>
           <div className="muted">{Math.round(area(r.poly))} sq ft · {r.openings.length} openings{r.type === "garage" ? " · bays " : ""}{r.type === "garage" && <input type="number" min={1} max={4} style={{ width: 40 }} value={r.bays ?? Math.max(1, Math.round(area(r.poly) / 200))} onChange={(e) => run([{ op: "updateRoom", roomId: r.id, patch: { bays: Number(e.target.value) || 1 } }])} />}</div>
@@ -388,9 +393,11 @@ export function useResi(a: ResiArgs) {
     </div>
   );
 
-  const lc = layout ? loadCalc(layout) : null;
-  const dir = layout && lc ? buildSchedule(layout, lc.panelSpaces) : null;
-  const serviceTab = !layout || !lc ? <p className="muted">Find rooms first.</p> : (
+  // One service per dwelling unit: a duplex or multi-unit plan shows a load calc, schedule and schematic for each unit.
+  const services = unitParts.map((p) => { const ulc = loadCalc(p.layout, { unit: multiUnit }); return { unit: p.unit, lay: p.layout, lc: ulc, dir: buildSchedule(p.layout, ulc.panelSpaces) }; });
+  const lc = services[0]?.lc ?? null;
+  const dir = services[0]?.dir ?? null;
+  const serviceBlock = (lc: NonNullable<typeof services[number]["lc"]>) => (
     <div>
       <table className="qty"><tbody>
         {lc.lines.map((x) => <tr key={x.label} title={`${x.note} (${x.cite})`}><td>{x.label}</td><td style={{ textAlign: "right" }}>{x.va.toLocaleString()} VA</td></tr>)}
@@ -405,10 +412,16 @@ export function useResi(a: ResiArgs) {
       <p className="muted">Based on {lc.areaSf} sq ft. Change fixtures and appliances in Settings; the load, service size and panel update.</p>
     </div>
   );
+  const serviceTab = !layout || !lc ? <p className="muted">Find rooms first.</p> : (
+    <div>
+      {multiUnit && <p className="muted">{services.length} dwelling units, one kitchen each. Each has its own service, panel and meter position on a group meter.</p>}
+      {services.map((u) => <div key={u.unit}>{multiUnit && <h4 className="sec">Unit {u.unit}</h4>}{serviceBlock(u.lc)}</div>)}
+    </div>
+  );
 
-  const panelTab = !layout || !dir ? <p className="muted">Find rooms first.</p> : (() => {
-    const name = a.projectName || "residential";
-    const svg = circuitSchematicSvg(layout, dir, { title: `${a.projectName || "Residential"} circuiting schematic` });
+  const panelBlock = (layout: NonNullable<typeof services[number]["lay"]>, dir: NonNullable<typeof services[number]["dir"]>, unit: number) => {
+    const name = `${a.projectName || "residential"}${unit ? `-unit-${unit}` : ""}`;
+    const svg = circuitSchematicSvg(layout, dir, { title: `${a.projectName || "Residential"}${unit ? ` unit ${unit}` : ""} circuiting schematic` });
     const lastRow = Math.max(...dir.slots.filter((s) => s.circuitId).map((s) => Math.ceil(s.n / 2)), 1) + 2;
     const cellOf = (s: (typeof dir.slots)[number]) => s.circuitId ? (s.continued ? "↓ 2-pole" : `${s.amps}A ${s.label}${s.protection !== "Standard" ? ` [${s.protection}]` : ""}`) : "SPARE";
     const saveSvg = () => { const x = document.createElement("a"); x.href = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" })); x.download = `${name}-circuit-schematic.svg`; x.click(); URL.revokeObjectURL(x.href); };
@@ -427,7 +440,7 @@ export function useResi(a: ResiArgs) {
         {dir.warnings.map((w, i) => <p key={i} style={{ color: "#b45309", margin: "2px 0" }}>{w}</p>)}
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           <button className="btn" onClick={() => void navigator.clipboard?.writeText(directoryText(dir))}>Copy directory</button>
-          <button className="btn" onClick={() => download("panel-directory.txt", directoryText(dir))}>Download directory</button>
+          <button className="btn" onClick={() => download(`${name}-panel-directory.txt`, directoryText(dir))}>Download directory</button>
           <button className="btn" onClick={() => download(`${name}-panel-schedule.csv`, scheduleCsv(dir))}>Schedule CSV</button>
           <button className="btn" onClick={saveSvg}>Schematic SVG</button>
           <button className="btn" onClick={printSvg}>Print schematic</button>
@@ -436,7 +449,10 @@ export function useResi(a: ResiArgs) {
         <div style={{ overflow: "auto", maxHeight: 420, border: "1px solid #e2e8f0", background: "#fff" }} dangerouslySetInnerHTML={{ __html: svg }} />
       </div>
     );
-  })();
+  };
+  const panelTab = !layout || !dir ? <p className="muted">Find rooms first.</p> : (
+    <div>{services.map((u) => <div key={u.unit}>{multiUnit && <h4 className="sec">Unit {u.unit} panel</h4>}{panelBlock(u.lay, u.dir, multiUnit ? u.unit : 0)}</div>)}</div>
+  );
 
   const out = layout ? layoutOutputs(layout) : null;
   const estm = out ? quickEstimate(out, estSet) : null;

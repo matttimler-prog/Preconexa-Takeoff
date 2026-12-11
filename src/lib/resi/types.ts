@@ -18,6 +18,7 @@ export type Room = {
   bays?: number; // garage car bays
   sleeping?: boolean;
   merged?: string[]; // detection found more than one room name inside one open space
+  unit?: number; // dwelling unit (1, 2, ...) on a duplex or multi-unit plan; each unit has its own panel and meter
 };
 
 export type Assumptions = {
@@ -71,6 +72,7 @@ export type Circuit = {
   homeRunDeviceId?: string; // set by a person to pick where the home run lands
   orderLocked?: boolean; // true once a person set the tie-in order; automatic ordering stops touching it
   lengthFt?: number; warnings?: string[];
+  unit?: number; // dwelling unit whose panel feeds it, on a duplex or multi-unit plan
 };
 export type Question = { id: string; text: string; assumptionKey?: string };
 export type Layout = {

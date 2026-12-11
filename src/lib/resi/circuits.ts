@@ -1,12 +1,28 @@
 import type { Assumptions, Circuit, CircuitKind, Device, Layout, Protection, Pt, Room } from "./types";
 import { centroid } from "./geom";
+import { unitOfRoom, unitsOf } from "./units";
 
 /** Branch circuit rules of thumb. Paraphrased and editable; verify against the adopted code edition and the AHJ. */
 export const manhattan = (a: Pt, b: Pt) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 
 export const panelOf = (l: Pick<Layout, "devices">): Device | undefined => l.devices.find((d) => d.kind === "panel");
-export const panelPoint = (l: Pick<Layout, "devices" | "rooms">): Pt =>
-  panelOf(l)?.at ?? (l.rooms[0] ? centroid(l.rooms[0].poly) : { x: 0, y: 0 });
+/** Where cable starts. On a plan with dwelling units, a circuit starts at the panel of the unit its devices are in. */
+export const panelPoint = (l: Pick<Layout, "devices" | "rooms">, unit?: number): Pt => {
+  if (unit) {
+    const rooms = new Map(l.rooms.map((r) => [r.id, r]));
+    const p = l.devices.find((d) => d.kind === "panel" && rooms.has(d.roomId) && unitOfRoom(rooms.get(d.roomId)!, l.rooms) === unit);
+    if (p) return p.at;
+    const r = l.rooms.find((x) => unitOfRoom(x, l.rooms) === unit); if (r) return centroid(r.poly);
+  }
+  return panelOf(l)?.at ?? (l.rooms[0] ? centroid(l.rooms[0].poly) : { x: 0, y: 0 });
+};
+/** The dwelling unit a circuit serves: its own mark, or the unit of its first device's room. 0 on a single dwelling. */
+export function circuitUnit(c: Pick<Circuit, "deviceIds" | "unit">, l: Pick<Layout, "devices" | "rooms">): number {
+  if (!unitsOf(l.rooms).length) return 0;
+  if (c.unit) return c.unit;
+  const d = l.devices.find((x) => x.id === c.deviceIds[0]); const r = d && l.rooms.find((x) => x.id === d.roomId);
+  return r ? unitOfRoom(r, l.rooms) : 0;
+}
 
 const AWG = (amps: number) => (amps <= 15 ? 14 : amps <= 20 ? 12 : amps <= 30 ? 10 : amps <= 40 ? 8 : 6);
 export function wireFor(amps: number, volts: 120 | 240, neutral: boolean, method: "nm" | "mc"): string {
@@ -97,7 +113,7 @@ export function circuitLength(c: Pick<Circuit, "deviceIds">, devs: Map<string, D
 /** Re-derive everything that follows from which devices are on a circuit: order, protection, wire, length, warnings. */
 export function refreshCircuit(c: Circuit, l: Pick<Layout, "devices" | "rooms" | "assumptions">): Circuit {
   const devs = new Map(l.devices.map((d) => [d.id, d]));
-  const panel = panelPoint(l);
+  const panel = panelPoint(l, circuitUnit(c, l));
   const homeRun = c.homeRunDeviceId && c.deviceIds.includes(c.homeRunDeviceId) ? c.homeRunDeviceId : undefined;
   let deviceIds = c.kind === "dedicated" ? c.deviceIds.filter((i) => devs.has(i))
     : c.orderLocked ? c.deviceIds.filter((i) => devs.has(i)) : chainOrder(c.deviceIds, devs, panel, homeRun);
@@ -140,6 +156,17 @@ function loadForSwitch(d: Device, all: Device[]): Device | undefined {
 
 /** Build circuits from scratch. Dedicated loads get their own. Pools fill room by room so a room is not split unless it has to be. */
 export function autoCircuits(l: Pick<Layout, "devices" | "rooms" | "assumptions">): Circuit[] {
+  // A duplex or multi-unit plan: each unit is circuited on its own from its own panel, then numbered through.
+  const us = unitsOf(l.rooms);
+  if (us.length) {
+    const out: Circuit[] = [];
+    for (const u of us) {
+      const rooms = l.rooms.filter((r) => unitOfRoom(r, l.rooms) === u), ids = new Set(rooms.map((r) => r.id));
+      const sub = autoCircuits({ ...l, rooms: rooms.map((r) => ({ ...r, unit: undefined })), devices: l.devices.filter((d) => ids.has(d.roomId)) });
+      for (const c of sub) out.push({ ...c, id: idFor(out.length + 1), unit: u, name: `Unit ${u} ${c.name}` });
+    }
+    return out;
+  }
   const devs = new Map(l.devices.map((d) => [d.id, d]));
   const panel = panelPoint(l);
   const groups = new Map<string, { cat: Cat; ids: string[] }>();
@@ -221,7 +248,9 @@ export function attachDevice(l: Pick<Layout, "devices" | "rooms" | "assumptions"
   const home = load && l.circuits.find((c) => c.deviceIds.includes(load.id));
   if (home) return l.circuits.map((c) => (c.id === home.id ? refreshCircuit({ ...c, deviceIds: [...c.deviceIds, deviceId] }, l) : c));
   const devs = new Map(l.devices.map((x) => [x.id, x]));
-  const same = l.circuits.filter((c) => c.kind === cat.kind && c.kind !== "dedicated" && (cat.kind !== "bath" || c.name.startsWith(l.rooms.find((r) => r.id === d.roomId)?.name ?? "\u0000")));
+  // on a duplex, a device only joins a circuit fed from its own unit's panel
+  const room = l.rooms.find((r) => r.id === d.roomId), unit = room && unitsOf(l.rooms).length ? unitOfRoom(room, l.rooms) : 0;
+  const same = l.circuits.filter((c) => c.kind === cat.kind && c.kind !== "dedicated" && (!unit || circuitUnit(c, l) === unit) && (cat.kind !== "bath" || c.name.replace(/^Unit \d+ /, "").startsWith(room?.name ?? "\u0000")));
   let best: Circuit | undefined, bd = Infinity;
   for (const c of same) {
     if (sumLoadsOnly(c.deviceIds, devs) + (SWITCHES.has(d.kind) ? 0 : 1) > maxDevices(c)) continue;
@@ -230,7 +259,7 @@ export function attachDevice(l: Pick<Layout, "devices" | "rooms" | "assumptions"
   }
   if (best) return l.circuits.map((c) => (c.id === best!.id ? refreshCircuit({ ...c, deviceIds: [...c.deviceIds, deviceId] }, l) : c));
   const id = nextCircuitId(l.circuits);
-  const fresh: Circuit = { id, name: cat.name, kind: cat.kind, amps: cat.amps, volts: cat.volts, poles: cat.volts === 240 ? 2 : 1, wire: "", protection: "Standard", deviceIds: [deviceId] };
+  const fresh: Circuit = { id, name: unit ? `Unit ${unit} ${cat.name}` : cat.name, unit: unit || undefined, kind: cat.kind, amps: cat.amps, volts: cat.volts, poles: cat.volts === 240 ? 2 : 1, wire: "", protection: "Standard", deviceIds: [deviceId] };
   return [...l.circuits, refreshCircuit(fresh, l)];
 }
 

@@ -13,6 +13,7 @@ import { layoutOutputs, outputsCsv } from "../../src/lib/resi/output";
 import { defaultEstSettings, estimateCsv, quickEstimate } from "../../src/lib/resi/estimate";
 import { layoutFromDrawn } from "../../src/lib/resi/drawn";
 import { readDrawn } from "./drawn";
+import { unitLayouts } from "../../src/lib/resi/units";
 
 const [file, pg, fpi, outDir] = process.argv.slice(2).filter((a) => a !== "--");
 const t0 = Date.now();
@@ -37,6 +38,13 @@ console.log(`${d.rooms.length} rooms, ${l.devices.length} devices, ${l.circuits.
 console.log(Object.entries(l.devices.reduce((m: Record<string, number>, x) => ((m[x.kind] = (m[x.kind] ?? 0) + 1), m), {})).map(([k, v]) => `${k} ${v}`).join(", "));
 console.log(`cans ${count("light-recessed")}, fans ${count("fan-ceiling")}, exhaust ${count("fan-exhaust")}`);
 console.log(`receptacles ${l.devices.filter((x) => x.kind.startsWith("receptacle")).length}, switches ${count("switch") + count("switch-3way") + count("switch-dimmer")}, lights ${count("light") + count("light-recessed") + count("light-exterior")}, smoke ${count("smoke") + count("smoke-co")}`);
+const parts = unitLayouts(l);
+if (parts.length > 1) for (const p of parts) {
+  const ulc = loadCalc(p.layout, { unit: true }), us = buildSchedule(p.layout, ulc.panelSpaces);
+  writeFileSync(join(outDir, `schedule-unit${p.unit}.txt`), scheduleText(us));
+  writeFileSync(join(outDir, `schematic-unit${p.unit}.svg`), circuitSchematicSvg(p.layout, us, { title: `${file.split("/").pop()} unit ${p.unit}` }));
+  console.log(`unit ${p.unit}: ${p.layout.rooms.length} rooms (${p.layout.rooms.filter((r) => /kitchen|garage|bed/.test(r.type)).map((r) => r.name).join(", ")}), ${p.layout.devices.length} devices, service ${ulc.serviceAmps} A, panel ${us.used}/${us.spaces}`);
+}
 console.log(`service ${lc.serviceAmps} A, demand ${lc.demandAmps} A, panel ${s.used}/${s.spaces}, legs A ${s.legA} B ${s.legB} (${s.imbalancePct}% apart)`);
 console.log(`budget: material $${est.material}, ${est.hours} hrs, total $${est.total}`);
 for (const w of [...s.warnings, ...out.warnings].slice(0, 8)) console.log("warn:", w);

@@ -15,10 +15,11 @@ export type LoadCalc = {
 };
 
 const SERVICES = [100, 125, 150, 200, 225, 300, 400];
-const SPACES = [12, 16, 20, 24, 30, 40, 42];
+const SPACES = [12, 16, 20, 24, 30, 32, 40, 42];
 const NOT_LIVING = new Set(["garage", "porch", "basement"]);
 
-export function loadCalc(l: Pick<Layout, "rooms" | "assumptions" | "circuits" | "devices">): LoadCalc {
+/** `unit` is set when this is one dwelling of a duplex or multi-unit building: its service is sized from its own demand, with no single-family 200 A floor. */
+export function loadCalc(l: Pick<Layout, "rooms" | "assumptions" | "circuits" | "devices">, o: { unit?: boolean } = {}): LoadCalc {
   const a = l.assumptions, ld = a.loads;
   const notes: string[] = [];
   const inside = l.rooms.filter((r) => !NOT_LIVING.has(r.type)).reduce((s, r) => s + area(r.poly), 0);
@@ -57,13 +58,14 @@ export function loadCalc(l: Pick<Layout, "rooms" | "assumptions" | "circuits" | 
   // The code minimum is the smallest service at or above the demand. Contractors leave room to grow: demand at no more than 80% of the
   // service, and 200 A for a new house of any size (as the contractor takeoffs price them).
   const codeMin = SERVICES.find((s) => s >= demandAmps) ?? 400;
-  const serviceAmps = Math.max(SERVICES.find((s) => s >= demandAmps / 0.8) ?? 400, areaSf >= 1500 ? 200 : 0);
+  // A unit of a duplex or multi-unit building is priced at the code minimum, as rental units usually are.
+  const serviceAmps = o.unit ? codeMin : Math.max(SERVICES.find((s) => s >= demandAmps / 0.8) ?? 400, areaSf >= 1500 ? 200 : 0);
   if (demandAmps > 400) notes.push("Demand is above a 400 A service. This needs an engineered calculation.");
-  if (serviceAmps > codeMin) notes.push(`The calculated demand needs at least a ${codeMin} A service. Priced at ${serviceAmps} A, leaving room to grow, as most new homes are built. Change it if the job calls for less.`);
+  if (serviceAmps > codeMin) notes.push(`The calculated demand needs at least a ${codeMin} A service. Priced at ${serviceAmps} A, leaving room to grow${o.unit ? "" : ", as most new homes are built"}. Change it if the job calls for less.`);
   notes.push("Verify against the adopted NEC edition, local amendments, and the utility's rules. Existing-load and demand rules differ for service upgrades.");
 
   const spacesUsed = l.circuits.reduce((s, c) => s + c.poles, 0);
-  const need = Math.ceil(spacesUsed * 1.25);
+  const need = Math.ceil(spacesUsed * (o.unit ? 1.15 : 1.25)); // a few spare spaces; a rental unit is usually built with fewer
   const panelSpaces = SPACES.find((s) => s >= need) ?? 42;
   if (need > 42) notes.push(`${spacesUsed} breaker spaces are needed. That is more than one 42-space panel; plan a subpanel.`);
   if (!panelOf(l)) notes.push("No panel has been placed on the plan.");

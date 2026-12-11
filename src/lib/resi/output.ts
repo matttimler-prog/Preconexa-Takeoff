@@ -1,7 +1,8 @@
 import type { Circuit, Device, DeviceKind, Layout, Pt } from "./types";
 import { loadCalc } from "./loadcalc";
 import { buildDirectory } from "./directory";
-import { manhattan, panelOf, panelPoint } from "./circuits";
+import { circuitUnit, manhattan, panelOf, panelPoint } from "./circuits";
+import { unitLayouts } from "./units";
 
 /** Labels match the Takeoff tool chest where one exists, so rows land on the same pricebook items. */
 export const DEVICE_LABEL: Record<DeviceKind, string> = {
@@ -56,11 +57,10 @@ export function layoutOutputs(l: Layout): Outputs {
   if (fixtures) rows.push({ section: "Boxes and plates", label: "Fixture box", qty: fixtures, unit: "EA" });
 
   const devs = new Map(l.devices.map((d) => [d.id, d]));
-  const panel = panelPoint(l);
   if (!panelOf(l)) warnings.push("No panel on the plan: cable lengths use a guess for where the panel is.");
   const bySpec = new Map<string, { plan: number; allow: number }>();
   for (const c of l.circuits) {
-    const f = circuitFootage(c, devs, panel, a.ceilingFt, a.dropAllowanceFt);
+    const f = circuitFootage(c, devs, panelPoint(l, circuitUnit(c, l)), a.ceilingFt, a.dropAllowanceFt);
     const cur = bySpec.get(c.wire) ?? { plan: 0, allow: 0 };
     cur.plan += f.planFt; cur.allow += f.allowanceFt; bySpec.set(c.wire, cur);
     for (const w of c.warnings ?? []) warnings.push(`${c.id} ${c.name}: ${w}`);
@@ -76,16 +76,25 @@ export function layoutOutputs(l: Layout): Outputs {
   const breakers = [...bk].sort((x, y) => x[1].poles - y[1].poles || x[1].amps - y[1].amps || x[0].localeCompare(y[0])).map(([label, v]) => ({ label, ...v }));
   for (const b of breakers) rows.push({ section: "Breakers", label: b.label, qty: b.qty, unit: "EA" });
 
-  const lc = loadCalc(l), dir = buildDirectory(l.circuits, lc.panelSpaces);
-  rows.push({ section: "Panel", label: `${lc.serviceAmps} A main breaker panel, ${dir.spaces} space`, qty: 1, unit: "EA", note: `Demand ${lc.demandAmps} A. ${dir.spare} spare spaces.` });
-  // The service itself: meter socket, entrance cable, grounding and bonding. Sizes follow the service; lengths are a starting allowance.
-  const svc = SERVICE_GEAR[lc.serviceAmps] ?? SERVICE_GEAR[200];
-  rows.push({ section: "Panel", label: `${lc.serviceAmps} A meter socket`, qty: 1, unit: "EA", note: "Overhead or underground and who supplies it go by the utility's rules (assumed contractor-furnished)." });
-  rows.push({ section: "Panel", label: `Service entrance cable ${svc.ser}`, qty: 25, unit: "LF", note: "Meter to panel, 25 ft allowance. Change it to the actual run." });
-  rows.push({ section: "Panel", label: "Ground rod 5/8 in x 8 ft with clamp", qty: 2, unit: "EA", note: "Two rods unless one tests at 25 ohms or less (250.53(A)(2))." });
-  rows.push({ section: "Panel", label: `Grounding electrode conductor ${svc.gec}`, qty: 30, unit: "LF", note: "Sized from the service conductors (250.66). 30 ft allowance." });
-  rows.push({ section: "Panel", label: "Water and gas pipe bonding", qty: 1, unit: "LOT", note: "Bond the metal water piping and gas piping (250.104)." });
-  return { rows, wire, breakers, panel: { spaces: dir.spaces, mainAmps: lc.serviceAmps, used: dir.used, spare: dir.spare }, warnings };
+  // One service per dwelling unit. A duplex or multi-unit building gets a panel per unit and one group meter with a position for each.
+  const parts = unitLayouts(l), multi = parts.length > 1;
+  const svcs = parts.map((p) => { const lc = loadCalc(p.layout, { unit: multi }); return { unit: p.unit, lc, dir: buildDirectory(p.layout.circuits, lc.panelSpaces) }; });
+  const panelRows = new Map<string, { qty: number; notes: string[] }>();
+  for (const x of svcs) {
+    const k = `${x.lc.serviceAmps} A main breaker panel, ${x.dir.spaces} space`, cur = panelRows.get(k) ?? { qty: 0, notes: [] };
+    cur.qty++; cur.notes.push(`${multi ? `Unit ${x.unit}: d` : "D"}emand ${x.lc.demandAmps} A. ${x.dir.spare} spare spaces.`); panelRows.set(k, cur);
+  }
+  for (const [label, v] of panelRows) rows.push({ section: "Panel", label, qty: v.qty, unit: "EA", note: v.notes.join(" ") });
+  // The service itself: meter, entrance cable, grounding and bonding. Sizes follow the service; lengths are a starting allowance.
+  const top = Math.max(...svcs.map((x) => x.lc.serviceAmps)), svc = SERVICE_GEAR[top] ?? SERVICE_GEAR[200], n = svcs.length;
+  if (multi) rows.push({ section: "Panel", label: `Group meter pedestal, ${n} positions`, qty: 1, unit: "EA", note: `One meter per unit (${svcs.map((x) => `unit ${x.unit} ${x.lc.serviceAmps} A`).join(", ")}). The house service and who supplies the pedestal go by the utility's rules.` });
+  else rows.push({ section: "Panel", label: `${top} A meter socket`, qty: 1, unit: "EA", note: "Overhead or underground and who supplies it go by the utility's rules (assumed contractor-furnished)." });
+  rows.push({ section: "Panel", label: `Service entrance cable ${svc.ser}`, qty: 25 * n, unit: "LF", note: `Meter to panel, 25 ft allowance${multi ? " per unit" : ""}. Change it to the actual run.` });
+  rows.push({ section: "Panel", label: "Ground rod 5/8 in x 8 ft with clamp", qty: 2 * n, unit: "EA", note: `Two rods${multi ? " per unit" : ""} unless one tests at 25 ohms or less (250.53(A)(2)).` });
+  rows.push({ section: "Panel", label: `Grounding electrode conductor ${svc.gec}`, qty: 30 * n, unit: "LF", note: "Sized from the service conductors (250.66). 30 ft allowance each." });
+  rows.push({ section: "Panel", label: "Water and gas pipe bonding", qty: n, unit: "LOT", note: "Bond the metal water piping and gas piping (250.104)." });
+  const dirAll = { spaces: svcs.reduce((t, x) => t + x.dir.spaces, 0), used: svcs.reduce((t, x) => t + x.dir.used, 0), spare: svcs.reduce((t, x) => t + x.dir.spare, 0) };
+  return { rows, wire, breakers, panel: { spaces: dirAll.spaces, mainAmps: top, used: dirAll.used, spare: dirAll.spare }, warnings };
 }
 
 export function outputsCsv(o: Outputs): string {

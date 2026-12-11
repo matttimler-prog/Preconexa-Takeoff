@@ -2,6 +2,7 @@ import type { Assumptions, Device, DeviceKind, Layout, Pt, Question, Room, RoomT
 import { isLowerLevel } from "./types";
 import { area, centroid, dist, edgeLen, edgePoint, inset, lerp, pointInPoly, wallRuns } from "./geom";
 import { autoCircuits } from "./circuits";
+import { assignUnits, unitOfRoom, unitsOf } from "./units";
 
 /**
  * Residential layout rules. Each device carries a plain-language reason and a code section so a person can check it.
@@ -167,6 +168,10 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
     for (const o of r.openings) if (o.kind === "exterior") ext.push({ room: r, edge: o.edge, at: edgePoint(r, o.edge, o.offset + o.width / 2) });
   }
 
+  // A kitchen the reader split into pieces (a kitchen and its pantry or bar, both named Kitchen) is one kitchen: its appliances go in the largest piece.
+  const kitchens = rooms.filter((r) => r.type === "kitchen").sort((x, y) => area(y.poly) - area(x.poly)), mainKitchens = new Set<string>();
+  for (const k of kitchens) if (![...mainKitchens].some((id) => dist(centroid(rooms.find((x) => x.id === id)!.poly), centroid(k.poly)) <= 22)) mainKitchens.add(k.id);
+
   for (const r of rooms) {
     const sf = area(r.poly);
     switch (r.type) {
@@ -217,12 +222,14 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
         }
         // A kitchen that opens into the living area gets the living room's ceiling fan.
         if (c.a.ceilingFans && sf >= 600) { const cc = centroid(r.poly); add(c, r, "fan-ceiling", { x: cc.x, y: cc.y - 6 }, "Ceiling fan in the living part of the open great room (assumed).", "314.27(C)", { assumed: true }); }
+        if (mainKitchens.has(r.id)) {
         if (asm.range === "electric") add(c, r, "receptacle-240", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.5), 0.8), "Electric range, 240 V, 40 or 50 A. Location is a guess; move it to the range.", "210.19(A)(3), 422.10", { amps: 50, volts: 240, assumed: true, label: "Range" });
         if (asm.dishwasher) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.3), 0.8), "Dishwasher on its own circuit (assumed). Move it to the sink cabinet.", "422.10, 210.8(D)", { amps: 20, volts: 120, assumed: true, label: "Dishwasher" });
         if (asm.disposal) add(c, r, "switch", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.38), 0.5), "Disposal switch at the counter beside the sink (assumed).", "422.31(B)", { assumed: true, label: "Disposal" });
         if (asm.disposal) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.35), 0.8), "Disposal (assumed), under the sink.", "422.10", { amps: 20, volts: 120, assumed: true, label: "Disposal" });
         if (asm.microwave) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.6), 0.8), "Microwave or hood (assumed) on its own circuit.", "422.10", { amps: 20, volts: 120, assumed: true, label: "Microwave" });
         add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.9), 0.8), "Refrigerator receptacle (assumed), common practice on its own circuit.", "210.52(B)(1) ex. 2", { amps: 20, volts: 120, assumed: true, label: "Fridge" });
+        }
         break;
       }
       case "bath": case "halfbath": {
@@ -366,8 +373,21 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
   return { devices: c.devices, questions: c.questions, notes: c.notes, assumptions: asm };
 }
 
-export function newLayout(rooms: Room[], a: Assumptions): Layout {
-  const g = generate(rooms, a);
+/** Devices for a whole plan. A duplex or multi-unit plan: each dwelling gets its own devices, alarms, panel and appliances, laid out as if it stood alone. */
+export function generateAll(rooms: Room[], a: Assumptions): ReturnType<typeof generate> {
+  const us = unitsOf(rooms);
+  const g = us.length ? (() => {
+    const parts = us.map((u) => generate(rooms.filter((r) => unitOfRoom(r, rooms) === u), a));
+    const seenQ = new Set<string>();
+    return { devices: parts.flatMap((p) => p.devices), questions: parts.flatMap((p) => p.questions).filter((q) => !seenQ.has(q.id) && !!seenQ.add(q.id)),
+      notes: [...new Set(parts.flatMap((p) => p.notes)), `${us.length} dwelling units found (one kitchen each). Each has its own panel and meter position. Change a room's unit if it landed in the wrong one.`], assumptions: parts[0].assumptions };
+  })() : generate(rooms, a);
+  return g;
+}
+
+export function newLayout(rooms0: Room[], a: Assumptions): Layout {
+  const rooms = assignUnits(rooms0);
+  const g = generateAll(rooms, a);
   return { rooms, devices: g.devices, circuits: autoCircuits({ devices: g.devices, rooms, assumptions: g.assumptions }), assumptions: g.assumptions, questions: g.questions, notes: g.notes, suppressed: [] };
 }
 export { dist };

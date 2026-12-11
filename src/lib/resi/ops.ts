@@ -1,6 +1,6 @@
 import type { Assumptions, Circuit, Device, DeviceKind, Layout, Pt, Room, RoomType } from "./types";
 import { defaultAssumptions } from "./types";
-import { GFCI_ROOMS, NO_AFCI, generate } from "./rules";
+import { GFCI_ROOMS, NO_AFCI, generateAll } from "./rules";
 import { attachDevice, autoCircuits, categoryOf, nextCircuitId, reconcileCircuits, refreshCircuit } from "./circuits";
 import { area, centroid } from "./geom";
 
@@ -13,7 +13,7 @@ export type Op =
   | { op: "setAssumption"; key: string; value: string | number | boolean }
   | { op: "setRoomType"; roomId: string; type: RoomType }
   | { op: "addRoom"; room: Room }
-  | { op: "updateRoom"; roomId: string; patch: Partial<Pick<Room, "name" | "type" | "poly" | "openings" | "counters" | "islandFt" | "bays" | "sleeping">> }
+  | { op: "updateRoom"; roomId: string; patch: Partial<Pick<Room, "name" | "type" | "poly" | "openings" | "counters" | "islandFt" | "bays" | "sleeping" | "unit">> }
   | { op: "deleteRoom"; roomId: string }
   | { op: "regenerate" }
   | { op: "autoCircuits" }
@@ -82,7 +82,7 @@ const manualId = (devs: Device[]) => `m-${Math.max(0, ...devs.map((d) => (d.id.s
 
 /** Rebuild the generated devices from the rules, keeping what a person added or edited and honouring what they deleted. */
 export function regenerate(l: Layout): Layout {
-  const g = generate(l.rooms, l.assumptions);
+  const g = generateAll(l.rooms, l.assumptions);
   const suppressed = new Set(l.suppressed);
   const mine = l.devices.filter((d) => d.id.startsWith("m-") || d.edited);
   const mineIds = new Set(mine.map((d) => d.id));
@@ -165,7 +165,9 @@ export function applyOps(start: Layout, ops: Op[]): ApplyResult {
       case "updateRoom": {
         if (!l.rooms.some((r) => r.id === o.roomId)) { fail(`no room ${o.roomId}.`); break; }
         if (o.patch.type && !ROOM_TYPES.includes(o.patch.type)) { fail(`unknown room type "${o.patch.type}".`); break; }
-        l = { ...l, rooms: l.rooms.map((r) => (r.id === o.roomId ? { ...r, ...o.patch } : r)) }; regen = true; applied++; break;
+        l = { ...l, rooms: l.rooms.map((r) => (r.id === o.roomId ? { ...r, ...o.patch } : r)) }; regen = true; applied++;
+        if (o.patch.unit !== undefined) reauto = true; // a room moved to another unit is fed from that unit's panel
+        break;
       }
       case "deleteRoom": {
         if (!l.rooms.some((r) => r.id === o.roomId)) { fail(`no room ${o.roomId}.`); break; }
