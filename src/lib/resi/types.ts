@@ -32,6 +32,8 @@ export type Assumptions = {
   outdoorReceptacles: { front: boolean; rear: boolean };
   kitchenCountersAssumed: boolean; // true when counter runs were guessed, not drawn
   recessedKitchen: boolean;
+  canLights?: boolean;              // recessed cans through the living spaces, as most new-build plans draw them
+  ceilingFans?: boolean;            // a ceiling fan outlet, on its own switch, in bedrooms and living rooms
   generalAmps: 15 | 20;            // branch circuits for general receptacles
   wire: "nm" | "mc";               // cable type for costing
   wasteFraction: number;           // added to every cable length

@@ -32,7 +32,7 @@ const ASSUMPTION_KEYS: Record<string, Rule> = {
   edition: { t: "enum", v: ["2023", "2020", "2017"] }, panelRoomId: { t: "room" },
   range: { t: "enum", v: ["electric", "gas", "none"] }, dryer: { t: "enum", v: ["electric", "gas", "none"] }, waterHeater: { t: "enum", v: ["electric", "gas", "heat-pump"] },
   "hvac.condenser": { t: "bool" }, "hvac.furnace": { t: "bool" }, "hvac.heatPumpOrElectricHeat": { t: "bool" },
-  ev: { t: "bool" }, dishwasher: { t: "bool" }, disposal: { t: "bool" }, microwave: { t: "bool" }, sumpPump: { t: "bool" }, recessedKitchen: { t: "bool" },
+  ev: { t: "bool" }, dishwasher: { t: "bool" }, disposal: { t: "bool" }, microwave: { t: "bool" }, sumpPump: { t: "bool" }, recessedKitchen: { t: "bool" }, canLights: { t: "bool" }, ceilingFans: { t: "bool" },
   ceilingFt: { t: "num", min: 7, max: 20 }, "outdoorReceptacles.front": { t: "bool" }, "outdoorReceptacles.rear": { t: "bool" },
   generalAmps: { t: "enum", v: ["15", "20"] }, wire: { t: "enum", v: ["nm", "mc"] }, wasteFraction: { t: "num", min: 0, max: 0.5 },
   outsideAreaFactor: { t: "num", min: 1, max: 1.3 }, dropAllowanceFt: { t: "num", min: 0, max: 20 }, evAmps: { t: "num", min: 30, max: 100 },

@@ -16,7 +16,8 @@ const [file, pg, fpi, outDir] = process.argv.slice(2).filter((a) => a !== "--");
 const t0 = Date.now();
 const d = await detect(file, +pg, +fpi);
 mkdirSync(outDir, { recursive: true });
-const l = newLayout(d.rooms, defaultAssumptions());
+const asm = { ...defaultAssumptions(), canLights: !!process.env.BT_CANS, ceilingFans: !!process.env.BT_FANS };
+const l = newLayout(d.rooms, asm);
 const lc = loadCalc(l);
 const s = buildSchedule(l, lc.panelSpaces);
 const out = layoutOutputs(l);
@@ -28,6 +29,8 @@ writeFileSync(join(outDir, "budget.csv"), estimateCsv(est, defaultEstSettings())
 writeFileSync(join(outDir, "schematic.svg"), circuitSchematicSvg(l, s, { title: file.split("/").pop() }));
 const count = (k: string) => l.devices.filter((x) => x.kind === k).length;
 console.log(`${d.rooms.length} rooms, ${l.devices.length} devices, ${l.circuits.length} circuits in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+console.log(Object.entries(l.devices.reduce((m: Record<string, number>, x) => ((m[x.kind] = (m[x.kind] ?? 0) + 1), m), {})).map(([k, v]) => `${k} ${v}`).join(", "));
+console.log(`cans ${count("light-recessed")}, fans ${count("fan-ceiling")}, exhaust ${count("fan-exhaust")}`);
 console.log(`receptacles ${l.devices.filter((x) => x.kind.startsWith("receptacle")).length}, switches ${count("switch") + count("switch-3way") + count("switch-dimmer")}, lights ${count("light") + count("light-recessed") + count("light-exterior")}, smoke ${count("smoke") + count("smoke-co")}`);
 console.log(`service ${lc.serviceAmps} A, demand ${lc.demandAmps} A, panel ${s.used}/${s.spaces}, legs A ${s.legA} B ${s.legB} (${s.imbalancePct}% apart)`);
 console.log(`budget: material $${est.material}, ${est.hours} hrs, total $${est.total}`);

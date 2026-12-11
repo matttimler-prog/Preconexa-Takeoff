@@ -47,6 +47,9 @@ function longestEdge(r: Room): number {
   return best;
 }
 
+const FAN_ROOMS: Room["type"][] = ["bedroom", "living", "family"];
+const CAN_ROOMS: Room["type"][] = ["living", "family", "kitchen", "dining", "office", "foyer", "bedroom"];
+
 function lightsFor(c: Ctx, r: Room) {
   const sf = area(r.poly);
   if (r.type === "stairs") return;
@@ -61,16 +64,22 @@ function lightsFor(c: Ctx, r: Room) {
     }
     return;
   }
-  const k = r.type === "closet" ? 1 : Math.max(1, Math.round(sf / 130));
   const cc = centroid(r.poly);
-  if (k === 1) { add(c, r, r.type === "kitchen" && c.a.recessedKitchen ? "light-recessed" : "light", cc, "One switched lighting outlet in the room.", "210.70(A)(1)"); return; }
+  const fan = !!c.a.ceilingFans && FAN_ROOMS.includes(r.type) && sf >= 90;
+  if (fan) add(c, r, "fan-ceiling", cc, "Ceiling fan outlet on a fan-rated box, on its own switch (assumed, as most new-build plans draw them).", "314.27(C)", { assumed: true });
+  const cans = !!c.a.canLights && CAN_ROOMS.includes(r.type) && !(r.type === "bedroom" && sf < 150);
+  if (fan && !cans) return; // the fan's light kit is the room light
+  const k = r.type === "closet" ? 1 : cans ? Math.max(r.type === "foyer" || r.type === "office" ? 1 : 2, Math.round(sf / (r.type === "bedroom" ? 60 : 45))) : Math.max(1, Math.round(sf / 130));
+  const kind = cans || (r.type === "kitchen" && c.a.recessedKitchen) ? "light-recessed" : "light";
+  if (k === 1) { add(c, r, kind, cc, "One switched lighting outlet in the room.", "210.70(A)(1)"); return; }
   const xs = r.poly.map((p) => p.x), ys = r.poly.map((p) => p.y);
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
   const cols = Math.ceil(Math.sqrt(k * ((x1 - x0) / Math.max(1, y1 - y0)))), rows = Math.ceil(k / cols);
   let placed = 0;
   for (let i = 0; i < cols && placed < k; i++) for (let j = 0; j < rows && placed < k; j++) {
-    add(c, r, r.type === "kitchen" && c.a.recessedKitchen ? "light-recessed" : "light", { x: x0 + ((i + 0.5) * (x1 - x0)) / cols, y: y0 + ((j + 0.5) * (y1 - y0)) / rows },
-      "Room lighting, switched. Count is a starting guess from floor area; change it to suit the fixture schedule.", "210.70(A)(1)", { assumed: true });
+    const at = { x: x0 + ((i + 0.5) * (x1 - x0)) / cols, y: y0 + ((j + 0.5) * (y1 - y0)) / rows };
+    if (fan && Math.hypot(at.x - cc.x, at.y - cc.y) < 2) continue; // leave the middle to the fan
+    add(c, r, kind, at, cans ? "Recessed can, laid out about one per 45 to 60 sq ft. Change the count to suit the lighting plan." : "Room lighting, switched. Count is a starting guess from floor area; change it to suit the fixture schedule.", "210.70(A)(1)", { assumed: true });
     placed++;
   }
 }
@@ -86,6 +95,8 @@ function switches(c: Ctx, r: Room) {
   const entries = threeWay ? doors.slice(0, Math.max(2, doors.length > 2 ? 2 : doors.length)) : doors.slice(0, 1);
   entries.forEach((o) => add(c, r, threeWay && entries.length > 1 ? "switch-3way" : "switch", pos(o),
     threeWay && entries.length > 1 ? "Switch at each entry so lights can be controlled from either door." : "Switch for the room lighting at the entry.", threeWay ? "210.70(A)(2)(b)" : "210.70(A)(1)"));
+  if (c.a.ceilingFans && FAN_ROOMS.includes(r.type) && area(r.poly) >= 90 && c.devices.some((d) => d.roomId === r.id && d.kind === "fan-ceiling"))
+    add(c, r, "switch", pos(entries[0]), "Separate switch for the ceiling fan, beside the light switch (assumed).", "Common practice", { assumed: true });
 }
 
 export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; questions: Question[]; notes: string[]; assumptions: Assumptions } {
@@ -138,6 +149,8 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
         add(c, r, "receptacle-gfci", at, "Bath: at least one GFCI receptacle within 3 ft of the basin edge. Basin location is assumed; move it to the vanity.", "210.52(D), 210.8(A)", { assumed: true });
         add(c, r, "light", { x: at.x, y: at.y }, "Vanity light, switched (assumed over the basin).", "210.70(A)(1)", { assumed: true });
         add(c, r, "fan-exhaust", centroid(r.poly), "Exhaust fan or window for ventilation.", "IRC R303.3", { assumed: true });
+        if (r.openings.some((o) => o.kind !== "garage-overhead")) { const o = r.openings.find((x) => x.kind !== "garage-overhead")!, L = edgeLen(r, o.edge);
+          add(c, r, "switch", inset(r, edgePoint(r, o.edge, Math.min(L, o.offset + o.width + 0.9)), 0.4), "Separate switch for the exhaust fan (assumed).", "IRC R303.3", { assumed: true }); }
         break;
       }
       case "laundry": {
@@ -167,7 +180,13 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
   ext.forEach((x, i) => {
     const at = lerp(x.at, centroid(x.room.poly), -0.06);
     add(c, x.room, "light-exterior", at, "Outdoor lighting outlet at an exterior entrance, switched inside.", "210.70(A)(2)(a)");
+    add(c, x.room, "switch", lerp(x.at, centroid(x.room.poly), 0.08), "Switch inside the door for the outdoor light.", "210.70(A)(2)(a)");
   });
+  // Coach lights at each overhead garage door, one on each side, switched from inside the garage.
+  for (const r of rooms) for (const o of r.openings.filter((x) => x.kind === "garage-overhead")) {
+    for (const d of [o.offset - 1, o.offset + o.width + 1]) add(c, r, "light-exterior", lerp(edgePoint(r, o.edge, Math.max(0, Math.min(edgeLen(r, o.edge), d))), centroid(r.poly), -0.04), "Coach light beside the overhead garage door (assumed; common practice, not required).", "210.70(A)(2)", { assumed: true });
+    add(c, r, "switch", inset(r, edgePoint(r, o.edge, Math.max(0, o.offset - 2)), 0.4), "Switch for the garage door lights (assumed).", "210.70(A)(2)", { assumed: true });
+  }
   if (asm.outdoorReceptacles.front) { const x = ext[0]; if (x) add(c, x.room, "receptacle-weatherproof", lerp(x.at, centroid(x.room.poly), -0.15), "Front outdoor receptacle, GFCI and weatherproof, readily accessible at grade. Which door is the front is assumed.", "210.52(E)(1), 210.8(A)(3)", { assumed: true, label: "Front" }); else c.questions.push({ id: "ext-front", text: "No exterior doors are marked, so no outdoor receptacles were placed. Mark the exterior doors." }); }
   if (asm.outdoorReceptacles.rear) { const x = ext[1] ?? ext[0]; if (x) add(c, x.room, "receptacle-weatherproof", lerp(x.at, centroid(x.room.poly), -0.15), "Rear outdoor receptacle, GFCI and weatherproof.", "210.52(E)(1), 210.8(A)(3)", { assumed: true, label: "Rear" }); }
 

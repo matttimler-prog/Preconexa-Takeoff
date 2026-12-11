@@ -196,7 +196,9 @@ export function sharedWalls(rooms: Room[], tolFt = 1.5, minOverlapFt = 2.5): Sha
   return out;
 }
 
-const hasEdgeRoomOn = (rooms: Room[], shared: Shared[], r: number, e: number) => shared.some((s) => (s.a.room === r && s.a.edge === e) || (s.b.room === r && s.b.edge === e));
+// a wall shared only with a porch or patio is still an outside wall: the front door opens onto the porch
+const hasEdgeRoomOn = (rooms: Room[], shared: Shared[], r: number, e: number) => shared.some((s) =>
+  ((s.a.room === r && s.a.edge === e) && rooms[s.b.room]?.type !== "porch") || ((s.b.room === r && s.b.edge === e) && rooms[s.a.room]?.type !== "porch"));
 
 const opening = (r: Room, edge: number, mid: Pt, width: number, kind: Opening["kind"]): Opening => {
   const a = r.poly[edge], b = r.poly[(edge + 1) % r.poly.length], L = edgeLen(r, edge);
