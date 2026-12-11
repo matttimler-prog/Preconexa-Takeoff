@@ -60,3 +60,15 @@ describe("discoverTags", () => {
     expect(discoverTags(boxes)).toEqual(["B8", "EX-B1"]);
   });
 });
+
+describe("zoned tags", () => {
+  it("counts A-H and OC2-E as types A and OC2, but not a circuit L1-19 as L1", () => {
+    const boxes = [box("A-H", 10, 10), box("A-NL", 60, 10), box("A", 110, 10), box("OC2-E", 160, 60), box("L1-19", 210, 60), box("L1", 260, 60)];
+    const r = Object.fromEntries(countTags(boxes, ["A", "OC2", "L1"]).map((c) => [c.tag, c.pts.length]));
+    expect(r).toEqual({ A: 3, OC2: 1, L1: 1 });
+  });
+  it("suggests the type, not each zone", () => {
+    const boxes = [box("A-H", 10, 10), box("A-C", 60, 80), box("OC2-E", 160, 60), box("OC2-A", 300, 300)];
+    expect(discoverTags(boxes).sort()).toEqual(["A", "OC2"]);
+  });
+});

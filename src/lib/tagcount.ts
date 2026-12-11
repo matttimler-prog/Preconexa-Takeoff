@@ -11,6 +11,13 @@ import type { TBox } from "./textboxes";
  */
 
 const up = (s: string) => s.trim().toUpperCase();
+/** "A-H", "OC2-E", "DM1-J": a type tag with a switching-zone letter after the dash. Circuits ("L1-19") have digits there and never match. */
+const ZONE = /^(.+?)-(?:[A-Z]{1,2})$/;
+/** The tag a text run stands for: itself when wanted, else the tag before a zone suffix when that is wanted. */
+export const tagOf = (str: string, want: Set<string>): string | undefined => {
+  const k = up(str); if (want.has(k)) return k;
+  const m = ZONE.exec(k); return m && want.has(m[1]!) ? m[1] : undefined;
+};
 
 /** Indexes of tag runs that stand in a vertical list (4 or more tags lined up on the left edge, evenly stacked): a list, not the plan. */
 export function listedTagRuns(boxes: TBox[], isTag: (s: string) => boolean): Set<number> {
@@ -87,11 +94,11 @@ export type TagCount = { tag: string; pts: Pt[]; listed: number; bubbled: number
  */
 export function countTags(boxes: TBox[], tags: string[], raster?: Raster, s = 1): TagCount[] {
   const want = new Set(tags.map(up).filter(Boolean));
-  const listed = listedTagRuns(boxes, (t) => want.has(t));
+  const listed = listedTagRuns(boxes, (t) => !!tagOf(t, want));
   const res = new Map<string, TagCount>([...want].map((t) => [t, { tag: t, pts: [], listed: 0, bubbled: 0 }]));
   const runs: { b: TBox; c: TagCount; bub: boolean }[] = [];
   boxes.forEach((b, i) => {
-    const c = res.get(up(b.str)); if (!c) return;
+    const k = tagOf(b.str, want), c = k ? res.get(k) : undefined; if (!c) return;
     if (listed.has(i)) { c.listed++; return; }
     runs.push({ b, c, bub: !!raster && inBubble(raster, b, s) });
   });
@@ -118,10 +125,21 @@ export function countTags(boxes: TBox[], tags: string[], raster?: Raster, s = 1)
  * Tags guessed from the plan alone, for sheets whose fixture schedule is drawn as linework (no text) or is on a missing sheet:
  * short codes like B8, L4E, W6X, EX-B1 that appear at least twice outside lists and are not circuit numbers (L1-19) or words.
  */
-export function discoverTags(boxes: TBox[]): string[] {
-  const looks = (s: string) => /^(?:[A-Z]{1,3}\d{1,2}[A-Z]{0,3}|[A-Z]{2}-[A-Z]\d{1,2})$/.test(s) && !/^(?:EM|TO|OF|IN|ON|AT|BY|NO|UP|OR|AND)$/.test(s);
-  const listed = listedTagRuns(boxes, looks);
+export function tagFrequencies(boxes: TBox[]): Map<string, number> {
+  const code = (s: string) => /^(?:[A-Z]{1,4}\d{1,2}[A-Z]{0,3}|[A-Z]{2}-[A-Z]\d{1,2}|[A-Z]{2}-\d{1,2})$/.test(s) && !/^(?:EM|TO|OF|IN|ON|AT|BY|NO|UP|OR|AND)$/.test(s);
+  // a run's tag: the run itself, or the type before a switching-zone suffix (A-H, OC2-E); a bare letter type only counts in that zoned form
+  const base = (s: string) => {
+    if (code(s)) return s;
+    const m = ZONE.exec(s); if (!m) return undefined;
+    const b = m[1]!; return code(b) || /^[A-Z]{1,2}$/.test(b) && !/^(?:EM|TO|OF|IN|ON|AT|BY|NO|UP|OR)$/.test(b) ? b : undefined;
+  };
+  const listed = listedTagRuns(boxes, (s) => !!base(s));
   const n = new Map<string, number>();
-  boxes.forEach((b, i) => { const k = up(b.str); if (looks(k) && !listed.has(i)) n.set(k, (n.get(k) ?? 0) + 1); });
-  return [...n].filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1]).map(([k]) => k);
+  boxes.forEach((b, i) => { const k = base(up(b.str)); if (k && !listed.has(i)) n.set(k, (n.get(k) ?? 0) + 1); });
+  return n;
+}
+
+/** Tag codes that appear at least twice on a sheet outside lists, most frequent first. */
+export function discoverTags(boxes: TBox[]): string[] {
+  return [...tagFrequencies(boxes)].filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1]).map(([k]) => k);
 }

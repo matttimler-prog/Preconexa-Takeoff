@@ -54,7 +54,7 @@ import type { TitleBlock } from "./lib/titleblock";
 import { ocrCanvas, wordsToBoxes } from "./lib/ocr";
 import { DEFAULT_PIPE, pipeCsv, projectPipe, type PipeSettings } from "./lib/pipe";
 import { guessTags, looksLikeScheduleSheet } from "./lib/textauto";
-import { countTags, discoverTags } from "./lib/tagcount";
+import { countTags, tagFrequencies } from "./lib/tagcount";
 import { isCountable, parseLegend, shortName, type LegendEntry } from "./lib/legendsyms";
 import { attachLabels, circuitSummary, panelSpots } from "./lib/devlabels";
 import { proposeRuns } from "./lib/autopipe";
@@ -1193,9 +1193,9 @@ export function App() {
         // schedule drawn as linework (no text): suggest the short codes that repeat on the plan sheets
         const n = new Map<string, number>();
         for (let pg = 1; pg <= pageCount; pg++) {
-          try { const b = await pageBoxes(pg); if (looksLikeScheduleSheet(b)) continue; discoverTags([...b, ...(sideCache.current.get(pg) ?? [])]).forEach((k, i) => n.set(k, (n.get(k) ?? 0) + 100 - Math.min(i, 99))); } catch { /* no text */ }
+          try { const b = await pageBoxes(pg); if (looksLikeScheduleSheet(b)) continue; for (const [k, c] of tagFrequencies([...b, ...(sideCache.current.get(pg) ?? [])])) n.set(k, (n.get(k) ?? 0) + c); } catch { /* no text */ }
         }
-        guess = [...n].sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, 60); fromPlan = guess.length > 0;
+        guess = [...n].filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, 60); fromPlan = guess.length > 0;
       }
       const a = prompt("Which tags should be counted from the sheet text? Separate with commas.\n" + (guess.length ? (fromPlan ? "The schedule has no readable text, so these were picked from codes that repeat on the plans; remove any that aren't fixture or device types." : "These were read from a fixture schedule; remove any that are also used as other marks.") : "No schedule was found; type the tags yourself (e.g. LF, TR, EL)."), guess.join(", "));
       if (a === null) { setBusy(false); return; }
