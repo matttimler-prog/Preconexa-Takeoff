@@ -80,7 +80,10 @@ export async function readSheet(o: {
     // a wider read drawn at a coarser scale can leak walls and flood rooms together. It shows as more huge rooms than before, or as the
     // rooms' total area growing much faster than the count of named rooms. Then the earlier read stands. A named basement is big by nature, and a read that named nothing has nothing to lose.
     const total = (rs: SheetRead["rooms"]) => rs.reduce((a, m) => a + polyArea(m.poly), 0), huge = (rs: SheetRead["rooms"]) => rs.filter((m) => polyArea(m.poly) > 1200 && m.type !== "basement").length;
-    const flooded = !!best && best.labelled > 0 && (huge(r.rooms) > huge(best.rooms) || total(r.rooms) > 1.35 * total(best.rooms) * Math.max(1, r.labelled) / Math.max(1, best.labelled));
+    // a labeled room the earlier read missed (the garage it was widened to reach) brings its own area: that growth is no flood
+    const seen = new Map<string, number>(); for (const m of best?.rooms ?? []) if (m.src) seen.set(m.src, (seen.get(m.src) ?? 0) + 1);
+    const gained = r.rooms.reduce((a, m) => { if (!m.src || polyArea(m.poly) > 1200) return a; const k = seen.get(m.src) ?? 0; if (k > 0) { seen.set(m.src, k - 1); return a; } return a + polyArea(m.poly); }, 0);
+    const flooded = !!best && best.labelled > 0 && (huge(r.rooms) > huge(best.rooms) || (total(r.rooms) > 1.35 * total(best.rooms) * Math.max(1, r.labelled) / Math.max(1, best.labelled) && total(r.rooms) - gained > 1.35 * total(best.rooms)));
     if (!best || (!flooded && (r.labelled > best.labelled || (r.labelled === best.labelled && cutN < bestCut)))) { best = read; bestCut = cutN; }
     if (right && x1 < o.page.w) at.push({ x: x1 - 1e-6, y: (y0 + y1) / 2 });
     if (left && x0 > 0) at.push({ x: x0 + 1e-6, y: (y0 + y1) / 2 });

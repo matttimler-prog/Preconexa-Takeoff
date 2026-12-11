@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Raster } from "../rasterfill";
 import { area } from "./geom";
-import { dropBorderLines, dropDimLines, dropFrame, fillHatch, growRooms, isAreaList, labelClusters, planArea, roomSeeds, roomsFromSheet } from "./grow";
+import { dropBorderLines, dropDimLines, dropFrame, fillHatch, growRooms, guessLaundry, isAreaList, labelClusters, planArea, roomSeeds, roomsFromSheet } from "./grow";
+import type { Room } from "./types";
 import type { TextBit } from "./detect";
 
 /** 10 px per foot. Walls are 5 px black bars, thin lines are 1 px, doors and windows are gaps. */
@@ -254,5 +255,28 @@ describe("dimension lines", () => {
     const t = [{ str: "#2", x: 100, y: 100, h: 10 }, { str: "#3", x: 300, y: 100, h: 10 }, { str: "BEDROOM", x: 260, y: 100, h: 10 }];
     nameLoneNumbers(t);
     expect(t.map((x) => x.str)).toEqual(["Bedroom #2", "#3", "BEDROOM"]);
+  });
+});
+
+describe("guessLaundry", () => {
+  const box = (id: string, name: string, type: Room["type"], x: number, y: number, w: number, h: number): Room =>
+    ({ id, name, type, poly: [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }], openings: [] });
+  it("takes the unnamed small room by the garage for the laundry when the floor has none", () => {
+    const rooms = [box("k", "Kitchen", "kitchen", 0, 0, 20, 15), box("g", "Garage", "garage", 30, 0, 24, 24),
+      box("a", "Room 1", "other", 0, 16, 10, 8), box("b", "Room 2", "other", 22, 0, 8, 6)];
+    const out = guessLaundry(rooms);
+    expect(out.find((r) => r.id === "b")).toMatchObject({ type: "laundry", name: "Laundry (assumed)" });
+    expect(out.find((r) => r.id === "a")?.type).toBe("other");
+  });
+  it("leaves a floor that already has a laundry, and named rooms, alone", () => {
+    const rooms = [box("k", "Kitchen", "kitchen", 0, 0, 20, 15), box("l", "Laundry", "laundry", 0, 16, 8, 8), box("a", "Room 1", "other", 22, 0, 8, 6)];
+    expect(guessLaundry(rooms)).toEqual(rooms);
+    const named = [box("k", "Kitchen", "kitchen", 0, 0, 20, 15), box("o", "Office", "other", 22, 0, 8, 6)];
+    expect(guessLaundry(named)).toEqual(named);
+  });
+  it("gives each kitchen of a duplex its own", () => {
+    const rooms = [box("k1", "Kitchen", "kitchen", 0, 0, 15, 12), box("k2", "Kitchen", "kitchen", 100, 0, 15, 12),
+      box("a", "Room 1", "other", 0, 14, 6, 8), box("b", "Room 2", "other", 100, 14, 6, 8)];
+    expect(guessLaundry(rooms).filter((r) => r.type === "laundry").map((r) => r.id)).toEqual(["a", "b"]);
   });
 });

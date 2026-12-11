@@ -2,7 +2,7 @@ import { dilate, simplify, traceContour, wallMask, type Raster } from "../raster
 import { classify, detectRegions, inferOpenings, regionsToRooms, roomsFromPlan, type Region, type TextBit } from "./detect";
 import { normLabel, type LabelPrefs } from "./labelmemory";
 import type { Pt, Room, RoomType } from "./types";
-import { area } from "./geom";
+import { area, centroid } from "./geom";
 
 /**
  * Label-anchored room finding. A room label on the plan ("KITCHEN", "PRIMARY BEDROOM") says a room is there and roughly where, so every label
@@ -481,6 +481,19 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
     // a foundation plan's unexcavated parts (the slab under a porch or garage, with its wall and footing notes) are not rooms
     if (texts.some((t) => /\b(foundation|unexcavated|unex|footings?)\b/i.test(t.str) && inPoly({ x: t.x, y: t.y }, r.poly))) return false;
     return sqft(r) <= 300 ? Math.min(bw, bh) >= px(2.2) && fill >= 0.55 : Math.min(bw, bh) >= px(8) && fill >= 0.35; });
+  // a big unlabeled space read with the small closing radius runs through doorways into the laundry, mudroom or hall beyond it.
+  // Read it again with a radius that closes a 2'-10" door: when that cuts it into a main room and smaller ones, keep the pieces.
+  leftovers = leftovers.flatMap((r) => {
+    const bw = r.bbox.x1 - r.bbox.x0 + 1, bh = r.bbox.y1 - r.bbox.y0 + 1;
+    if (sqft(r) <= 300 || r.areaPx / (bw * bh) >= 0.75) return [r];
+    const W = img.w, own = new Uint8Array(W * img.h).fill(1);
+    for (let y = Math.max(0, Math.floor(r.bbox.y0)); y <= Math.min(img.h - 1, Math.ceil(r.bbox.y1)); y++) for (let x = Math.max(0, Math.floor(r.bbox.x0)); x <= Math.min(W - 1, Math.ceil(r.bbox.x1)); x++) if (inPoly({ x: x + 0.5, y: y + 0.5 }, r.poly)) own[y * W + x] = 0;
+    const parts = detectRegions(img, { radiiPx: [px(1.45)], minAreaPx: Math.round(12 * pxPerSqFt), maxAreaPx: Math.round(1500 * pxPerSqFt), walls: wallsIn, taken: own })
+      .filter((q) => { const qw = q.bbox.x1 - q.bbox.x0 + 1, qh = q.bbox.y1 - q.bbox.y0 + 1; return Math.min(qw, qh) >= px(2.2) && q.areaPx / (qw * qh) >= 0.5; });
+    const main = parts.reduce((m, q) => (!m || q.areaPx > m.areaPx ? q : m), undefined as Region | undefined);
+    if (parts.length < 2 || !main || sqft(main) < 250 || parts.reduce((t, q) => t + q.areaPx, 0) < 0.85 * r.areaPx) return [r];
+    return parts;
+  });
   // a bath is often drawn as several pieces (the shower, the vanity, the space by the door) split only by the thin lines of the shower,
   // the counter and the door swing. Small unlabeled pieces that meet a labeled bath across a thin line, not a wall, are part of it.
   for (const b of g.regions) {
@@ -564,5 +577,39 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   // An unfinished basement's future rooms are drawn with dashed lines that do not close, so the furnace or linen closet note grows over the
   // open basement around it. A closet or furnace space bigger than any real one is that basement.
   if (use.some((sd) => sd.type === "basement")) rooms = rooms.map((r) => ((r.type === "utility" || r.type === "closet") && area(r.poly) > 150 ? { ...r, type: "basement" as RoomType, name: "Basement" } : r));
+  rooms = guessLaundry(rooms);
   return { rooms: inferOpenings(rooms), labelled: g.regions.length, missed };
+}
+
+/** Shortest distance between two outlines (feet), corner to edge both ways. */
+function polyGap(a: Pt[], b: Pt[]): number {
+  const seg = (p: Pt, q: Pt, r: Pt) => { const dx = r.x - q.x, dy = r.y - q.y, L = dx * dx + dy * dy; const t = L ? Math.max(0, Math.min(1, ((p.x - q.x) * dx + (p.y - q.y) * dy) / L)) : 0; return Math.hypot(p.x - q.x - t * dx, p.y - q.y - t * dy); };
+  let d = Infinity;
+  for (const [u, v] of [[a, b], [b, a]]) for (const p of u) for (let i = 0; i < v.length; i++) d = Math.min(d, seg(p, v[i], v[(i + 1) % v.length]));
+  return d;
+}
+
+/**
+ * Every home has a washer and dryer, but plans often leave the laundry unnamed (a box with a sink, or just "W/D" drawn as symbols). When a
+ * floor with a kitchen has no laundry, the unnamed small room by the garage (the mudroom-laundry), else the one nearest the kitchen, is taken
+ * for it and named as an assumption the user can change. One per kitchen, so each unit of a duplex gets its own.
+ */
+export function guessLaundry(rooms: Room[]): Room[] {
+  const kitchens = rooms.filter((r) => r.type === "kitchen" && area(r.poly) >= 70);
+  const have = rooms.filter((r) => r.type === "laundry");
+  if (!kitchens.length || have.length >= kitchens.length) return rooms;
+  const garages = rooms.filter((r) => r.type === "garage");
+  const free = kitchens.filter((k) => !have.some((l) => polyGap(l.poly, k.poly) < 40));
+  const out = rooms.slice(); const used = new Set<string>();
+  for (const k of free) {
+    const kc = centroid(k.poly);
+    const pick = out.filter((r) => r.type === "other" && /^room\b/i.test(r.name) && !used.has(r.id) && area(r.poly) >= 25 && area(r.poly) <= 120 && polyGap(r.poly, k.poly) < 40)
+      .map((r) => { const g = garages.length ? Math.min(...garages.map((x) => polyGap(r.poly, x.poly))) : Infinity, c = centroid(r.poly);
+        return { r, score: (g <= 1.5 ? 0 : 100) + Math.hypot(c.x - kc.x, c.y - kc.y) }; })
+      .sort((a, b) => a.score - b.score)[0];
+    if (!pick) continue;
+    used.add(pick.r.id);
+    const i = out.indexOf(pick.r); out[i] = { ...pick.r, type: "laundry", name: "Laundry (assumed)" };
+  }
+  return out;
 }
