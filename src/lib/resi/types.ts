@@ -34,6 +34,7 @@ export type Assumptions = {
   kitchenCountersAssumed: boolean; // true when counter runs were guessed, not drawn
   recessedKitchen: boolean;
   canLights?: boolean;              // recessed cans through the living spaces, as most new-build plans draw them
+  allCans?: boolean;                // cans in every room as well: each bedroom (about 4), the office, closets and halls (an all-can spec)
   ceilingFans?: boolean;            // a ceiling fan outlet, on its own switch, in bedrooms and living rooms
   lowVoltage?: boolean;            // a TV outlet in each bedroom, living room and office, and a doorbell chime at the entry
   generalAmps: 15 | 20;            // branch circuits for general receptacles

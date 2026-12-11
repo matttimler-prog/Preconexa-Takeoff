@@ -178,3 +178,14 @@ describe("doors for rooms read apart from their neighbours", () => {
     expect(rooms.find((r) => r.id === "p")!.openings.length).toBe(0);
   });
 });
+
+describe("an all-can spec", () => {
+  it("puts cans in every bedroom, the office and the closets", () => {
+    const sq2 = (id: string, name: string, type: Room["type"], x: number, s: number): Room => ({ id, name, type, poly: [{ x, y: 0 }, { x: x + s, y: 0 }, { x: x + s, y: s }, { x, y: s }], openings: [] });
+    const rooms = inferOpenings([sq2("b", "Bedroom", "bedroom", 0, 11), sq2("h", "Hall", "hall", 11, 4), sq2("c", "Closet", "closet", 15, 4), sq2("o", "Office", "office", 19, 9)]);
+    const plain = gen2(rooms, { ...da2(), canLights: true }), all = gen2(rooms, { ...da2(), canLights: true, allCans: true });
+    const cans = (g: ReturnType<typeof gen2>, id: string) => g.devices.filter((d) => d.roomId === id && d.kind === "light-recessed").length;
+    expect([cans(plain, "b"), cans(plain, "c"), cans(plain, "o")]).toEqual([0, 0, 0]);
+    expect([cans(all, "b"), cans(all, "c"), cans(all, "o")]).toEqual([4, 1, 2]);
+  });
+});
