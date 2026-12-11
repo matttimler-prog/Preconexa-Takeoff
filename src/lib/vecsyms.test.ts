@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupName, receptacleKind, roundSymbols } from "./vecsyms";
+import { groupName, legendRow, receptacleKind, roundSymbols, triangles } from "./vecsyms";
 import type { TBox } from "./textboxes";
 
 describe("roundSymbols", () => {
@@ -36,5 +36,40 @@ describe("receptacleKind", () => {
   it("names the groups for the takeoff", () => {
     const g = roundSymbols([c, { x: 300, y: 100, r: 4.5 }], [], { segs: [...duplex, ...duplex.map(([a, b, d, e]) => [a + 200, b, d + 200, e] as [number, number, number, number])] });
     expect(g.map(groupName)).toEqual(["Duplex receptacle"]);
+  });
+});
+
+describe("triangles, floor boxes and data rough-ins", () => {
+  type S4 = [number, number, number, number];
+  // an equilateral triangle drawn as three separate lines, side 10, centred near (x, y)
+  const tri = (x: number, y: number, s = 10): S4[] => {
+    const h = (s * Math.sqrt(3)) / 2, A = [x - s / 2, y + h / 3], B = [x + s / 2, y + h / 3], C = [x, y - (2 * h) / 3];
+    return [[A[0]!, A[1]!, B[0]!, B[1]!], [B[0]!, B[1]!, C[0]!, C[1]!], [C[0]!, C[1]!, A[0]!, A[1]!]];
+  };
+  it("finds near-equilateral triangles drawn side by side and skips thin arrowheads", () => {
+    expect(triangles(tri(50, 50)).length).toBe(1);
+    expect(triangles([[0, 0, 9, 1], [9, 1, 9, -1.4], [9, -1.4, 0, 0]])).toEqual([]);
+  });
+  it("leaves out the pointed end of a box (a camera) but keeps a triangle sitting on a wall line", () => {
+    const t = tri(50, 50), y = 50 + (10 * Math.sqrt(3)) / 6;
+    const body: S4[] = [[42, y, 58, y], [42, y, 42, y + 20], [58, y, 58, y + 20]];
+    expect(triangles([...t, ...body])).toEqual([]);
+    expect(triangles([...t, [0, y, 200, y]]).length).toBe(1);
+  });
+  it("a circle around a triangle is a floor box; triangles alone are data; a solid triangle is an arrowhead", () => {
+    const c = { x: 100, y: 100, r: 6 }, c2 = { x: 300, y: 100, r: 6 };
+    const segs = [...tri(100, 100, 9), ...tri(300, 100, 9), ...tri(500, 100), ...tri(600, 100), ...tri(700, 100)];
+    const solid = [{ pts: [{ x: 695, y: 103 }, { x: 705, y: 103 }, { x: 700, y: 94 }] as [{ x: number; y: number }, { x: number; y: number }, { x: number; y: number }], filled: true }];
+    const g = roundSymbols([c, c2], [], { segs, solid });
+    expect(g.map((x) => [groupName(x), x.pts.length])).toEqual([["Floor box (power/data)", 2], ["Data rough-in (box, pull string, conduit)", 2]]);
+  });
+  it("WP beside a receptacle makes it weatherproof; a legend row and a detail bubble are not devices", () => {
+    const c = { x: 100, y: 100, r: 4.5 };
+    const duplex: S4[] = [[104.1, 101.9, 90.6, 101.9], [104.1, 98.1, 90.6, 98.1]];
+    expect(receptacleKind(c, duplex, [{ str: "WP", x: 106, y: 104, w: 8, h: 7 }])).toBe("wp");
+    expect(legendRow(100, 100, 4.5, [{ str: "NEW DUPLEX OUTLET", x: 140, y: 96, w: 80, h: 8 }])).toBe(true);
+    expect(legendRow(100, 100, 4.5, [{ str: "4' - 8\"", x: 110, y: 96, w: 20, h: 8 }])).toBe(false);
+    expect(roundSymbols([c, { x: 300, y: 100, r: 4.5 }], [{ str: "A4.3", x: 296, y: 97, w: 8, h: 6 }], { segs: [...duplex, ...duplex.map(([a, b, d, e]) => [a + 200, b, d + 200, e] as S4)], min: 1 })
+      .map((x) => groupName(x))).toEqual(["Duplex receptacle", 'Round symbol, 0.125" across']);
   });
 });

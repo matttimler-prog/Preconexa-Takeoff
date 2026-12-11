@@ -38,7 +38,7 @@ import type { PaletteItem } from "./components/CommandPalette";
 import { TOOLS, TOOL_BY_ID, keyLabel, toolForPreset } from "./lib/tools";
 import type { ToolDef } from "./lib/tools";
 import { RECTLIKE, TEXTLIKE, circleOf, isClosed, labelAnchor, outline, textBox, textBoxOf } from "./lib/shapes";
-import { sideTextBoxes, boxesInRect, findUrls, lineRects, parseLinkTarget, safeUrl, searchBoxes, textBoxes } from "./lib/textboxes";
+import { sideTextBoxes, tiltedTextBoxes, boxesInRect, findUrls, lineRects, parseLinkTarget, safeUrl, searchBoxes, textBoxes } from "./lib/textboxes";
 import type { Rect, TBox, TextItem } from "./lib/textboxes";
 import { CUSTOM_STAMP, STAMPS, stampText, stampWithDate } from "./lib/stamps";
 import { regionPolygon } from "./lib/rasterfill";
@@ -1243,9 +1243,14 @@ export function App() {
     setBusy(true);
     try {
       const p = await doc.getPage(page);
-      const g = extractGeometry((await p.getOperatorList()) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, p.getViewport({ scale: 1 }).transform as number[]);
+      // the sheet's own drawing only: markups already on the PDF (someone's count marks, clouds) are not symbols
+      const vt = p.getViewport({ scale: 1 }).transform as number[];
+      const g = extractGeometry((await p.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, vt);
       let boxes: TBox[] = []; try { boxes = await pageBoxes(page); } catch { /* no text */ }
-      const groups = roundSymbols(g.circles, boxes, { segs: g.segs });
+      // GFI, WP and the like are often written sideways or along an angled wall
+      let turned: TBox[] = [];
+      try { const items = (await p.getTextContent()).items.filter((i) => "str" in i) as unknown as TextItem[]; turned = [...sideTextBoxes(items, vt), ...tiltedTextBoxes(items, vt)]; } catch { /* no text */ }
+      const groups = roundSymbols(g.circles, [...boxes, ...turned], { segs: g.segs, solid: g.tris });
       if (!groups.length) { say("No repeated round symbols were found on this sheet. It may be a scan; use the box auto-count instead."); setBusy(false); return; }
       apply((x) => {
         let tk = x; const add: Measurement[] = [];
@@ -1257,7 +1262,7 @@ export function App() {
         });
         return finishAuto(tk, add, page);
       });
-      say(`Found ${groups.map((gr) => `${gr.pts.length} × ${groupName(gr).replace("Round symbol", "").replace(/^, /, "").trim()}`).join("; ")}. Receptacles are sorted into duplex, double duplex and GFI from their symbols; rename the other layers to what they are (J-box, floor box…). A few may be drawing detail.`);
+      say(`Found ${groups.map((gr) => `${gr.pts.length} × ${groupName(gr).replace("Round symbol", "").replace(/^, /, "").trim()}`).join("; ")}. Receptacles are sorted into duplex, double duplex, GFI and weatherproof from their symbols, and floor boxes and data rough-ins from their triangles; rename the other layers to what they are (J-box…). A few may be drawing detail.`);
     } catch { say("Couldn't read this sheet's drawing."); }
     setBusy(false);
   };

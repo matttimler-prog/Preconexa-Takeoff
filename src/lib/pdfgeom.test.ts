@@ -33,4 +33,10 @@ describe("pdf geometry", () => {
     const g = extractGeometry(list, OPS, [1, 0, 0, 1, 0, 0]);
     expect(g.centers.length).toBe(1); expect(g.centers[0].x).toBeCloseTo(10, 6); expect(g.centers[0].y).toBeCloseTo(10, 6);
   });
+  it("keeps closed three-sided paths as triangles, marked when filled", () => {
+    const list = { fnArray: [OPS.constructPath, OPS.fill, OPS.constructPath, OPS.stroke, OPS.constructPath, OPS.stroke],
+      argsArray: [[[OPS.moveTo, OPS.lineTo, OPS.lineTo, OPS.closePath], [0, 0, 10, 0, 5, 8]], null, [[OPS.moveTo, OPS.lineTo, OPS.lineTo, OPS.lineTo], [20, 0, 30, 0, 25, 8, 20, 0]], null, [[OPS.moveTo, OPS.lineTo, OPS.lineTo], [40, 0, 50, 0, 45, 8]], null] };
+    const g = extractGeometry(list, OPS, [1, 0, 0, 1, 0, 0]);
+    expect(g.tris.map((t) => [t.pts[0].x, t.filled])).toEqual([[0, true], [20, false]]);
+  });
 });

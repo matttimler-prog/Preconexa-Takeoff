@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boxesInRect, findUrls, lineRects, parseLinkTarget, safeUrl, searchBoxes, sideTextBoxes, textBoxes } from "./textboxes";
+import { boxesInRect, findUrls, lineRects, parseLinkTarget, safeUrl, searchBoxes, sideTextBoxes, textBoxes, tiltedTextBoxes } from "./textboxes";
 
 const VT = [1, 0, 0, -1, 0, 792]; // PDF y-up to page y-down
 const item = (str: string, x: number, y: number, w: number, fs = 10) => ({ str, transform: [fs, 0, 0, fs, x, y], width: w });
@@ -47,5 +47,14 @@ describe("sideways text", () => {
     expect(b[0].str).toBe("TILE SHOWER");
     expect(b[0].x).toBeCloseTo(41.8, 6); expect(b[0].w).toBeCloseTo(8.2, 6);
     expect(b[0].y).toBeCloseTo(722, 6); expect(b[0].h).toBeCloseTo(20, 6);
+  });
+});
+
+describe("tiltedTextBoxes", () => {
+  it("keeps text set at a slant and leaves level and sideways text to the other readers", () => {
+    const slant = { str: "GFI", transform: [2.23, -7.76, 7.78, 2.23, 696, 900], width: 15 };
+    const b = tiltedTextBoxes([slant, { str: "level", transform: [10, 0, 0, 10, 0, 0], width: 20 }, { str: "up", transform: [0, 10, -10, 0, 50, 50], width: 20 }], VT);
+    expect(b.map((x) => x.str)).toEqual(["GFI"]);
+    expect(b[0]!.w).toBeGreaterThan(0); expect(b[0]!.h).toBeGreaterThan(0);
   });
 });
