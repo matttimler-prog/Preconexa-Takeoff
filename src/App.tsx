@@ -2155,7 +2155,8 @@ export function App() {
       if ((o?.ocr || roomSeeds(texts).length < 3) && canvas) {
         if (!said) o?.onStatus?.("Reading the drawn labels. This can take a minute…");
         try {
-          const words = roomLabelWords(await ocrCanvas(canvas));
+          // twice: as drawn, then with the drawn lines erased (about 0.2 in and longer), which finds underlined names
+          const words = roomLabelWords(await ocrCanvas(canvas, undefined, { linesErased: true, minRun: Math.max(12, Math.round(14.4 * s)) }));
           for (const w of words) {
             const cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2;
             if (px.some((r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h)) continue; // already real text
