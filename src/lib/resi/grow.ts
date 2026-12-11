@@ -43,7 +43,10 @@ export function labelClusters(texts: TextBit[]): { str: string; x: number; y: nu
   const hOf = (b: TextBit) => b.h ?? 12, wOf = (b: TextBit) => b.w ?? b.str.length * (b.h ?? 12) * 0.6;
   for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
     const a = t[i], b = t[j], h = Math.max(hOf(a), hOf(b));
-    if (Math.abs(hOf(a) - hOf(b)) > h * 0.35) continue; // same lettering size
+    // same lettering size. OCR can draw one word's box taller than its letters (a stray mark above it): then the letters' width says it
+    const perChar = (x: TextBit) => wOf(x) / Math.max(1, x.str.replace(/\s/g, "").length);
+    const sameSize = Math.abs(hOf(a) - hOf(b)) <= h * 0.35 || (a.w !== undefined && b.w !== undefined && Math.min(a.str.length, b.str.length) >= 3 && Math.abs(hOf(a) - hOf(b)) <= h * 0.5 && Math.abs(perChar(a) - perChar(b)) <= 0.2 * Math.max(perChar(a), perChar(b)));
+    if (!sameSize) continue;
     const dy = Math.abs(a.y - b.y), dx = Math.abs(a.x - b.x);
     const gap = dx - (wOf(a) + wOf(b)) / 2;
     const sameLine = dy < h * 0.6 && gap < h * 1.6;
@@ -56,7 +59,9 @@ export function labelClusters(texts: TextBit[]): { str: string; x: number; y: nu
   for (const g of groups.values()) {
     if (g.length > 5) continue; // a paragraph of notes, not a label
     g.sort((a, b) => (Math.abs(a.y - b.y) < hOf(a) * 0.6 ? a.x - b.x : a.y - b.y));
-    out.push({ str: g.map((b) => b.str.trim()).join(" "), x: g.reduce((s, b) => s + b.x, 0) / g.length, y: g.reduce((s, b) => s + b.y, 0) / g.length });
+    // a lone number between two words is a stray mark the OCR read beside the name ("GREAT 3 ROOM"); a number at the end is the room's ("BEDROOM 2")
+    const words = g.map((b) => b.str.trim()).join(" ").split(" ");
+    out.push({ str: words.filter((wd, k) => !(/^\d{1,2}$/.test(wd) && k > 0 && k < words.length - 1 && /[A-Za-z]{2,}/.test(words[k + 1]))).join(" "), x: g.reduce((s, b) => s + b.x, 0) / g.length, y: g.reduce((s, b) => s + b.y, 0) / g.length });
   }
   return out;
 }

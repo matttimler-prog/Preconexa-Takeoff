@@ -34,6 +34,8 @@ export async function ocrCanvas(canvas: HTMLCanvasElement, onProgress?: (p: numb
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const worker: any = await T.createWorker("eng", 1, { ...local, logger: (m: { status?: string; progress?: number }) => { if (m.status === "recognizing text" && onProgress && typeof m.progress === "number") onProgress(m.progress); } });
   try {
+    // Sparse text: a drawing's labels are scattered words, not paragraphs. On the test plans this finds more room names than page layout mode.
+    await worker.setParameters({ tessedit_pageseg_mode: "11" });
     const r = await worker.recognize(canvas);
     const words = (r?.data?.words ?? []) as { text: string; confidence: number; bbox: { x0: number; y0: number; x1: number; y1: number } }[];
     return words.map((w) => ({ text: w.text, conf: w.confidence, x0: w.bbox.x0, y0: w.bbox.y0, x1: w.bbox.x1, y1: w.bbox.y1 }));

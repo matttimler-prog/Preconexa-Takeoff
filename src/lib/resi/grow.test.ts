@@ -41,6 +41,11 @@ describe("labels", () => {
     const c = labelClusters([word("GREAT ROOM 19'-8\" x 21'-0\"", 100, 100), word("1/ 10'-6 Bedroom #3 $", 300, 300), word("1/2 BATH", 50, 50)]).map((x) => x.str);
     expect(c).toContain("GREAT ROOM"); expect(c).toContain("Bedroom #3"); expect(c).toContain("1/2 BATH");
   });
+  it("joins a scanned two-line label when OCR drew one word's box too tall and read a stray mark beside it", () => {
+    // Hidden Hollow: GREAT boxed 46 px tall over ROOM at 29 px, with a stray "3" read to its right
+    const c = labelClusters([{ str: "GREAT", x: 3347, y: 1126, w: 142, h: 46 }, { str: "3", x: 3445, y: 1130, w: 14, h: 30 }, { str: "ROOM", x: 3347, y: 1184, w: 129, h: 29 }]).map((x) => x.str);
+    expect(c).toEqual(["GREAT ROOM"]);
+  });
   it("ignores fixture and note text", () => {
     const s = roomSeeds([word("SHOWER", 50, 10), word("WASHER", 10, 80), word("PRIMARY", 10, 150), word("BATH", 55, 150), word("W/C", 10, 220)]);
     expect(s.map((x) => x.type).sort()).toEqual(["bath", "halfbath"]);
