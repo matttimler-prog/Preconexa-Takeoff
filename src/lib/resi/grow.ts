@@ -540,6 +540,8 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
     { const bw = (r.bbox.x1 - r.bbox.x0) / ppf, bh = (r.bbox.y1 - r.bbox.y0) / ppf; // a long narrow space with no name is a hall
       if (Math.min(bw, bh) <= 5.5 && Math.max(bw, bh) >= 8 && a <= 1.3 * Math.min(bw, bh) * Math.max(bw, bh)) return { type: "hall", name: "Hall" }; }
     if (a >= 30 && a <= 500 && openShare(r) >= 0.2) return { type: "porch", name: "Porch" };
+    // no bedroom, office or den is under 50 sq ft: a small closed space with no name is a closet, storage or mechanical space, not a room to ring with receptacles
+    if (a < 50) return { type: "closet", name: "Closet" };
     return undefined;
   };
   const forced = [...g.regions.map((r) => { const s = use[r.seed]; const k = classify(s.text);
@@ -591,7 +593,7 @@ function polyGap(a: Pt[], b: Pt[]): number {
 
 /**
  * Every home has a washer and dryer, but plans often leave the laundry unnamed (a box with a sink, or just "W/D" drawn as symbols). When a
- * floor with a kitchen has no laundry, the unnamed small room by the garage (the mudroom-laundry), else the one nearest the kitchen, is taken
+ * floor with a kitchen has no laundry, the unnamed small room or closet by the garage (the mudroom-laundry), else the one nearest the kitchen, is taken
  * for it and named as an assumption the user can change. One per kitchen, so each unit of a duplex gets its own.
  */
 export function guessLaundry(rooms: Room[]): Room[] {
@@ -603,7 +605,7 @@ export function guessLaundry(rooms: Room[]): Room[] {
   const out = rooms.slice(); const used = new Set<string>();
   for (const k of free) {
     const kc = centroid(k.poly);
-    const pick = out.filter((r) => r.type === "other" && /^room\b/i.test(r.name) && !used.has(r.id) && area(r.poly) >= 25 && area(r.poly) <= 120 && polyGap(r.poly, k.poly) < 40)
+    const pick = out.filter((r) => ((r.type === "other" && /^room\b/i.test(r.name)) || (r.type === "closet" && !r.src)) && !used.has(r.id) && area(r.poly) >= 25 && area(r.poly) <= 120 && polyGap(r.poly, k.poly) < 40)
       .map((r) => { const g = garages.length ? Math.min(...garages.map((x) => polyGap(r.poly, x.poly))) : Infinity, c = centroid(r.poly);
         return { r, score: (g <= 1.5 ? 0 : 100) + Math.hypot(c.x - kc.x, c.y - kc.y) }; })
       .sort((a, b) => a.score - b.score)[0];
