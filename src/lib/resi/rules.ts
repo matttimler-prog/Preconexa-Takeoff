@@ -92,10 +92,17 @@ function switches(c: Ctx, r: Room) {
     return inset(r, edgePoint(r, o.edge, d), 0.4);
   };
   const threeWay = doors.length >= 2 || r.type === "hall" || r.type === "stairs";
-  const entries = threeWay ? doors.slice(0, Math.max(2, doors.length > 2 ? 2 : doors.length)) : doors.slice(0, 1);
-  entries.forEach((o) => add(c, r, threeWay && entries.length > 1 ? "switch-3way" : "switch", pos(o),
-    threeWay && entries.length > 1 ? "Switch at each entry so lights can be controlled from either door." : "Switch for the room lighting at the entry.", threeWay ? "210.70(A)(2)(b)" : "210.70(A)(1)"));
-  if (c.a.ceilingFans && FAN_ROOMS.includes(r.type) && area(r.poly) >= 90 && c.devices.some((d) => d.roomId === r.id && d.kind === "fan-ceiling"))
+  // Big open rooms with many doors get a third control point (a 4-way between two 3-ways).
+  const big = area(r.poly) >= 400 && doors.length >= 3 && r.type !== "garage";
+  const entries = threeWay ? doors.slice(0, big ? 3 : 2) : doors.slice(0, 1);
+  entries.forEach((o, i) => add(c, r, threeWay && entries.length > 1 ? "switch-3way" : "switch", pos(o),
+    i === 2 ? "Third control point for the room lighting; this one is a 4-way between the two 3-ways (assumed)." : threeWay && entries.length > 1 ? "Switch at each entry so lights can be controlled from either door." : "Switch for the room lighting at the entry.", threeWay ? "210.70(A)(2)(b)" : "210.70(A)(1)", i === 2 ? { assumed: true } : undefined));
+  // Recessed cans are switched in zones: one more switch leg, on a dimmer, for about every 8 cans.
+  const cans = c.devices.filter((d) => d.roomId === r.id && d.kind === "light-recessed").length;
+  for (let z = 1; z < Math.ceil(cans / 8); z++) add(c, r, "switch-dimmer", pos(entries[0]), "Dimmer for another zone of recessed lights (assumed, about one per 8 cans).", "Common practice", { assumed: true });
+  if (r.type === "kitchen" && c.devices.some((d) => d.roomId === r.id && d.kind === "light" && d.label === "Pendant"))
+    add(c, r, "switch", pos(entries[0]), "Switch for the island pendants (assumed).", "Common practice", { assumed: true });
+  if (c.devices.some((d) => d.roomId === r.id && d.kind === "fan-ceiling"))
     add(c, r, "switch", pos(entries[0]), "Separate switch for the ceiling fan, beside the light switch (assumed).", "Common practice", { assumed: true });
 }
 
@@ -136,7 +143,15 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
             for (const d of spread(b0 - a0, 4)) add(c, r, "receptacle-gfci", inset(r, edgePoint(r, k.edge, a0 + d), 0.5), "Counter wall: no point along the counter more than 24 in from a receptacle. GFCI at counters.", "210.52(C), 210.8(A)", { assumed: asm.kitchenCountersAssumed });
           }
         }
-        if (r.islandFt && r.islandFt >= 2) add(c, r, "receptacle-gfci", centroid(r.poly), "Island or peninsula of 12 in by 24 in or more needs at least one receptacle.", "210.52(C)(2)", { assumed: true });
+        // Open kitchens of 300 sq ft or more nearly always have an island; assume one when none is marked.
+        const island = (r.islandFt ?? 0) >= 2 || (r.islandFt === undefined && sf >= 300);
+        if (island) {
+          const cc = centroid(r.poly);
+          add(c, r, "receptacle-gfci", cc, r.islandFt ? "Island or peninsula of 12 in by 24 in or more needs at least one receptacle." : "Island receptacle (an island is assumed in a kitchen this size; delete it if there is none).", "210.52(C)(2)", { assumed: true });
+          if (sf >= 300) for (const dx of [-3, 0, 3]) add(c, r, "light", { x: cc.x + dx, y: cc.y + 1.5 }, "Pendant over the island (assumed).", "210.70(A)(1)", { assumed: true, label: "Pendant" });
+        }
+        // A kitchen that opens into the living area gets the living room's ceiling fan.
+        if (c.a.ceilingFans && sf >= 600) { const cc = centroid(r.poly); add(c, r, "fan-ceiling", { x: cc.x, y: cc.y - 6 }, "Ceiling fan in the living part of the open great room (assumed).", "314.27(C)", { assumed: true }); }
         if (asm.range === "electric") add(c, r, "receptacle-240", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.5), 0.8), "Electric range, 240 V, 40 or 50 A. Location is a guess; move it to the range.", "210.19(A)(3), 422.10", { amps: 50, volts: 240, assumed: true, label: "Range" });
         if (asm.dishwasher) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.3), 0.8), "Dishwasher on its own circuit (assumed). Move it to the sink cabinet.", "422.10, 210.8(D)", { amps: 20, volts: 120, assumed: true, label: "Dishwasher" });
         if (asm.disposal) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.35), 0.8), "Disposal (assumed), under the sink.", "422.10", { amps: 20, volts: 120, assumed: true, label: "Disposal" });

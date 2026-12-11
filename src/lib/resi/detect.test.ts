@@ -132,3 +132,13 @@ describe("eraseBoxes", () => {
     expect(px(out, 3, 3)).toBe(255); expect(px(out, 8, 8)).toBe(0); expect(px({ data }, 3, 3)).toBe(0);
   });
 });
+describe("classify OCR text", () => {
+  it("snaps a misread room word one letter off", () => {
+    expect(classify("BEDRQOM #2")).toEqual({ type: "bedroom", name: "Bedroom #2" });
+    expect(classify("KITCHFN")?.type).toBe("kitchen");
+    expect(classify("LAUND.")?.type).toBe("laundry");
+    expect(classify("PWD.")?.type).toBe("halfbath");
+    expect(classify("CANTILEVER")).toBeNull();
+    expect(classify("HEADER")).toBeNull();
+  });
+});

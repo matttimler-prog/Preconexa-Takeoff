@@ -35,3 +35,9 @@ console.log(`receptacles ${l.devices.filter((x) => x.kind.startsWith("receptacle
 console.log(`service ${lc.serviceAmps} A, demand ${lc.demandAmps} A, panel ${s.used}/${s.spaces}, legs A ${s.legA} B ${s.legB} (${s.imbalancePct}% apart)`);
 console.log(`budget: material $${est.material}, ${est.hours} hrs, total $${est.total}`);
 for (const w of [...s.warnings, ...out.warnings].slice(0, 8)) console.log("warn:", w);
+if (process.env.BT_ROOMS) for (const r of d.rooms) {
+  const ds = l.devices.filter((x) => x.roomId === r.id);
+  const m: Record<string, number> = {};
+  for (const x of ds) m[x.kind] = (m[x.kind] ?? 0) + 1;
+  console.log(`  ${r.name} (${r.type}, ${Math.round(Math.abs(r.poly.reduce((s, p, i, a) => s + p.x * a[(i + 1) % a.length].y - a[(i + 1) % a.length].x * p.y, 0) / 2))} sf, ${r.openings.length} openings): ${Object.entries(m).map(([k, v]) => `${k} ${v}`).join(", ")}`);
+}

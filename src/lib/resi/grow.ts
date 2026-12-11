@@ -22,7 +22,7 @@ const erode = (m: Uint8Array, w: number, h: number, r: number): Uint8Array => {
 const count = (m: Uint8Array) => { let c = 0; for (let i = 0; i < m.length; i++) if (m[i]) c++; return c; };
 
 /** Words that sit on a plan next to a room name but are not rooms (fixtures, appliances, notes). */
-const NOT_ROOMS = /\b(shower|tub|bathing|toilet|washer|dryer|vanity|lav|sink|range|oven|fridge|refrigerator|dishwasher|archer|acrylic|door|glass|above|raised|portion|attic|access|outline|room above|ceiling|vaulted|truss(es)?|down|up|countertop|pot|filler|island|detail|ref)\b/i;
+const NOT_ROOMS = /\b(shower|tub|bathing|toilet|washer|dryer|vanity|lav|sink|range|oven|fridge|refrigerator|dishwasher|archer|acrylic|door|glass|above|raised|portion|attic|access|outline|room above|ceiling|vaulted|truss(es)?|down|up|countertop|pot|filler|island|detail|ref|heights?|wall|floor)\b/i;
 
 /** Group the words of a page into labels: neighbours on one line, or stacked one line under another, belong together. Needs word sizes. */
 /** Dimension strings and notes ride along beside room names ("19'-8", "1/", "$"). Only words, a "1/2", or a short number or #number stay in a label. */
@@ -86,8 +86,8 @@ export function roomSeeds(texts: TextBit[], prefs?: LabelPrefs): Seed[] {
   return seeds;
 }
 
-export type GrowOpts = { doorPx: number; wallOpenPx: number; envPx?: number; speckPx?: number; thinPx?: number; minAreaPx: number; maxAreaPx: number; threshold?: number; simplifyEps?: number };
-export type GrowResult = { regions: (Region & { seed: number })[]; walls: Uint8Array; heavy: boolean; claimed: Uint8Array; outside: Uint8Array };
+export type GrowOpts = { doorPx: number; wallOpenPx: number; envPx?: number; hatchPx?: number; speckPx?: number; thinPx?: number; minAreaPx: number; maxAreaPx: number; threshold?: number; simplifyEps?: number };
+export type GrowResult = { regions: (Region & { seed: number })[]; walls: Uint8Array; heavy: boolean; claimed: Uint8Array; outside: Uint8Array; hatched?: boolean };
 
 /** Opening: drop every stroke thinner than 2r+1 pixels. */
 const open = (m: Uint8Array, w: number, h: number, r: number) => dilate(erode(m, w, h, r), w, h, r);
@@ -112,10 +112,51 @@ export function dropSpecks(m: Uint8Array, w: number, h: number, minPx: number): 
   return out;
 }
 
-export function wallsOf(img: Raster, wallOpenPx: number, threshold = 170, minSpanPx = 0): { walls: Uint8Array; heavy: boolean } {
-  const all = wallMask(img, threshold);
+/** Drop ink that runs nearly the whole width or height of the crop: the sheet's border frame and title-block rules. Left in, the frame
+ *  closes the house off from the paper around it, and a garage with an open door fills down to the sheet edge. Only ink the crop cuts
+ *  through counts, so the house itself, which sits inside the crop's margin, is never dropped. */
+export function dropFrame(m: Uint8Array, w: number, h: number, share = 0.75): Uint8Array {
+  const out = m.slice(), seen = new Uint8Array(m.length), stack = new Int32Array(m.length);
+  for (let s = 0; s < m.length; s++) {
+    if (!m[s] || seen[s]) continue;
+    let sp = 0, x0 = w, y0 = h, x1 = 0, y1 = 0; const members: number[] = [];
+    stack[sp++] = s; seen[s] = 1;
+    while (sp) {
+      const i = stack[--sp], x = i % w, y = (i - x) / w; members.push(i);
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i >= w ? i - w : -1, i < m.length - w ? i + w : -1]) if (j >= 0 && m[j] && !seen[j]) { seen[j] = 1; stack[sp++] = j; }
+    }
+    const edge = x0 <= 1 || y0 <= 1 || x1 >= w - 2 || y1 >= h - 2; // the frame is cut by the crop; a house drawing sits inside its margin
+    // and it is only a few lines, a few pixels thick: far less ink than a house, whose dimension lines can also run to the crop edge
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1, thinInk = members.length <= 2 * (bw + bh) * 5;
+    if (edge && thinInk && (bw >= w * share || bh >= h * share)) for (const i of members) out[i] = 0;
+  }
+  return out;
+}
+
+/** Fill cross-hatching solid: close the ink by `r`, but keep a filled pixel only where the ink around it is dense, as it is inside a
+ *  hatched wall band. Single lines (cabinets, fixtures, dimensions) are sparse and stay as they were, so rooms are not cut up. */
+export function fillHatch(m: Uint8Array, w: number, h: number, r: number, minShare = 0.2): Uint8Array {
+  const closed = erode(dilate(m, w, h, r), w, h, r);
+  const S = new Int32Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) { let row = 0; for (let x = 0; x < w; x++) { row += m[y * w + x] ? 1 : 0; S[(y + 1) * (w + 1) + x + 1] = S[y * (w + 1) + x + 1] + row; } }
+  const R = r, out = m.slice();
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x; if (m[i] || !closed[i]) continue;
+    const xa = Math.max(0, x - R), xb = Math.min(w, x + R + 1), ya = Math.max(0, y - R), yb = Math.min(h, y + R + 1);
+    const ink = S[yb * (w + 1) + xb] - S[ya * (w + 1) + xb] - S[yb * (w + 1) + xa] + S[ya * (w + 1) + xa];
+    if (ink >= minShare * (xb - xa) * (yb - ya)) out[i] = 1;
+  }
+  return out;
+}
+
+export function wallsOf(img: Raster, wallOpenPx: number, threshold = 170, minSpanPx = 0, hatchPx = 0): { walls: Uint8Array; heavy: boolean } {
+  let all = wallMask(img, threshold);
+  if (hatchPx > 0) all = dropFrame(all, img.w, img.h);
   if (wallOpenPx < 1) return { walls: all, heavy: false };
-  let hv = open(all, img.w, img.h, wallOpenPx);
+  // A wall drawn as two thin lines with cross-hatching between (a 2x6 or fire-rated wall) is no heavier than a dimension line until the
+  // hatching is filled in: close the ink by about a wall's half-thickness first, so the hatched band becomes one solid wall.
+  let hv = open(hatchPx > 0 ? fillHatch(all, img.w, img.h, hatchPx) : all, img.w, img.h, wallOpenPx);
   if (minSpanPx > 0) hv = dropSpecks(hv, img.w, img.h, minSpanPx);
   const a = count(all), b = count(hv);
   // thin single-line walls vanish under the opening; only trust the heavy mask when it keeps a real share of the ink
@@ -124,7 +165,7 @@ export function wallsOf(img: Raster, wallOpenPx: number, threshold = 170, minSpa
 
 export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
   const { w, h } = img, n = w * h;
-  const { walls, heavy } = wallsOf(img, o.wallOpenPx, o.threshold ?? 170, o.speckPx ?? 0);
+  const { walls, heavy } = wallsOf(img, o.wallOpenPx, o.threshold ?? 170, o.speckPx ?? 0, o.hatchPx ?? 0);
   const Rbig = Math.max(1, Math.round(o.doorPx / 2));
   const q = new Int32Array(n), L = new Int16Array(n);
   const nbrs = (i: number, x: number) => [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i >= w ? i - w : -1, i < n - w ? i + w : -1];
@@ -219,7 +260,7 @@ export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
     });
     pending = pending.filter((si) => !done.has(si) && !placed.includes(si));
   }
-  return { regions, walls, heavy, claimed, outside };
+  return { regions, walls, heavy, claimed, outside, hatched: (o.hatchPx ?? 0) > 0 };
 }
 
 /** The part of a sheet that holds the floor plan: the biggest cluster of room labels, plus a margin for the walls and dimension strings.
@@ -245,11 +286,14 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   if (seeds.length < 2) return { rooms: shift(roomsFromPlan(img, texts, feetPerPx, opts).rooms), labelled: 0, missed: [] };
   const ppf = 1 / feetPerPx, pxPerSqFt = ppf * ppf, door = opts.doorFt ?? 3.4;
   const px = (ft: number) => Math.max(1, Math.round(ft * ppf));
-  const run = (sd: Seed[]) => growRooms(img, sd, { doorPx: px(door), wallOpenPx: Math.max(1, Math.round(0.0185 * ppf)), envPx: px(10), speckPx: px(1.2), thinPx: px(1.8), minAreaPx: Math.round((opts.minSqFt ?? 8) * pxPerSqFt), maxAreaPx: Math.round((opts.maxSqFt ?? 2500) * pxPerSqFt) });
+  const run = (sd: Seed[], hatch = false) => growRooms(img, sd, { doorPx: px(door), wallOpenPx: Math.max(1, Math.round(0.0185 * ppf)), envPx: px(10), hatchPx: hatch ? px(0.15) : 0, speckPx: px(1.2), thinPx: px(1.8), minAreaPx: Math.round((opts.minSqFt ?? 8) * pxPerSqFt), maxAreaPx: Math.round((opts.maxSqFt ?? 2500) * pxPerSqFt) });
   let use = seeds, g = run(use);
+  // labels that grew no room of their own: on plans that draw walls as two lines with cross-hatching the walls read as thin lines and
+  // the rooms behind them leak outside. Try again with the hatching filled in, and keep that read only if it finds more rooms.
+  if (g.regions.length < use.length) { const h = run(use, true); if (h.regions.length > g.regions.length) g = h; }
   // a stair seed comes from the tread notes alone; if it swallowed a whole open space it was not where the stairs are, so grow again without it
   const bigStair = g.regions.filter((r) => use[r.seed].type === "stairs" && r.areaPx / pxPerSqFt > 160).map((r) => r.seed);
-  if (bigStair.length) { use = use.filter((_, i) => !bigStair.includes(i)); g = run(use); }
+  if (bigStair.length) { use = use.filter((_, i) => !bigStair.includes(i)); g = run(use, g.hatched); }
   const taken = new Uint8Array(img.w * img.h); const dil = dilate(g.claimed, img.w, img.h, 2);
   for (let i = 0; i < taken.length; i++) taken[i] = dil[i];
   // the outside of the house counts as wall for the leftovers, so an unlabeled great room with a patio door is still a closed space
@@ -258,7 +302,11 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   const found = detectRegions(img, { radiiPx: [...new Set([door / 3.4, 0.45, 0.12].map(px))], minAreaPx: Math.round(12 * pxPerSqFt), maxAreaPx: Math.round(1500 * pxPerSqFt), walls: wallsIn, taken });
   // unlabeled leftovers must look like rooms: not a sliver, and mostly rectangular (cabinet runs, hatching and stair treads are neither)
   const sqft = (r: Region) => r.areaPx / pxPerSqFt;
+  // and they sit within the house: inside the box around the labeled rooms (a notes column or title block beside the plan has boxes too)
+  const hb = g.regions.length ? g.regions.reduce((b, r) => ({ x0: Math.min(b.x0, r.bbox.x0), y0: Math.min(b.y0, r.bbox.y0), x1: Math.max(b.x1, r.bbox.x1), y1: Math.max(b.y1, r.bbox.y1) }), { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity }) : null;
+  const inHouse = (r: Region) => !hb || (Math.min(r.bbox.x1, hb.x1 + px(3)) - Math.max(r.bbox.x0, hb.x0 - px(3)) > 0.5 * (r.bbox.x1 - r.bbox.x0) && Math.min(r.bbox.y1, hb.y1 + px(3)) - Math.max(r.bbox.y0, hb.y0 - px(3)) > 0.5 * (r.bbox.y1 - r.bbox.y0));
   const leftovers = found.filter((r) => { const bw = r.bbox.x1 - r.bbox.x0 + 1, bh = r.bbox.y1 - r.bbox.y0 + 1, fill = r.areaPx / (bw * bh);
+    if (!inHouse(r)) return false;
     return sqft(r) <= 300 ? Math.min(bw, bh) >= px(2.2) && fill >= 0.55 : Math.min(bw, bh) >= px(8) && fill >= 0.35; });
   const regions: Region[] = [...g.regions, ...leftovers];
   // a big space with no label (an open great room, a hall) is still a room: it gets a plain name and a question instead of being lost

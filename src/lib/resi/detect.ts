@@ -82,11 +82,11 @@ export function rectify(poly: Pt[], tol: number): Pt[] {
 
 /** Keyword table for naming rooms from the plan's own text. First match wins, so order matters. */
 const NAMES: [RegExp, RoomType][] = [
-  [/(\b(powder|half\s*bath|1\/2\s*bath|wc|toilet|lav)\b|\bw\/c\b)/, "halfbath"],
+  [/(\b(powder|pwd|half\s*bath|1\/2\s*bath|wc|toilet|lav)\b|\bw\/c\b)/, "halfbath"],
   [/\b(master\s*bath|m\.?\s*bath|bath(room)?|ba|bth|shower|tub)\b/, "bath"],
   [/\b(kitchen|kit|kitchenette)\b/, "kitchen"],
   [/\b(dining|dinette|din|nook|breakfast|eat[\s-]*in)\b/, "dining"],
-  [/\b(laundry|laun|w\/d|wash(er)?|dryer)\b/, "laundry"],
+  [/\b(laundry|laund?|w\/d|wash(er)?|dryer)\b/, "laundry"],
   [/\b(garage|gar|carport|car)\b/, "garage"],
   [/\b(mech(anical)?|utility|util|furnace|water\s*heater|elec(trical)?)\b/, "utility"],
   [/\b(closet|clo|cl|wic|w\.i\.c\.?|walk[\s-]*in|pantry|linen|storage|stor)\b|(^|\s)w\.i\.?(?=\s|$)/, "closet"],
@@ -104,9 +104,32 @@ const DIM = /\d+\s*['"]|\bx\b|\d+\s*sf\b|\d+\s*sq/i;
 export function classify(text: string): { type: RoomType; name: string } | null {
   const words = text.trim();
   if (!words) return null;
-  const lower = words.toLowerCase().replace(/[^a-z0-9/'.\s-]/g, " ");
-  for (const [re, type] of NAMES) if (re.test(lower)) return { type, name: titleCase(words.replace(DIM, "").replace(/\s+/g, " ").trim()) || type };
-  return null;
+  const hit = (w: string) => {
+    const lower = w.toLowerCase().replace(/[^a-z0-9/'.\s-]/g, " ");
+    for (const [re, type] of NAMES) if (re.test(lower)) return { type, name: titleCase(w.replace(DIM, "").replace(/\s+/g, " ").trim()) || type };
+    return null;
+  };
+  // Scanned sheets come through OCR, which misreads a letter now and then (BEDRQOM, KITCHFN). Retry with each long word
+  // snapped to the room word it is one letter away from.
+  return hit(words) ?? (() => { const fixed = words.replace(/[A-Za-z0-9]{5,}/g, ocrFix); return fixed !== words ? hit(fixed) : null; })();
+}
+const ROOM_WORDS = ["bedroom", "bathroom", "kitchen", "dining", "laundry", "garage", "closet", "pantry", "foyer", "entry", "office", "family", "living", "porch",
+  "primary", "master", "hallway", "stairs", "utility", "mechanical", "basement", "powder", "shower", "mudroom", "storage", "nursery"];
+function within1(a: string, b: string): boolean {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0, j = 0, d = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    if (++d > 1) return false;
+    if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; }
+  }
+  return d + (a.length - i) + (b.length - j) <= 1;
+}
+function ocrFix(w: string): string {
+  const lw = w.toLowerCase().replace(/0/g, "o").replace(/1/g, "l").replace(/5/g, "s");
+  if (ROOM_WORDS.includes(lw)) return lw;
+  const m = ROOM_WORDS.find((r) => r.length >= 5 && within1(lw, r));
+  return m ?? w;
 }
 const titleCase = (s: string) => s.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase());
 

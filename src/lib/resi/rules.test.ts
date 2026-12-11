@@ -159,3 +159,22 @@ describe("geom", () => {
   it("area of a 20x14 rectangle", () => expect(area(house()[0].poly)).toBe(280));
   it("edge length", () => expect(edgeLen(house()[0], 0)).toBe(20));
 });
+describe("open great room", () => {
+  const great = (): Room[] => [rect("gr", "Kitchen / great room", "kitchen", 0, 0, 40, 25, [
+    { edge: 0, offset: 4, width: 3, kind: "exterior" }, { edge: 1, offset: 4, width: 3, kind: "opening" },
+    { edge: 2, offset: 4, width: 3, kind: "door" }, { edge: 3, offset: 4, width: 3, kind: "door" }])];
+  it("gets an assumed island with pendants, zone dimmers, a third control point and a fan", () => {
+    const g = generate(great(), { ...defaultAssumptions(), canLights: true, ceilingFans: true });
+    const n = (k: string) => g.devices.filter((d) => d.kind === k).length;
+    expect(g.devices.filter((d) => d.label === "Pendant").length).toBe(3);
+    expect(n("light-recessed")).toBeGreaterThan(16);
+    expect(n("switch-dimmer")).toBe(Math.ceil(n("light-recessed") / 8) - 1);
+    expect(n("switch-3way")).toBe(3);
+    expect(n("fan-ceiling")).toBe(1);
+    expect(g.devices.filter((d) => d.kind === "switch" && /pendant|fan/i.test(d.reason)).length).toBe(2);
+  });
+  it("a small kitchen gets no assumed island", () => {
+    const g = generate([rect("k", "Kitchen", "kitchen", 0, 0, 12, 12, [{ edge: 0, offset: 4, width: 3, kind: "door" }])], defaultAssumptions());
+    expect(g.devices.some((d) => d.label === "Pendant")).toBe(false);
+  });
+});

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { sideTextBoxes, textBoxes, type TextItem } from "../../src/lib/textboxes";
+import { wordsToBoxes } from "../../src/lib/ocr";
 import { readSheet, type Box } from "../../src/lib/resi/sheet";
 import { area } from "../../src/lib/resi/geom";
 import type { Room } from "../../src/lib/resi/types";
@@ -34,7 +35,9 @@ export async function readPage(pdfPath: string, pg: number) {
   const p = await doc.getPage(pg); const vp = p.getViewport({ scale: 1 });
   const tc = await p.getTextContent();
   const items = tc.items.filter((i) => "str" in i) as unknown as TextItem[];
-  const boxes = textBoxes(items, vp.transform as number[]), side = sideTextBoxes(items, vp.transform as number[]);
+  let boxes = textBoxes(items, vp.transform as number[]); const side = sideTextBoxes(items, vp.transform as number[]);
+  // Sheets with no text layer: BT_OCR=<words.json>@<dpi> feeds OCR words (as the app's "Read this scanned sheet") instead.
+  if (!boxes.length && process.env.BT_OCR) { const [f, dpi = "200"] = process.env.BT_OCR.split("@"); boxes = wordsToBoxes(JSON.parse(readFileSync(f, "utf8")), +dpi / 72); }
   return { boxes, side, width: vp.width, height: vp.height, pages: doc.numPages };
 }
 

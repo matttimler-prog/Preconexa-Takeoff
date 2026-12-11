@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Raster } from "../rasterfill";
 import { area } from "./geom";
-import { growRooms, labelClusters, planArea, roomSeeds, roomsFromSheet } from "./grow";
+import { dropFrame, fillHatch, growRooms, labelClusters, planArea, roomSeeds, roomsFromSheet } from "./grow";
 import type { TextBit } from "./detect";
 
 /** 10 px per foot. Walls are 5 px black bars, thin lines are 1 px, doors and windows are gaps. */
@@ -106,5 +106,25 @@ describe("unlabeled rooms", () => {
     const h = roomsFromSheet(open, t3, 0.1, { hints: [word("TILE SHOWER", 270, 250)] });
     expect(h.rooms.some((x) => x.type === "bath")).toBe(true);
     expect(roomsFromSheet(open, t3, 0.1).rooms.some((x) => x.type === "bath")).toBe(false);
+  });
+});
+describe("hatched walls and the sheet frame", () => {
+  const W = 120, H = 80;
+  it("fills a cross-hatched wall band solid but leaves a single line alone", () => {
+    const m = new Uint8Array(W * H);
+    for (let x = 0; x < W; x++) { m[10 * W + x] = 1; m[22 * W + x] = 1; m[60 * W + x] = 1; } // band edges, and a lone line
+    for (let x = 0; x < W; x++) for (let y = 11; y < 22; y++) if ((x + y) % 6 === 0 || (x - y + 120) % 6 === 0) m[y * W + x] = 1; // X hatching
+    const f = fillHatch(m, W, H, 4);
+    let band = 0; for (let x = 10; x < 110; x++) for (let y = 12; y < 21; y++) band += f[y * W + x];
+    expect(band / (100 * 9)).toBeGreaterThan(0.95);
+    for (let x = 0; x < W; x++) { expect(f[59 * W + x]).toBe(0); expect(f[61 * W + x]).toBe(0); }
+  });
+  it("drops a thin frame the crop cuts through, keeps a house drawn inside the margin", () => {
+    const m = new Uint8Array(W * H);
+    for (let x = 0; x < W; x++) m[2 * W + x] = 1; // frame line, cut at both crop edges
+    for (let x = 30; x < 90; x++) { m[20 * W + x] = 1; m[60 * W + x] = 1; } for (let y = 20; y <= 60; y++) { m[y * W + 30] = 1; m[y * W + 89] = 1; }
+    const d = dropFrame(m, W, H);
+    expect(d[2 * W + 50]).toBe(0);
+    expect(d[20 * W + 50]).toBe(1);
   });
 });
