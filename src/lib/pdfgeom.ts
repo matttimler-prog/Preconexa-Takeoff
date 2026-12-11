@@ -24,20 +24,21 @@ const D = { move: 0, line: 1, curve: 2, quad: 3, close: 4 };
  * Pull straight edges and centre points out of a page's operator list, in page units (viewTransform = viewport.transform at scale 1).
  * Handles both pdf.js constructPath layouts. Curves contribute their end points only; closed all-curve subpaths (circles) contribute a centre.
  */
-export function extractGeometry(list: OpList, OPS: OpsTable, viewTransform: Matrix, maxSegs = 400000): { segs: Seg[]; centers: Pt[]; circles: Circle[]; tris: Tri[] } {
-  const segs: Seg[] = [], centers: Pt[] = [], circles: Circle[] = [], tris: Tri[] = [];
+export function extractGeometry(list: OpList, OPS: OpsTable, viewTransform: Matrix, maxSegs = 400000): { segs: Seg[]; centers: Pt[]; circles: Circle[]; tris: Tri[]; arcs: Seg[] } {
+  const arcs: Seg[] = [], segs: Seg[] = [], centers: Pt[] = [], circles: Circle[] = [], tris: Tri[] = [];
   let pendCircles: Circle[] = [], pendTris: [Pt, Pt, Pt][] = [];
   const fills = new Set([OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke].filter((v) => v !== undefined));
   let ctm = viewTransform; const stack: Matrix[] = [];
-  let pend: Seg[] = [], pendCenters: Pt[] = [];
+  let pend: Seg[] = [], pendArcs: Seg[] = [], pendCenters: Pt[] = [];
   const paint = new Set([OPS.stroke, OPS.closeStroke, OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke].filter((v) => v !== undefined));
   const commit = (op?: number) => {
     for (const s of pend) if (segs.length < maxSegs) segs.push(s);
+    for (const s of pendArcs) if (arcs.length < maxSegs) arcs.push(s);
     centers.push(...pendCenters); circles.push(...pendCircles);
     if (tris.length < 50000) for (const t of pendTris) tris.push({ pts: t, filled: op !== undefined && fills.has(op) });
-    pend = []; pendCenters = []; pendCircles = []; pendTris = [];
+    pend = []; pendArcs = []; pendCenters = []; pendCircles = []; pendTris = [];
   };
-  const drop = () => { pend = []; pendCenters = []; pendCircles = []; pendTris = []; };
+  const drop = () => { pend = []; pendArcs = []; pendCenters = []; pendCircles = []; pendTris = []; };
 
   const addPath = (kinds: string[], c: number[]) => {
     let ci = 0, cur: Pt | null = null, start: Pt | null = null;
@@ -59,11 +60,13 @@ export function extractGeometry(list: OpList, OPS: OpsTable, viewTransform: Matr
       curveEnds = []; curveOnly = true; nonClose = 0;
     };
     const seg = (a: Pt, b: Pt) => { if (Math.abs(a.x - b.x) + Math.abs(a.y - b.y) > 1e-6) pend.push([a.x, a.y, b.x, b.y]); };
+    // a curve piece, kept as its chord (start to end) so curved strokes can be compared without being mistaken for lines
+    const arc = (a: Pt, b: Pt) => { if (Math.abs(a.x - b.x) + Math.abs(a.y - b.y) > 1e-6) pendArcs.push([a.x, a.y, b.x, b.y]); };
     for (const k of kinds) {
       if (k === "move") { flush(); cur = start = applyM(ctm, c[ci], c[ci + 1]); corners = [cur]; ci += 2; }
       else if (k === "line") { const p = applyM(ctm, c[ci], c[ci + 1]); ci += 2; if (cur) seg(cur, p); cur = p; corners.push(p); curveOnly = false; nonClose++; }
-      else if (k === "curve") { const p = applyM(ctm, c[ci + 4], c[ci + 5]); ci += 6; cur = p; curveEnds.push(p); nonClose++; straight = false; }
-      else if (k === "curve2" || k === "curve3" || k === "quad") { const p = applyM(ctm, c[ci + 2], c[ci + 3]); ci += 4; cur = p; curveEnds.push(p); nonClose++; straight = false; }
+      else if (k === "curve") { const p = applyM(ctm, c[ci + 4], c[ci + 5]); ci += 6; if (cur) arc(cur, p); cur = p; curveEnds.push(p); nonClose++; straight = false; }
+      else if (k === "curve2" || k === "curve3" || k === "quad") { const p = applyM(ctm, c[ci + 2], c[ci + 3]); ci += 4; if (cur) arc(cur, p); cur = p; curveEnds.push(p); nonClose++; straight = false; }
       else if (k === "rect") {
         const [x, y, w, h] = [c[ci], c[ci + 1], c[ci + 2], c[ci + 3]]; ci += 4;
         const p1 = applyM(ctm, x, y), p2 = applyM(ctm, x + w, y), p3 = applyM(ctm, x + w, y + h), p4 = applyM(ctm, x, y + h);
@@ -107,5 +110,5 @@ export function extractGeometry(list: OpList, OPS: OpsTable, viewTransform: Matr
     else if (paint.has(fn)) commit(fn);
     else if (fn === OPS.endPath) drop();
   }
-  return { segs, centers, circles, tris };
+  return { segs, centers, circles, tris, arcs };
 }

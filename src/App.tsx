@@ -58,7 +58,8 @@ import { countTags, tagFrequencies } from "./lib/tagcount";
 import { groupName, roundSymbols } from "./lib/vecsyms";
 import { feederText, perFoot, readOneLine } from "./lib/oneline";
 import { breakerList, readPanelSchedules } from "./lib/panelsched";
-import { isCountable, parseLegend, shortName, type LegendEntry } from "./lib/legendsyms";
+import { isCountable, legendAreas, parseLegend, shortName, type LegendEntry } from "./lib/legendsyms";
+import { findVecSymbol, settleOverlaps, symbolFromCell, type Geo, type VecSymbol } from "./lib/legendvec";
 import { attachLabels, circuitSummary, panelSpots } from "./lib/devlabels";
 import { proposeRuns } from "./lib/autopipe";
 import { labelText, placeLabels, splitId } from "./lib/idlabels";
@@ -1368,7 +1369,7 @@ export function App() {
     }
     setAtk((a) => ({ ...(a ?? atkInit), entries, result: null }));
     setBusy(false);
-    say(entries.length ? `Found ${entries.length} legend rows on ${new Set(entries.map((e) => e.page)).size} sheet(s). Tick what to count, then press Run.` : "No symbol legend with SYMBOL / DESCRIPTION headings was found in the sheet text. Scanned sheets need OCR first.");
+    say(entries.length ? `Found ${entries.length} legend rows on ${new Set(entries.map((e) => e.page)).size} sheet(s). Tick what to count, then press Run.` : "No symbol legend was found in the sheet text (a SYMBOL / DESCRIPTION table, or a list under a title ending in LEGEND). Scanned sheets need OCR first.");
   };
   const loadSpecBook = async (f: File) => {
     setBusy(true); say("Reading the spec book…");
@@ -1386,6 +1387,14 @@ export function App() {
     } catch { say("Couldn't read that spec book."); }
     setBusy(false);
   };
+  /** A sheet's own drawing as vectors (markups left out), with all its text, level, sideways and slanted. */
+  const pageVec = async (pg: number): Promise<{ geo: Geo; texts: TBox[] }> => {
+    const p = await doc!.getPage(pg), vt = p.getViewport({ scale: 1 }).transform as number[];
+    const g = extractGeometry((await p.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, vt);
+    let texts: TBox[] = []; try { texts = await pageBoxes(pg); } catch { /* no text */ }
+    texts = [...texts, ...(sideCache.current.get(pg) ?? []), ...(tiltCache.current.get(pg) ?? [])];
+    return { geo: { segs: g.segs, arcs: g.arcs, circles: g.circles }, texts };
+  };
   const runAutoTakeoff = async () => {
     if (!doc || !atk) return;
     const picked = atk.entries.filter((e) => e.sel);
@@ -1395,29 +1404,42 @@ export function App() {
     const legendPages = new Set(atk.entries.map((e) => e.page));
     const notes: string[] = [];
     try {
-      // Cut each ticked symbol out of its legend sheet.
-      const tpls = new Map<AtkEntry, Img>();
+      // Each ticked symbol: its drawing as vectors where the legend is drawn in lines (exact, any angle), otherwise a picture cut from the legend sheet.
+      const tpls = new Map<AtkEntry, Img>(), vecs = new Map<AtkEntry, VecSymbol>();
       for (const pg of [...new Set(picked.map((e) => e.page))]) {
-        const r = await renderRaster(pg);
+        let v: Awaited<ReturnType<typeof pageVec>> | null = null; try { v = await pageVec(pg); } catch { /* scan */ }
+        const raster = picked.some((x) => x.page === pg && !(v && symbolFromCell(x.symbol, v.geo, v.texts)?.parts.some((q) => q.k !== "text"))) ? await renderRaster(pg, true) : null;
         for (const e of picked.filter((x) => x.page === pg)) {
-          const tpl = trimTemplate(templateFrom(r.raster, { x: e.symbol.x * r.s, y: e.symbol.y * r.s, w: e.symbol.w * r.s, h: e.symbol.h * r.s }));
+          const vs = v ? symbolFromCell(e.symbol, v.geo, v.texts) : null;
+          if (vs && vs.parts.some((q) => q.k !== "text")) { vecs.set(e, vs); continue; }
+          if (!raster) continue;
+          const tpl = trimTemplate(templateFrom(raster.raster, { x: e.symbol.x * raster.s, y: e.symbol.y * raster.s, w: e.symbol.w * raster.s, h: e.symbol.h * raster.s }));
           if (tpl.w >= 6 && tpl.h >= 6) tpls.set(e, tpl); else notes.push(`${e.name}: symbol too small to match`);
         }
       }
       const found = new Map<AtkEntry, { page: number; pts: Pt[] }[]>();
       const devices: { page: number; at: Pt; entry: AtkEntry }[] = [];
+      const put = (e: AtkEntry, pg: number, pts: Pt[]) => { if (!pts.length) return; found.set(e, [...(found.get(e) ?? []), { page: pg, pts }]); for (const at of pts) devices.push({ page: pg, at, entry: e }); };
       for (let pg = 1; pg <= pageCount; pg++) {
-        if (legendPages.has(pg) || (pageSet && !pageSet.has(pg))) continue;
+        if (pageSet && !pageSet.has(pg)) continue;
         let boxes: TBox[] = []; try { boxes = await pageBoxes(pg); } catch { /* scans */ }
         if (looksLikeScheduleSheet(boxes)) continue;
+        // a legend on a plan sheet: count the plan, not the legend's own samples
+        const own = legendPages.has(pg) ? legendAreas(atk.entries.filter((e) => e.page === pg), boxes) : [];
         say(`Counting symbols on page ${pg} of ${pageCount}…`); await new Promise((r) => setTimeout(r, 15));
-        let r: Awaited<ReturnType<typeof renderRaster>>; try { r = await renderRaster(pg); } catch { continue; }
+        if (vecs.size) {
+          try {
+            const v = await pageVec(pg), hits = new Map<AtkEntry, ReturnType<typeof findVecSymbol>>(), sizes = new Map<AtkEntry, number>();
+            for (const [e, vs] of vecs) { hits.set(e, findVecSymbol(vs, v.geo, v.texts, { skip: own })); sizes.set(e, vs.size); }
+            for (const [e, hs] of settleOverlaps(hits, sizes)) put(e, pg, hs.map((h) => ({ x: h.x, y: h.y })));
+          } catch { /* no vectors */ }
+        }
+        if (!tpls.size) continue;
+        let r: Awaited<ReturnType<typeof renderRaster>>; try { r = await renderRaster(pg, true); } catch { continue; }
+        const inOwn = (q: Pt) => own.some((a) => q.x >= a.x && q.x <= a.x + a.w && q.y >= a.y && q.y <= a.y + a.h);
         for (const [e, tpl] of tpls) {
           const ms = findMatchesTpl(r.raster, tpl, { threshold: 0.78, rotations: true, maxMatches: 600 });
-          if (!ms.length) continue;
-          const pts = ms.map((m) => ({ x: (m.x + m.w / 2) / r.s, y: (m.y + m.h / 2) / r.s }));
-          found.set(e, [...(found.get(e) ?? []), { page: pg, pts }]);
-          for (const at of pts) devices.push({ page: pg, at, entry: e });
+          put(e, pg, ms.map((m) => ({ x: (m.x + m.w / 2) / r.s, y: (m.y + m.h / 2) / r.s })).filter((q) => !inOwn(q)));
         }
       }
       const rows: AtkResult["rows"] = [];

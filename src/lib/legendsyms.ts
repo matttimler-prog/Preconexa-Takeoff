@@ -53,11 +53,83 @@ export function parseLegend(boxes: TBox[]): LegendEntry[] {
       entries.push({ desc: g.map((l) => l.text).join(" ").replace(/\s+/g, " ").trim(), symbol: { x: left, y: above, w: Math.max(4, descX - left - 2), h: Math.max(4, below - above) }, col: ci, sheetTop: top });
     });
   });
+  return entries.length ? entries : parseTitledLegend(boxes);
+}
+
+/**
+ * A legend with no column headings: a title ending in LEGEND ("POWER & DATA LEGEND"), then one row per symbol with the words in a column
+ * and the drawn symbol to their left. Rows run on while the spacing between them holds; a much bigger gap or another heading ends the list.
+ */
+export function parseTitledLegend(boxes: TBox[]): LegendEntry[] {
+  const entries: LegendEntry[] = [];
+  const heads = boxes.filter((b) => /^([A-Z0-9 &/,.-]*\bLEGEND|SYMBOLS?( LIST| KEY)?):?$/.test(b.str.trim().toUpperCase()) && b.str.trim().length < 50).sort((a, b) => a.x - b.x || a.y - b.y);
+  heads.forEach((hd, ci) => {
+    const top = hd.y + hd.h, H = hd.h;
+    // Starts of text runs just under the title, within a symbol's width or two of it: the words column is the commonest one.
+    const near = boxes.filter((b) => b !== hd && b.y > top - 1 && b.y < top + 30 * H && b.x > hd.x - 3 * H && b.x < hd.x + 14 * H && /[A-Z]{3}/i.test(b.str));
+    const starts = new Map<number, number>();
+    for (const b of near) { const k = Math.round(b.x / 2) * 2; starts.set(k, (starts.get(k) ?? 0) + 1); }
+    const mode = [...starts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
+    if (!mode || mode[1] < 3) return;
+    const descX = mode[0] - 2;
+    if (descX - (hd.x - 2 * H) < 2 * H) return; // no room for a symbol to the left of the words
+    // Each row: the run that starts the words column, plus the runs that carry on from it along the same line.
+    const firsts = boxes.filter((b) => Math.abs(b.x - descX - 2) < Math.max(3, 0.6 * b.h) && b.y > top - 1 && b.str.trim()).sort((a, b) => a.y - b.y);
+    const lines: Line[] = [];
+    let last = top;
+    const pitches: number[] = [];
+    for (const f of firsts) {
+      const gap = f.y - last;
+      const med = pitches.length ? [...pitches].sort((a, b) => a - b)[Math.floor(pitches.length / 2)]! : 4 * H;
+      if (gap > Math.max(3 * H, 2.5 * med)) break;
+      if (boxes.some((b) => b.y > last + 0.5 && b.y < f.y - 0.5 && b.x < descX && b.x > hd.x - H && /LEGEND|SCHEDULE|NOTES?:?$/i.test(b.str))) break;
+      if (lines.length) pitches.push(f.y - lines[lines.length - 1]!.top);
+      const run: TBox[] = [f];
+      for (;;) {
+        const end = run[run.length - 1]!, nx = boxes.filter((b) => !run.includes(b) && Math.abs(b.y + b.h / 2 - (f.y + f.h / 2)) < f.h * 0.4 && b.x >= end.x + end.w - f.h && b.x - (end.x + end.w) < 2.5 * f.h).sort((a, b) => a.x - b.x)[0];
+        if (!nx) break; run.push(nx);
+      }
+      lines.push({ boxes: run, top: f.y, bottom: f.y + f.h, h: f.h, text: run.map((b) => b.str).join("").replace(/\s+/g, " ").trim() });
+      last = f.y + f.h;
+    }
+    const groups: Line[][] = [];
+    for (const l of lines) {
+      const g = groups[groups.length - 1], prev = g?.[g.length - 1];
+      if (g && prev && l.top - prev.bottom <= Math.max(l.h, prev.h) * 0.55) g.push(l); else groups.push([l]);
+    }
+    if (groups.length < 3) return;
+    const left = Math.min(hd.x - H, descX - 6 * H);
+    groups.forEach((g, gi) => {
+      const t = g[0]!.top, b = g[g.length - 1]!.bottom, prev = groups[gi - 1], next = groups[gi + 1];
+      const above = prev ? (prev[prev.length - 1]!.bottom + t) / 2 : Math.max(top, t - H), below = next ? (b + next[0]!.top) / 2 : b + H;
+      entries.push({ desc: g.map((l) => l.text).join(" ").replace(/\s+/g, " ").trim(), symbol: { x: left, y: above, w: Math.max(4, descX - left - 2), h: Math.max(4, below - above) }, col: 100 + ci, sheetTop: top });
+    });
+  });
   return entries;
 }
 
-const DEVICE = /RECEPTACLE|OUTLET|LUMINAIRE|FIXTURE|LIGHT|LAMP|SWITCH|SENSOR|PHOTOCELL|PANEL|JUNCTION|CAMERA|SPEAKER|DETECTOR|STATION|HORN|DISCONNECT|STARTER|CONTACTOR|TRANSFORMER|GENERATOR|TERMINAL|CABINET|PULL|TELEPHONE|DATA|HEATER|FAN|DEVICE|MOTOR|CONNECTION POINT|EXIT/i;
-const NOT_DEVICE = /NOTE REFERENCE|CONDUIT|CABLE TRAY|BUS DUCT|TRENCH|HOME RUN|CONDUCTORS|TYPICAL EQUIPMENT|SYMBOLS OR ABBREVIATIONS|CONTACT\b.*NEMA|RELAY CONTACT|CAPACITOR|GROUND\b|LEGEND/i;
+/** The areas a sheet's legends take (symbols and words), one per legend, so a count on the same sheet can leave the legend's own samples out. */
+export function legendAreas(es: LegendEntry[], boxes: TBox[]): Rect[] {
+  const out: Rect[] = [];
+  for (const col of [...new Set(es.map((e) => e.col))]) {
+    const g = es.filter((e) => e.col === col);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const e of g) { x0 = Math.min(x0, e.symbol.x); y0 = Math.min(y0, e.symbol.y); x1 = Math.max(x1, e.symbol.x + e.symbol.w); y1 = Math.max(y1, e.symbol.y + e.symbol.h); }
+    // the words to the right of the symbols, row by row: runs that carry on from the words column without a wide gap
+    const sx = x1; let right = x1;
+    for (const e of g) {
+      const row = boxes.filter((b) => b.x >= sx - 2 && b.y + b.h / 2 > e.symbol.y && b.y + b.h / 2 < e.symbol.y + e.symbol.h && b.str.trim()).sort((a, b) => a.x - b.x);
+      let end = sx;
+      for (const b of row) { if (b.x - end > 2.5 * b.h) break; end = Math.max(end, b.x + b.w); }
+      right = Math.max(right, end);
+    }
+    out.push({ x: x0, y: y0, w: right - x0, h: y1 - y0 });
+  }
+  return out;
+}
+
+const DEVICE = /RECEPTACLE|OUTLET|LUMINAIRE|FIXTURE|LIGHT|LAMP|SWITCH|SENSOR|SENOR|PHOTOCELL|PANEL|JUNCTION|CAMERA|SPEAKER|DETECTOR|STATION|HORN|DISCONNECT|STARTER|CONTACTOR|TRANSFORMER|GENERATOR|TERMINAL|CABINET|PULL|TELEPHONE|DATA|HEATER|FAN|DEVICE|MOTOR|CONNECTION POINT|EXIT|THERMOSTAT|MUD RING|FLOOR (BOX|CORE)|FURNITURE FEED|POWER POLE|QUADPLEX|DUPLEX/i;
+const NOT_DEVICE = /NOTE REFERENCE|^(?!.*(MUD RING|\bBOX\b))(\S+\s+){0,3}CONDUIT|CABLE TRAY|BUS DUCT|TRENCH|HOME RUN|CONDUCTORS|TYPICAL EQUIPMENT|SYMBOLS OR ABBREVIATIONS|CONTACT\b.*NEMA|RELAY CONTACT|CAPACITOR|GROUND\b|LEGEND/i;
 /** True for legend rows that are things to count (devices and equipment), false for notes, raceway lines and diagram parts. */
 export const isCountable = (desc: string): boolean => DEVICE.test(desc) && !NOT_DEVICE.test(desc);
 

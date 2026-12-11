@@ -187,7 +187,8 @@ export function findMatches(img: Raster, tpl: Box, opts: MatchOpts = {}): Match[
  * Cuts a legend cell down to the drawn symbol: the biggest cluster of ink, with the empty paper around it removed.
  * Separate small marks beside the symbol (a rating like "30", a letter) are left out because they change from one copy to the next.
  */
-export function trimTemplate(t: Img, inkMin = 0.3, gap = 4, pad = 2): Img {
+export function trimTemplate(t0: Img, inkMin = 0.3, gap = 4, pad = 2): Img {
+  const t = dropRules(t0, inkMin);
   const col = new Float32Array(t.w);
   for (let y = 0; y < t.h; y++) for (let x = 0; x < t.w; x++) if (t.a[y * t.w + x]! > inkMin) col[x]! += 1;
   const groups: { x0: number; x1: number; ink: number }[] = [];
@@ -203,4 +204,16 @@ export function trimTemplate(t: Img, inkMin = 0.3, gap = 4, pad = 2): Img {
   for (let y = 0; y < t.h; y++) for (let x = g.x0; x <= g.x1; x++) if (t.a[y * t.w + x]! > inkMin) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
   if (y1 < 0) return t;
   return cropImg(t, { x: Math.max(0, g.x0 - pad), y: Math.max(0, y0 - pad), w: Math.min(t.w, g.x1 + pad + 1) - Math.max(0, g.x0 - pad), h: Math.min(t.h, y1 + pad + 1) - Math.max(0, y0 - pad) });
+}
+
+/**
+ * Blanks the ruling lines of a legend table inside a cut-out cell: a column (or row) of ink that runs nearly the whole height (or width)
+ * of the cell is the table's border, not part of the symbol.
+ */
+export function dropRules(t: Img, inkMin = 0.3): Img {
+  const a = new Float32Array(t.a);
+  const runs = (n: number, at: (i: number) => number) => { let best = 0, cur = 0; for (let i = 0; i < n; i++) { if (at(i) > inkMin) { cur++; best = Math.max(best, cur); } else cur = 0; } return best; };
+  if (t.h >= 12) for (let x = 0; x < t.w; x++) if (runs(t.h, (y) => t.a[y * t.w + x]!) >= 0.92 * t.h) for (let y = 0; y < t.h; y++) a[y * t.w + x] = 0;
+  if (t.w >= 12) for (let y = 0; y < t.h; y++) if (runs(t.w, (x) => t.a[y * t.w + x]!) >= 0.92 * t.w) for (let x = 0; x < t.w; x++) a[y * t.w + x] = 0;
+  return { a, w: t.w, h: t.h };
 }

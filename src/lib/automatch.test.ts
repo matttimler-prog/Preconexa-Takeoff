@@ -42,3 +42,15 @@ describe("findMatches", () => {
     expect(findMatches(r, { x: 0, y: 0, w: 20, h: 20 }).length).toBe(0);
   });
 });
+
+describe("dropRules", () => {
+  it("blanks a table border that runs the height of a legend cell", async () => {
+    const { dropRules } = await import("./automatch");
+    const w = 20, h = 14, a = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) a[y * w + 18] = 1; // border
+    for (let x = 4; x < 10; x++) a[6 * w + x] = 1; // the symbol
+    const r = dropRules({ a, w, h });
+    expect(r.a[3 * w + 18]).toBe(0);
+    expect(r.a[6 * w + 5]).toBe(1);
+  });
+});
