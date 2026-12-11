@@ -41,6 +41,45 @@ function wallReceptacles(c: Ctx, r: Room, gap: number, reason: string, cite: str
   }
 }
 
+/**
+ * Wall space as NEC measures it: along the floor line and around corners, broken only by doorways and openings.
+ * Each run is a list of pieces [edge, from, to] in order round the room.
+ */
+export function perimeterRuns(r: Room): { pieces: [number, number, number][]; len: number }[] {
+  const n = r.poly.length, runs: { pieces: [number, number, number][]; len: number }[] = [];
+  let cur: { pieces: [number, number, number][]; len: number } | null = null;
+  for (let e = 0; e < n; e++) {
+    const L = edgeLen(r, e), parts = wallRuns(r, e);
+    for (const [a, b] of parts) {
+      if (cur && a <= 1e-6) { cur.pieces.push([e, a, b]); cur.len += b - a; }
+      else { cur = { pieces: [[e, a, b]], len: b - a }; runs.push(cur); }
+      if (b < L - 1e-6) cur = null;
+    }
+  }
+  // The last run may continue into the first one round the starting corner.
+  if (runs.length > 1 && cur) {
+    const first = runs[0], f0 = first.pieces[0];
+    if (f0[1] <= 1e-6 && cur.pieces[cur.pieces.length - 1][2] >= edgeLen(r, cur.pieces[cur.pieces.length - 1][0]) - 1e-6) {
+      cur.pieces.push(...first.pieces); cur.len += first.len; runs.shift();
+    }
+  }
+  return runs;
+}
+
+/** Receptacles along whole wall spaces: none more than `gap`/2 from a point on the wall, one on every space of 2 ft or more. */
+function spaceReceptacles(c: Ctx, r: Room, gap: number, reason: string, cite: string) {
+  for (const run of perimeterRuns(r)) {
+    if (run.len < 2) continue;
+    for (const d of spread(run.len, gap)) {
+      let left = d;
+      for (const [e, a, b] of run.pieces) {
+        if (left <= b - a + 1e-9) { add(c, r, "receptacle", inset(r, edgePoint(r, e, a + left), 0.5), reason, cite); break; }
+        left -= b - a;
+      }
+    }
+  }
+}
+
 function longestEdge(r: Room): number {
   let best = 0, bl = -1;
   for (let e = 0; e < r.poly.length; e++) { const l = edgeLen(r, e); if (l > bl) { bl = l; best = e; } }
@@ -122,7 +161,7 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
     const sf = area(r.poly);
     switch (r.type) {
       case "bedroom": case "living": case "family": case "dining": case "office": case "other":
-        wallReceptacles(c, r, 12, "Wall space: no point along the wall more than 6 ft from a receptacle, and every wall of 2 ft or more gets one.", "210.52(A)");
+        spaceReceptacles(c, r, 12, "Wall space: no point along the wall more than 6 ft from a receptacle, measured round corners, and every wall space of 2 ft or more gets one.", "210.52(A)");
         break;
       case "foyer":
         if (sf >= 60) wallReceptacles(c, r, 12, "Foyer over 60 sq ft needs a receptacle on a wall space of 3 ft or more.", "210.52(I)");
@@ -152,6 +191,11 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
           const cc = centroid(r.poly);
           add(c, r, "receptacle-gfci", cc, r.islandFt ? "Island or peninsula of 12 in by 24 in or more needs at least one receptacle." : "Island receptacle (an island is assumed in a kitchen this size; delete it if there is none).", "210.52(C)(2)", { assumed: true });
           if (sf >= 300) for (const dx of [-3, 0, 3]) add(c, r, "light", { x: cc.x + dx, y: cc.y + 1.5 }, "Pendant over the island (assumed).", "210.70(A)(1)", { assumed: true, label: "Pendant" });
+        }
+        // An open kitchen and great room: the walls away from the counters are living space and follow the general wall-space rule.
+        if (sf >= 400) {
+          const cuts = counters.map((k) => ({ edge: k.edge, offset: k.from, width: k.to - k.from, kind: "opening" as const }));
+          spaceReceptacles(c, { ...r, type: "living", openings: [...r.openings, ...cuts] }, 12, "Living part of the open great room: no point along the wall more than 6 ft from a receptacle.", "210.52(A)");
         }
         // A kitchen that opens into the living area gets the living room's ceiling fan.
         if (c.a.ceilingFans && sf >= 600) { const cc = centroid(r.poly); add(c, r, "fan-ceiling", { x: cc.x, y: cc.y - 6 }, "Ceiling fan in the living part of the open great room (assumed).", "314.27(C)", { assumed: true }); }

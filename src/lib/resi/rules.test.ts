@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { defaultAssumptions, type Room } from "./types";
-import { generate, newLayout, spread } from "./rules";
+import { generate, newLayout, perimeterRuns, spread } from "./rules";
 import { area, dist, edgeLen, edgePoint } from "./geom";
 
 const rect = (id: string, name: string, type: Room["type"], x: number, y: number, w: number, h: number, openings: Room["openings"] = [], extra: Partial<Room> = {}): Room => ({
@@ -176,5 +176,26 @@ describe("open great room", () => {
   it("a small kitchen gets no assumed island", () => {
     const g = generate([rect("k", "Kitchen", "kitchen", 0, 0, 12, 12, [{ edge: 0, offset: 4, width: 3, kind: "door" }])], defaultAssumptions());
     expect(g.devices.some((d) => d.label === "Pendant")).toBe(false);
+  });
+});
+
+describe("wall space round corners", () => {
+  const r = (poly: { x: number; y: number }[], openings: Room["openings"] = []): Room => ({ id: "b", name: "Bed", type: "bedroom", poly, openings });
+  it("one run round a room with one door, so corners don't each add a receptacle", () => {
+    const room = r([{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 12 }, { x: 0, y: 12 }], [{ edge: 0, offset: 2, width: 3, kind: "door" }]);
+    const runs = perimeterRuns(room);
+    expect(runs.length).toBe(1);
+    expect(runs[0].len).toBeCloseTo(45, 5);
+    expect(generate([room], defaultAssumptions()).devices.filter((d) => d.kind === "receptacle").length).toBe(4);
+  });
+  it("a jagged traced outline gets no more receptacles than its square", () => {
+    const jag = r([{ x: 0, y: 0 }, { x: 6, y: 0 }, { x: 6, y: 0.4 }, { x: 12, y: 0.4 }, { x: 12, y: 6 }, { x: 11.6, y: 6 }, { x: 11.6, y: 12 }, { x: 0, y: 12 }], [{ edge: 0, offset: 2, width: 3, kind: "door" }]);
+    expect(generate([jag], defaultAssumptions()).devices.filter((d) => d.kind === "receptacle").length).toBe(4);
+  });
+  it("two doors split the wall into two spaces, each with its own receptacle", () => {
+    const room = r([{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 12 }, { x: 0, y: 12 }], [{ edge: 0, offset: 1, width: 3, kind: "door" }, { edge: 2, offset: 1, width: 3, kind: "door" }]);
+    const runs = perimeterRuns(room);
+    expect(runs.length).toBe(2);
+    expect(runs.reduce((t, x) => t + x.len, 0)).toBeCloseTo(42, 5);
   });
 });
