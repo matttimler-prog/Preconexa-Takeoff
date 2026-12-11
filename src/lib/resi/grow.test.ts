@@ -88,3 +88,17 @@ describe("roomsFromSheet", () => {
     expect(r.labelled).toBe(0); expect(r.rooms.length).toBeGreaterThan(3);
   });
 });
+
+describe("unlabeled rooms", () => {
+  // the kitchen has no label, only its appliances, and a 4 ft door to the outside; the bath has no label, only its tub
+  const open = plan(440, 340, [...walls, ...noise], [...gaps, [350, 18, 390, 27]]);
+  const t2 = texts.filter((t) => t.str !== "KITCHEN" && t.str !== "BATH").concat([word("RANGE", 300, 140), word("DW", 360, 60), word("TUB", 270, 250)]);
+  const r = roomsFromSheet(open, t2, 0.1);
+  it("a space with kitchen appliances in it is the kitchen, even with a door to the outside", () => {
+    const k = r.rooms.find((x) => x.type === "kitchen");
+    expect(k?.name).toBe("Kitchen");
+    expect(area(k!.poly)).toBeGreaterThan(250);
+  });
+  it("a small space with a tub in it is a bath", () => expect(r.rooms.some((x) => x.type === "bath" && x.name === "Bath")).toBe(true));
+  it("reports no labels that missed their room", () => expect(r.missed).toEqual([]));
+});

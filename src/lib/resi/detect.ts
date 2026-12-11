@@ -89,7 +89,7 @@ const NAMES: [RegExp, RoomType][] = [
   [/\b(laundry|laun|w\/d|wash(er)?|dryer)\b/, "laundry"],
   [/\b(garage|gar|carport|car)\b/, "garage"],
   [/\b(mech(anical)?|utility|util|furnace|water\s*heater|elec(trical)?)\b/, "utility"],
-  [/\b(closet|clo|cl|wic|w\.i\.c\.?|walk[\s-]*in|pantry|linen|storage|stor)\b/, "closet"],
+  [/\b(closet|clo|cl|wic|w\.i\.c\.?|walk[\s-]*in|pantry|linen|storage|stor)\b|(^|\s)w\.i\.?(?=\s|$)/, "closet"],
   [/\b(stair(s|way)?)\b/, "stairs"],
   [/\b(hall(way)?|corridor|gallery)\b/, "hall"],
   [/\b(foyer|entry|entrance|vestibule|mud\s*room|mudroom|front\s*hall)\b/, "foyer"],

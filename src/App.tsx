@@ -7,7 +7,8 @@ import { Icon } from "./components/Icons";
 import type { IconName } from "./components/Icons";
 import { useResi } from "./components/Resi";
 import { classify, eraseBoxes } from "./lib/resi/detect";
-import { planArea, roomSeeds, roomsFromSheet } from "./lib/resi/grow";
+import { roomSeeds, roomsFromSheet } from "./lib/resi/grow";
+import { readSheet } from "./lib/resi/sheet";
 import type { Room } from "./lib/resi/types";
 import { addEntries, encodeEntry, findLabels, loadLib, saveLib } from "./lib/resi/labellib";
 import { loadPrefs } from "./lib/resi/labelmemory";
@@ -2010,38 +2011,38 @@ export function App() {
   };
   const detectRooms = async (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => {
     // Walk the room labels first: they say where the floor plan is on a busy sheet (a detail drawing at another scale sits beside it) and
-    // where each room starts. The plan area is then redrawn at a sharp scale so thin lines and heavy walls can be told apart.
+    // where each room starts. The plan area is then redrawn at a sharp scale so thin lines and heavy walls can be told apart. The same steps
+    // run in the back-test (tools/backtest/rooms.ts), so what is measured there is what runs here.
     const boxes = await pageBoxes(page);
     const ft = o?.ft ?? fpu ?? 1;
-    const asText = (b: { str: string; x: number; y: number; w: number; h: number }) => ({ str: b.str, x: b.x + b.w / 2, y: b.y + b.h / 2, w: b.w, h: b.h });
-    const area = o?.area ?? planArea(boxes.map(asText), 12 / ft, 32 / ft);
-    if (area) {
-      const p = await doc!.getPage(page), base = p.getViewport({ scale: 1 });
-      const x0 = Math.max(0, area.x0), y0 = Math.max(0, area.y0), x1 = Math.min(base.width, area.x1), y1 = Math.min(base.height, area.y1);
-      const s = Math.min(54 * ft, 3600 / Math.max(x1 - x0, y1 - y0), 4);
+    const p = await doc!.getPage(page), base = p.getViewport({ scale: 1 });
+    let canvas: HTMLCanvasElement | null = null;
+    const render = async (b: { x0: number; y0: number; x1: number; y1: number }, s: number) => {
       const vp = p.getViewport({ scale: s });
-      const c = document.createElement("canvas"); c.width = Math.ceil((x1 - x0) * s); c.height = Math.ceil((y1 - y0) * s);
+      const c = document.createElement("canvas"); c.width = Math.ceil((b.x1 - b.x0) * s); c.height = Math.ceil((b.y1 - b.y0) * s);
       const cx = c.getContext("2d"); if (!cx) throw new Error("no canvas");
       cx.fillStyle = "#fff"; cx.fillRect(0, 0, c.width, c.height);
-      await p.render({ canvasContext: cx, viewport: vp, transform: [1, 0, 0, 1, -x0 * s, -y0 * s] }).promise;
+      await p.render({ canvasContext: cx, viewport: vp, transform: [1, 0, 0, 1, -b.x0 * s, -b.y0 * s] }).promise;
+      canvas = c;
       const im = cx.getImageData(0, 0, c.width, c.height);
-      const inside = boxes.filter((b) => b.x + b.w > x0 && b.x < x1 && b.y + b.h > y0 && b.y < y1);
-      const px = inside.map((b) => ({ x: (b.x - x0) * s, y: (b.y - y0) * s, w: b.w * s, h: b.h * s }));
-      const texts = inside.map((b) => ({ str: b.str, x: (b.x + b.w / 2 - x0) * s, y: (b.y + b.h / 2 - y0) * s, w: b.w * s, h: b.h * s }));
+      return { w: im.width, h: im.height, data: im.data };
+    };
+    let said = false;
+    const extra = async (im: { w: number; h: number; data: Uint8ClampedArray }, texts: { str: string; x: number; y: number; w?: number; h?: number }[], px: { x: number; y: number; w: number; h: number }[], s: number) => {
       // Labels the person confirmed on earlier plans: find them by picture first, so characters and AI are rarely needed.
       const lib = loadLib();
       if (lib.length) {
-        const hits = findLabels({ w: im.width, h: im.height, data: im.data }, lib, s);
+        const hits = findLabels(im, lib, s);
         for (const h of hits) if (!px.some((r) => Math.abs(r.x + r.w / 2 - h.x) < r.w && Math.abs(r.y + r.h / 2 - h.y) < r.h)) { texts.push({ str: h.str, x: h.x, y: h.y, w: h.w, h: h.h }); px.push({ x: h.x - h.w / 2, y: h.y - h.h / 2, w: h.w, h: h.h }); }
-        if (hits.length) o?.onStatus?.(`Found ${hits.length} labels from your saved library.`);
+        if (hits.length && !said) o?.onStatus?.(`Found ${hits.length} labels from your saved library.`);
       }
       // Some plans draw their lettering as lines, so the page has no text to read. Read the picture instead when asked, or when too few room names came from real text.
-      if (o?.ocr || roomSeeds(texts).length < 3) {
-        o?.onStatus?.("Reading the drawn labels. This can take a minute…");
+      if ((o?.ocr || roomSeeds(texts).length < 3) && canvas) {
+        if (!said) o?.onStatus?.("Reading the drawn labels. This can take a minute…");
         try {
           // keep only words that can name a room: reading a drawing gives a lot of fragments, and a stray one beside a real label spoils it
           const useful = (t: string) => /^(treads?|risers?|rises|runs|stairs?|primary|master|guest|dog|great|family|dining|living|mud|pantry|powder|room|walk|in|dinette|nook|bonus|loft|den|car|cov\.?|bath)$/i.test(t) || /^#\d{1,2}$/.test(t) || !!classify(t);
-          const words = (await ocrCanvas(c)).filter((w) => w.conf >= 35 && useful(w.text.trim().replace(/[^A-Za-z/.#0-9-]/g, "").replace(/^([A-Za-z/.-]+)\d*$/, "$1")));
+          const words = (await ocrCanvas(canvas)).filter((w) => w.conf >= 35 && useful(w.text.trim().replace(/[^A-Za-z/.#0-9-]/g, "").replace(/^([A-Za-z/.-]+)\d*$/, "$1")));
           const tallest = Math.max(0, ...words.map((w) => w.y1 - w.y0)); // lettering of room names is the largest; notes such as "GARAGE WALLS" are smaller and are not rooms
           for (const w of words.filter((w) => w.y1 - w.y0 >= tallest * 0.5 || /^#\d/.test(w.text.trim()))) {
             const cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2;
@@ -2049,12 +2050,16 @@ export function App() {
             texts.push({ str: w.text.trim(), x: cx, y: cy, w: w.x1 - w.x0, h: w.y1 - w.y0 }); px.push({ x: w.x0, y: w.y0, w: w.x1 - w.x0, h: w.y1 - w.y0 });
           }
           // Plans often print "BEDROOM #2" with the number set apart; a lone "#N" with no room word beside it is read as a bedroom number (an assumption: change it in Rooms).
-          for (const t of texts) if (/^#\d{1,2}$/.test(t.str) && !texts.some((u) => u !== t && /bed|bath|room|office|den/i.test(u.str) && Math.abs(u.x - t.x) < 14 * Math.max(t.h, 1) && Math.abs(u.y - t.y) < 4 * Math.max(t.h, 1))) t.str = `Bedroom ${t.str}`;
-        } catch { o?.onStatus?.("Could not read the drawn labels; using the plan's own text only."); }
+          for (const t of texts) if (/^#\d{1,2}$/.test(t.str) && !texts.some((u) => u !== t && /bed|bath|room|office|den/i.test(u.str) && Math.abs(u.x - t.x) < 14 * Math.max(t.h ?? 1, 1) && Math.abs(u.y - t.y) < 4 * Math.max(t.h ?? 1, 1))) t.str = `Bedroom ${t.str}`;
+        } catch { if (!said) o?.onStatus?.("Could not read the drawn labels; using the plan's own text only."); }
       }
-      lastSheet.current = { im: { w: im.width, h: im.height, data: new Uint8ClampedArray(im.data) }, texts: texts.slice(), s, x0, y0, ft };
-      const clean = eraseBoxes({ w: im.width, h: im.height, data: im.data }, px);
-      return roomsFromSheet(clean, texts, ft / s, { origin: { x: x0 * ft, y: y0 * ft }, prefs: loadPrefs() }).rooms;
+      said = true;
+    };
+    const read = await readSheet({ boxes, page: { w: base.width, h: base.height }, ft, area: o?.area, prefs: loadPrefs(), render, extra });
+    if (read) {
+      if (read.tries > 1) o?.onStatus?.("A room label sat near the edge of the plan area, so I widened the area and read it again.");
+      lastSheet.current = { im: { w: read.im.w, h: read.im.h, data: new Uint8ClampedArray(read.im.data) }, texts: read.texts.map((t) => ({ str: t.str, x: t.x, y: t.y, w: t.w ?? 0, h: t.h ?? 0 })), s: read.s, x0: read.area.x0, y0: read.area.y0, ft };
+      return read.rooms;
     }
     o?.onStatus?.("No room labels found on this sheet, so the whole page is being used. For better results, use Set plan area around the floor plan and tick the drawn-labels box.");
     const { raster, s } = await renderRaster(page);

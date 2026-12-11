@@ -60,6 +60,13 @@ export function labelClusters(texts: TextBit[]): { str: string; x: number; y: nu
   return out;
 }
 
+/** Appliance and fixture notes that only appear in a kitchen. */
+const KITCHEN_WORDS = /^(range|cooktop|oven|ref\.?|refrig(erator)?|fridge|dw|d\/w|dishwasher|island|pantry)$/i;
+const BATH_WORDS = /\b(shower|tub|bathtub|toilet|w\.?c\.?|vanity|lav|whirlpool|\d{2}\s*sh)\b/i;
+const LAUNDRY_WORDS = /\b(washer|dryer|w\/d|wd|laundry)\b/i;
+const CLOSET_WORDS = /\b(shelving|shelves|shelf|she|rod|s\s*&\s*r|closet|clos\.?|linen|lin\.?)\b/i;
+const inPoly = (p: Pt, poly: Pt[]) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i], b = poly[j]; if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) c = !c; } return c; };
+
 /** The labels on a page that name a room, with the point each one starts from. `prefs` carries what the person has taught it. */
 export function roomSeeds(texts: TextBit[], prefs?: LabelPrefs): Seed[] {
   const seeds: Seed[] = [];
@@ -231,27 +238,45 @@ export function planArea(texts: TextBit[], marginPu: number, linkPu: number): { 
  * (halls, closets) are picked up with the closed-shape method over what is left. Falls back to the closed-shape method alone when the plan has
  * fewer than two room labels. `origin` is where the raster's top-left sits on the sheet, in feet.
  */
-export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number, opts: { minSqFt?: number; maxSqFt?: number; doorFt?: number; origin?: Pt; prefs?: LabelPrefs } = {}): { rooms: Room[]; labelled: number } {
+export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number, opts: { minSqFt?: number; maxSqFt?: number; doorFt?: number; origin?: Pt; prefs?: LabelPrefs } = {}): { rooms: Room[]; labelled: number; missed: Seed[] } {
   const origin = opts.origin ?? { x: 0, y: 0 };
   const seeds = roomSeeds(texts, opts.prefs);
   const shift = (rooms: Room[]) => (origin.x || origin.y ? rooms.map((r) => ({ ...r, poly: r.poly.map((p) => ({ x: p.x + origin.x, y: p.y + origin.y })) })) : rooms);
-  if (seeds.length < 2) return { rooms: shift(roomsFromPlan(img, texts, feetPerPx, opts).rooms), labelled: 0 };
+  if (seeds.length < 2) return { rooms: shift(roomsFromPlan(img, texts, feetPerPx, opts).rooms), labelled: 0, missed: [] };
   const ppf = 1 / feetPerPx, pxPerSqFt = ppf * ppf, door = opts.doorFt ?? 3.4;
   const px = (ft: number) => Math.max(1, Math.round(ft * ppf));
-  const run = (sd: Seed[]) => growRooms(img, sd, { doorPx: px(door), wallOpenPx: Math.max(1, Math.round(0.0185 * ppf)), envPx: px(8), speckPx: px(1.2), thinPx: px(1.8), minAreaPx: Math.round((opts.minSqFt ?? 8) * pxPerSqFt), maxAreaPx: Math.round((opts.maxSqFt ?? 2500) * pxPerSqFt) });
+  const run = (sd: Seed[]) => growRooms(img, sd, { doorPx: px(door), wallOpenPx: Math.max(1, Math.round(0.0185 * ppf)), envPx: px(10), speckPx: px(1.2), thinPx: px(1.8), minAreaPx: Math.round((opts.minSqFt ?? 8) * pxPerSqFt), maxAreaPx: Math.round((opts.maxSqFt ?? 2500) * pxPerSqFt) });
   let use = seeds, g = run(use);
   // a stair seed comes from the tread notes alone; if it swallowed a whole open space it was not where the stairs are, so grow again without it
   const bigStair = g.regions.filter((r) => use[r.seed].type === "stairs" && r.areaPx / pxPerSqFt > 160).map((r) => r.seed);
   if (bigStair.length) { use = use.filter((_, i) => !bigStair.includes(i)); g = run(use); }
   const taken = new Uint8Array(img.w * img.h); const dil = dilate(g.claimed, img.w, img.h, 2);
   for (let i = 0; i < taken.length; i++) taken[i] = dil[i];
-  const found = detectRegions(img, { radiiPx: [...new Set([door / 3.4, 0.45, 0.12].map(px))], minAreaPx: Math.round(12 * pxPerSqFt), maxAreaPx: Math.round(1500 * pxPerSqFt), walls: g.walls, taken });
+  // the outside of the house counts as wall for the leftovers, so an unlabeled great room with a patio door is still a closed space
+  const outer = dilate(g.outside, img.w, img.h, 1), wallsIn = new Uint8Array(img.w * img.h);
+  for (let i = 0; i < wallsIn.length; i++) wallsIn[i] = g.walls[i] | outer[i];
+  const found = detectRegions(img, { radiiPx: [...new Set([door / 3.4, 0.45, 0.12].map(px))], minAreaPx: Math.round(12 * pxPerSqFt), maxAreaPx: Math.round(1500 * pxPerSqFt), walls: wallsIn, taken });
   // unlabeled leftovers must look like rooms: not a sliver, and mostly rectangular (cabinet runs, hatching and stair treads are neither)
   const sqft = (r: Region) => r.areaPx / pxPerSqFt;
   const leftovers = found.filter((r) => { const bw = r.bbox.x1 - r.bbox.x0 + 1, bh = r.bbox.y1 - r.bbox.y0 + 1, fill = r.areaPx / (bw * bh);
     return sqft(r) <= 300 ? Math.min(bw, bh) >= px(2.2) && fill >= 0.55 : Math.min(bw, bh) >= px(8) && fill >= 0.35; });
   const regions: Region[] = [...g.regions, ...leftovers];
   // a big space with no label (an open great room, a hall) is still a room: it gets a plain name and a question instead of being lost
-  const forced = [...g.regions.map((r) => { const s = use[r.seed]; const k = classify(s.text); return { type: s.type, name: k?.name ?? s.text.toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase()), src: s.text }; }), ...leftovers.map((r) => (sqft(r) > 300 ? { type: "living" as RoomType, name: "Open area" } : undefined))];
-  return { rooms: inferOpenings(regionsToRooms(regions, texts, feetPerPx, forced, origin)), labelled: g.regions.length };
+  // kitchen appliances printed inside an unlabeled space say it is the kitchen (open plans often name only the bedrooms)
+  const kitchenHere = (r: Region) => !g.regions.some((x) => use[x.seed].type === "kitchen") && texts.some((t) => KITCHEN_WORDS.test(t.str.trim()) && inPoly({ x: t.x, y: t.y }, r.poly));
+  // fixture notes name the small rooms plans leave unlabeled: a shower or tub makes a bath, shelving a closet, a washer a laundry
+  const wordsIn = (r: Region) => texts.filter((t) => inPoly({ x: t.x, y: t.y }, r.poly)).map((t) => t.str.trim()).join(" ");
+  const unlabeled = (r: Region): { type: RoomType; name: string } | undefined => {
+    const a = sqft(r), w = wordsIn(r);
+    if (a >= 80 && kitchenHere(r)) return { type: "kitchen", name: a > 350 ? "Kitchen / great room" : "Kitchen" };
+    if (a > 300) return { type: "living", name: "Open area" };
+    if (a <= 200 && BATH_WORDS.test(w)) return { type: "bath", name: "Bath" };
+    if (a <= 120 && LAUNDRY_WORDS.test(w)) return { type: "laundry", name: "Laundry" };
+    if (a <= 80 && (CLOSET_WORDS.test(w) || a <= 25)) return { type: "closet", name: "Closet" };
+    return undefined;
+  };
+  const forced = [...g.regions.map((r) => { const s = use[r.seed]; const k = classify(s.text); return { type: s.type, name: k?.name ?? s.text.toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase()), src: s.text }; }), ...leftovers.map(unlabeled)];
+  // labels that ended up in no room of their kind: usually a room cut off by the edge of the plan area, so the caller can widen it
+  const missed = use.filter((sd) => !g.regions.some((r) => use[r.seed].type === sd.type && inPoly(sd, r.poly)));
+  return { rooms: inferOpenings(regionsToRooms(regions, texts, feetPerPx, forced, origin)), labelled: g.regions.length, missed };
 }
