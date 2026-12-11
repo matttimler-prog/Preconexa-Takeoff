@@ -39,6 +39,8 @@ export type SheetRead = { rooms: Room[]; labelled: number; area: Box; s: number;
 
 export async function readSheet(o: {
   boxes: PageText[]; page: { w: number; h: number }; ft: number; area?: Box; prefs?: LabelPrefs;
+  /** Sideways text: used only to name rooms that have no label (TILE SHOWER, RANGE), never as a label or erased. */
+  hints?: PageText[];
   render: (b: Box, s: number) => Promise<Raster>;
   /** Add labels found another way (saved label pictures, reading drawn lettering). Push onto texts and rects. */
   extra?: (im: Raster, texts: TextBit[], rects: Rect[], s: number) => Promise<void>;
@@ -59,7 +61,9 @@ export async function readSheet(o: {
     const texts: TextBit[] = inside.map((b) => ({ str: b.str, x: (b.x + b.w / 2 - x0) * s, y: (b.y + b.h / 2 - y0) * s, w: b.w * s, h: b.h * s }));
     if (o.extra) await o.extra(im, texts, rects, s);
     const clean = eraseBoxes(im, rects);
-    const r = roomsFromSheet(clean, texts, ft / s, { origin: { x: x0 * ft, y: y0 * ft }, prefs: o.prefs });
+    const hints: TextBit[] = (o.hints ?? []).filter((b) => b.x + b.w > x0 && b.x < x1 && b.y + b.h > y0 && b.y < y1)
+      .map((b) => ({ str: b.str, x: (b.x + b.w / 2 - x0) * s, y: (b.y + b.h / 2 - y0) * s, w: b.w * s, h: b.h * s }));
+    const r = roomsFromSheet(clean, texts, ft / s, { origin: { x: x0 * ft, y: y0 * ft }, prefs: o.prefs, hints });
     const read: SheetRead = { rooms: r.rooms, labelled: r.labelled, area: box, s, im, texts, tries: t };
     if (!best || r.labelled > best.labelled) best = read;
     const wider = t < tries ? widenFor(r.missed.map((m) => ({ x: m.x / s + x0, y: m.y / s + y0 })), box, o.page, ft) : null;

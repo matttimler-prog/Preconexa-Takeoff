@@ -101,4 +101,10 @@ describe("unlabeled rooms", () => {
   });
   it("a small space with a tub in it is a bath", () => expect(r.rooms.some((x) => x.type === "bath" && x.name === "Bath")).toBe(true));
   it("reports no labels that missed their room", () => expect(r.missed).toEqual([]));
+  it("sideways words passed as hints name a room too", () => {
+    const t3 = texts.filter((t) => t.str !== "KITCHEN" && t.str !== "BATH").concat([word("RANGE", 300, 140), word("DW", 360, 60)]);
+    const h = roomsFromSheet(open, t3, 0.1, { hints: [word("TILE SHOWER", 270, 250)] });
+    expect(h.rooms.some((x) => x.type === "bath")).toBe(true);
+    expect(roomsFromSheet(open, t3, 0.1).rooms.some((x) => x.type === "bath")).toBe(false);
+  });
 });

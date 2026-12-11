@@ -238,7 +238,7 @@ export function planArea(texts: TextBit[], marginPu: number, linkPu: number): { 
  * (halls, closets) are picked up with the closed-shape method over what is left. Falls back to the closed-shape method alone when the plan has
  * fewer than two room labels. `origin` is where the raster's top-left sits on the sheet, in feet.
  */
-export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number, opts: { minSqFt?: number; maxSqFt?: number; doorFt?: number; origin?: Pt; prefs?: LabelPrefs } = {}): { rooms: Room[]; labelled: number; missed: Seed[] } {
+export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number, opts: { minSqFt?: number; maxSqFt?: number; doorFt?: number; origin?: Pt; prefs?: LabelPrefs; hints?: TextBit[] } = {}): { rooms: Room[]; labelled: number; missed: Seed[] } {
   const origin = opts.origin ?? { x: 0, y: 0 };
   const seeds = roomSeeds(texts, opts.prefs);
   const shift = (rooms: Room[]) => (origin.x || origin.y ? rooms.map((r) => ({ ...r, poly: r.poly.map((p) => ({ x: p.x + origin.x, y: p.y + origin.y })) })) : rooms);
@@ -263,16 +263,33 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   const regions: Region[] = [...g.regions, ...leftovers];
   // a big space with no label (an open great room, a hall) is still a room: it gets a plain name and a question instead of being lost
   // kitchen appliances printed inside an unlabeled space say it is the kitchen (open plans often name only the bedrooms)
-  const kitchenHere = (r: Region) => !g.regions.some((x) => use[x.seed].type === "kitchen") && texts.some((t) => KITCHEN_WORDS.test(t.str.trim()) && inPoly({ x: t.x, y: t.y }, r.poly));
+  const words = opts.hints?.length ? [...texts, ...opts.hints] : texts;
+  const kitchenHere = (r: Region) => !g.regions.some((x) => use[x.seed].type === "kitchen") && words.some((t) => KITCHEN_WORDS.test(t.str.trim()) && inPoly({ x: t.x, y: t.y }, r.poly));
   // fixture notes name the small rooms plans leave unlabeled: a shower or tub makes a bath, shelving a closet, a washer a laundry
-  const wordsIn = (r: Region) => texts.filter((t) => inPoly({ x: t.x, y: t.y }, r.poly)).map((t) => t.str.trim()).join(" ");
+  const wordsIn = (r: Region) => words.filter((t) => inPoly({ x: t.x, y: t.y }, r.poly)).map((t) => t.str.trim()).join(" ");
+  // share of a region's outline that meets the outside with no wall in between: a porch or patio under the roof, open on a side
+  const outNear = dilate(g.outside, img.w, img.h, px(0.6)), wallNear = dilate(g.walls, img.w, img.h, 1);
+  const openShare = (r: Region) => {
+    let n = 0, open = 0;
+    for (let i = 0; i < r.poly.length; i++) {
+      const p = r.poly[i], q = r.poly[(i + 1) % r.poly.length], len = Math.hypot(q.x - p.x, q.y - p.y), k = Math.max(1, Math.round(len / 3));
+      for (let j = 0; j < k; j++) {
+        const x = Math.round(p.x + ((q.x - p.x) * j) / k), y = Math.round(p.y + ((q.y - p.y) * j) / k);
+        if (x < 0 || y < 0 || x >= img.w || y >= img.h) continue;
+        n++; const at = y * img.w + x; if (outNear[at] && !wallNear[at]) open++;
+      }
+    }
+    return n ? open / n : 0;
+  };
   const unlabeled = (r: Region): { type: RoomType; name: string } | undefined => {
     const a = sqft(r), w = wordsIn(r);
     if (a >= 80 && kitchenHere(r)) return { type: "kitchen", name: a > 350 ? "Kitchen / great room" : "Kitchen" };
     if (a > 300) return { type: "living", name: "Open area" };
+    if (a <= 400 && /\b(porch|patio|deck|stoop|cov(ered|\.))(?=\s|$|\b)/i.test(w)) return { type: "porch", name: /patio/i.test(w) ? "Patio" : /deck/i.test(w) ? "Deck" : "Porch" };
     if (a <= 200 && BATH_WORDS.test(w)) return { type: "bath", name: "Bath" };
     if (a <= 120 && LAUNDRY_WORDS.test(w)) return { type: "laundry", name: "Laundry" };
     if (a <= 80 && (CLOSET_WORDS.test(w) || a <= 25)) return { type: "closet", name: "Closet" };
+    if (a >= 30 && a <= 500 && openShare(r) >= 0.2) return { type: "porch", name: "Porch" };
     return undefined;
   };
   const forced = [...g.regions.map((r) => { const s = use[r.seed]; const k = classify(s.text); return { type: s.type, name: k?.name ?? s.text.toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase()), src: s.text }; }), ...leftovers.map(unlabeled)];

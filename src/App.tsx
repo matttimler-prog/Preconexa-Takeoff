@@ -36,7 +36,7 @@ import type { PaletteItem } from "./components/CommandPalette";
 import { TOOLS, TOOL_BY_ID, keyLabel, toolForPreset } from "./lib/tools";
 import type { ToolDef } from "./lib/tools";
 import { RECTLIKE, TEXTLIKE, circleOf, isClosed, labelAnchor, outline, textBox, textBoxOf } from "./lib/shapes";
-import { boxesInRect, findUrls, lineRects, parseLinkTarget, safeUrl, searchBoxes, textBoxes } from "./lib/textboxes";
+import { sideTextBoxes, boxesInRect, findUrls, lineRects, parseLinkTarget, safeUrl, searchBoxes, textBoxes } from "./lib/textboxes";
 import type { Rect, TBox, TextItem } from "./lib/textboxes";
 import { CUSTOM_STAMP, STAMPS, stampText, stampWithDate } from "./lib/stamps";
 import { regionPolygon } from "./lib/rasterfill";
@@ -191,6 +191,7 @@ export function App() {
   const clip = useRef<{ ms: Measurement[]; layers: Takeoff["layers"]; n: number } | null>(null);
   const pdfBytes = useRef<Uint8Array | null>(null);
   const boxCache = useRef(new Map<number, TBox[]>());
+  const sideCache = useRef(new Map<number, TBox[]>()); // sideways text, only used to name rooms with no label
   const imgIn = useRef<HTMLInputElement>(null);
   const imgAt = useRef<Pt | null>(null);
   const imgDef = useRef<ToolDef | null>(null);
@@ -505,7 +506,9 @@ export function App() {
     const c = boxCache.current.get(pg); if (c) return c;
     const p = await doc!.getPage(pg), tc = await p.getTextContent();
     const items = tc.items.filter((i) => "str" in i) as unknown as TextItem[];
-    const b = textBoxes(items, p.getViewport({ scale: 1 }).transform as number[]);
+    const vt = p.getViewport({ scale: 1 }).transform as number[];
+    const b = textBoxes(items, vt);
+    sideCache.current.set(pg, sideTextBoxes(items, vt));
     boxCache.current.set(pg, b); return b;
   };
   const commitTextMark = async (def: ToolDef, pts: Pt[]) => {
@@ -2055,7 +2058,7 @@ export function App() {
       }
       said = true;
     };
-    const read = await readSheet({ boxes, page: { w: base.width, h: base.height }, ft, area: o?.area, prefs: loadPrefs(), render, extra });
+    const read = await readSheet({ boxes, hints: sideCache.current.get(page), page: { w: base.width, h: base.height }, ft, area: o?.area, prefs: loadPrefs(), render, extra });
     if (read) {
       if (read.tries > 1) o?.onStatus?.("A room label sat near the edge of the plan area, so I widened the area and read it again.");
       lastSheet.current = { im: { w: read.im.w, h: read.im.h, data: new Uint8ClampedArray(read.im.data) }, texts: read.texts.map((t) => ({ str: t.str, x: t.x, y: t.y, w: t.w ?? 0, h: t.h ?? 0 })), s: read.s, x0: read.area.x0, y0: read.area.y0, ft };

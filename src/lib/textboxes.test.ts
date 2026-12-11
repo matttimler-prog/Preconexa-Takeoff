@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boxesInRect, findUrls, lineRects, parseLinkTarget, safeUrl, searchBoxes, textBoxes } from "./textboxes";
+import { boxesInRect, findUrls, lineRects, parseLinkTarget, safeUrl, searchBoxes, sideTextBoxes, textBoxes } from "./textboxes";
 
 const VT = [1, 0, 0, -1, 0, 792]; // PDF y-up to page y-down
 const item = (str: string, x: number, y: number, w: number, fs = 10) => ({ str, transform: [fs, 0, 0, fs, x, y], width: w });
@@ -37,5 +37,15 @@ describe("text boxes", () => {
     expect(safeUrl("https://x.com")).toBe("https://x.com"); expect(safeUrl("www.x.com")).toBe("https://www.x.com");
     expect(parseLinkTarget("5")).toEqual({ page: 5 }); expect(parseLinkTarget("Page 12")).toEqual({ page: 12 });
     expect(parseLinkTarget("https://x.com")).toEqual({ url: "https://x.com" }); expect(parseLinkTarget("nope")).toBeNull();
+  });
+});
+
+describe("sideways text", () => {
+  it("boxes text set at 90 degrees and skips level text", () => {
+    const b = sideTextBoxes([item("Hello", 100, 700, 30), { str: "TILE SHOWER", transform: [0, 10, -10, 0, 50, 50], width: 20 }], VT);
+    expect(b.length).toBe(1);
+    expect(b[0].str).toBe("TILE SHOWER");
+    expect(b[0].x).toBeCloseTo(41.8, 6); expect(b[0].w).toBeCloseTo(8.2, 6);
+    expect(b[0].y).toBeCloseTo(722, 6); expect(b[0].h).toBeCloseTo(20, 6);
   });
 });

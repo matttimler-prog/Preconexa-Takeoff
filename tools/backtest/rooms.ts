@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
-import { textBoxes, type TextItem } from "../../src/lib/textboxes";
+import { sideTextBoxes, textBoxes, type TextItem } from "../../src/lib/textboxes";
 import { readSheet, type Box } from "../../src/lib/resi/sheet";
 import { area } from "../../src/lib/resi/geom";
 import type { Room } from "../../src/lib/resi/types";
@@ -33,8 +33,9 @@ export async function readPage(pdfPath: string, pg: number) {
   const doc = await pdfjs.getDocument({ data, isEvalSupported: false, useSystemFonts: false, verbosity: 0 }).promise;
   const p = await doc.getPage(pg); const vp = p.getViewport({ scale: 1 });
   const tc = await p.getTextContent();
-  const boxes = textBoxes(tc.items.filter((i) => "str" in i) as unknown as TextItem[], vp.transform as number[]);
-  return { boxes, width: vp.width, height: vp.height, pages: doc.numPages };
+  const items = tc.items.filter((i) => "str" in i) as unknown as TextItem[];
+  const boxes = textBoxes(items, vp.transform as number[]), side = sideTextBoxes(items, vp.transform as number[]);
+  return { boxes, side, width: vp.width, height: vp.height, pages: doc.numPages };
 }
 
 /** Render part of a page (page units at scale 1) at `s` pixels per page unit to an RGBA raster with poppler. */
@@ -50,11 +51,11 @@ export function renderCrop(pdfPath: string, pg: number, box: { x0: number; y0: n
 }
 
 export async function detect(pdfPath: string, pg: number, feetPerPaperInch: number, forcedArea?: Box) {
-  const { boxes, width, height } = await readPage(pdfPath, pg);
+  const { boxes, side, width, height } = await readPage(pdfPath, pg);
   const ft = feetPerPaperInch / 72; // feet per page unit
-  const r = await readSheet({ boxes, page: { w: width, h: height }, ft, area: forcedArea, render: async (b, s) => renderCrop(pdfPath, pg, b, s) });
+  const r = await readSheet({ boxes, hints: side, page: { w: width, h: height }, ft, area: forcedArea, render: async (b, s) => renderCrop(pdfPath, pg, b, s) });
   if (!r) return { rooms: [] as Room[], area: null, s: 0, labels: 0, ft, tries: 0 };
-  return { rooms: r.rooms, area: r.area, s: r.s, labels: r.labelled, im: r.im, ft, tries: r.tries };
+  return { rooms: r.rooms, area: r.area, s: r.s, labels: r.labelled, im: r.im, texts: r.texts, ft, tries: r.tries };
 }
 
 async function main() {

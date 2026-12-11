@@ -17,6 +17,21 @@ export function textBoxes(items: TextItem[], vt: number[]): TBox[] {
   return out;
 }
 
+/** Boxes for text set sideways (about 90 degrees), like TILE SHOWER or RANGE written along a wall. Axis-aligned bounds. */
+export function sideTextBoxes(items: TextItem[], vt: number[]): TBox[] {
+  const out: TBox[] = [], sx = Math.hypot(vt[0], vt[1]);
+  for (const it of items) {
+    if (!it.str || !it.str.trim() || !it.transform || it.transform.length < 6) continue;
+    const m = mulM(vt, it.transform), adv = Math.hypot(m[0], m[1]), fh = Math.hypot(m[2], m[3]);
+    if (!(adv > 0) || !(fh > 0) || Math.abs(m[0]) > Math.abs(m[1]) * 0.2) continue;
+    const len = Math.max(0, it.width * sx), ax = (m[0] / adv) * len, ay = (m[1] / adv) * len, ux = m[2] * 0.82, uy = m[3] * 0.82;
+    const xs = [m[4], m[4] + ax, m[4] + ux, m[4] + ax + ux], ys = [m[5], m[5] + ay, m[5] + uy, m[5] + ay + uy];
+    const x0 = Math.min(...xs), y0 = Math.min(...ys);
+    out.push({ x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0, str: it.str });
+  }
+  return out;
+}
+
 const hits = (b: Rect, a: { x: number; y: number }, c: { x: number; y: number }) =>
   b.x < Math.max(a.x, c.x) && b.x + b.w > Math.min(a.x, c.x) && b.y < Math.max(a.y, c.y) && b.y + b.h > Math.min(a.y, c.y);
 
