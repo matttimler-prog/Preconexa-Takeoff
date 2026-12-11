@@ -263,23 +263,25 @@ export function inferOpenings(rooms: Room[]): Room[] {
   const DOORWAY: RoomType[] = ["foyer", "living", "family", "kitchen", "dining", "hall", "laundry"]; // rooms a door to a porch opens from
   const onPorch = shared.map((s) => (out[s.a.room].type === "porch" && DOORWAY.includes(out[s.b.room].type) ? { s, me: s.b } : out[s.b.room].type === "porch" && DOORWAY.includes(out[s.a.room].type) ? { s, me: s.a } : null))
     .filter((x): x is { s: Shared; me: EdgeRef } => !!x).sort((x, y) => Number(out[y.me.room].type === "foyer") - Number(out[x.me.room].type === "foyer") || y.s.len - x.s.len);
-  const doors = new Set<number>();
+  const doors = new Set<number>(), porchUsed = new Set<number>();
   for (const x of onPorch) {
-    if (doors.has(x.me.room)) continue;
-    out[x.me.room].openings.push(opening(out[x.me.room], x.me.edge, x.s.mid, 3, "exterior")); doors.add(x.me.room);
-    if (doors.size >= 2) break; // a wraparound porch may serve a second door; more than that is a guess
+    const porch = x.s.a.room === x.me.room ? x.s.b.room : x.s.a.room;
+    if (doors.has(x.me.room) || porchUsed.has(porch)) continue; // one door onto each porch or patio
+    out[x.me.room].openings.push(opening(out[x.me.room], x.me.edge, x.s.mid, 3, "exterior")); doors.add(x.me.room); porchUsed.add(porch);
+    if (doors.size >= 2) break;
   }
-  // an entry drawn with a ragged outline may not line up with the porch wall: put its door on the edge nearest the porch
-  if (!doors.size) {
-    const porch = out.findIndex((r) => r.type === "porch"), foyer = out.findIndex((r) => r.type === "foyer");
-    if (porch >= 0 && foyer >= 0) {
-      const pc = centroid(out[porch].poly), f = out[foyer];
-      const best = f.poly.map((_, e) => e).filter((e) => edgeLen(f, e) >= 3).map((e) => ({ e, d: Math.hypot(mid(foyer, e).x - pc.x, mid(foyer, e).y - pc.y) })).sort((a, b) => a.d - b.d)[0];
-      const near = best && out[porch].poly.some((_, e) => Math.hypot(mid(porch, e).x - mid(foyer, best.e).x, mid(porch, e).y - mid(foyer, best.e).y) < 8);
-      if (best && near) { f.openings.push(opening(f, best.e, mid(foyer, best.e), 3, "exterior")); doors.add(foyer); }
-    }
+  // the entry always gets the front door. One drawn with a ragged outline may not line up with the porch wall: use its edge nearest a free porch
+  const foyer = out.findIndex((r) => r.type === "foyer");
+  if (foyer >= 0 && !doors.has(foyer)) {
+    const f = out[foyer];
+    const cands = out.map((r, i) => i).filter((i) => out[i].type === "porch" && !porchUsed.has(i)).flatMap((porch) => {
+      const pc = centroid(out[porch].poly);
+      return f.poly.map((_, e) => e).filter((e) => edgeLen(f, e) >= 3).map((e) => ({ e, porch, d: Math.hypot(mid(foyer, e).x - pc.x, mid(foyer, e).y - pc.y) }));
+    }).sort((a, b) => a.d - b.d);
+    const best = cands.find((c) => out[c.porch].poly.some((_, e) => Math.hypot(mid(c.porch, e).x - mid(foyer, c.e).x, mid(c.porch, e).y - mid(foyer, c.e).y) < 8));
+    if (best) { f.openings.push(opening(f, best.e, mid(foyer, best.e), 3, "exterior")); doors.add(foyer); }
   }
-  const front = doors.size ? [...doors][0] : by(["foyer"])[0] ?? by(["living"])[0] ?? by(["family"])[0];
+  const front = doors.has(foyer) ? foyer : by(["foyer"])[0] ?? (doors.size ? [...doors][0] : by(["living"])[0] ?? by(["family"])[0]);
   if (front != null && !doors.has(front)) { const e = longest(front)!; out[front].openings.push(opening(out[front], e, mid(front, e), 3, "exterior")); doors.add(front); }
   const rear = by(["kitchen", "dining", "family", "living"]).filter((i) => !doors.has(i))[0];
   if (rear != null) { const e = longest(rear)!; out[rear].openings.push(opening(out[rear], e, mid(rear, e), 3, "exterior")); }
