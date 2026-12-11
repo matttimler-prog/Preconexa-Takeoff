@@ -26,6 +26,12 @@ export type Outputs = {
   warnings: string[];
 };
 
+/** Service entrance cable (aluminum SER) and grounding electrode conductor (copper) by service size, the common residential picks. */
+const SERVICE_GEAR: Record<number, { ser: string; gec: string }> = {
+  100: { ser: "2-2-2-4 Al SER", gec: "#8 Cu" }, 125: { ser: "1/0-1/0-1/0-2 Al SER", gec: "#6 Cu" }, 150: { ser: "2/0-2/0-2/0-1 Al SER", gec: "#6 Cu" },
+  200: { ser: "4/0-4/0-4/0-2/0 Al SER", gec: "#4 Cu" }, 225: { ser: "250 kcmil Al SER", gec: "#4 Cu" }, 300: { ser: "350 kcmil Al SER", gec: "#2 Cu" }, 400: { ser: "600 kcmil Al SER", gec: "1/0 Cu" },
+};
+
 const breakerLabel = (c: Circuit) => `${c.amps}A ${c.poles}-pole ${c.protection === "Standard" ? "breaker" : `${c.protection} breaker`}`;
 
 /** Cable length split into plan length (what a person could trace on the drawing) and the vertical allowance, so a takeoff can show both. */
@@ -72,6 +78,13 @@ export function layoutOutputs(l: Layout): Outputs {
 
   const lc = loadCalc(l), dir = buildDirectory(l.circuits, lc.panelSpaces);
   rows.push({ section: "Panel", label: `${lc.serviceAmps} A main breaker panel, ${dir.spaces} space`, qty: 1, unit: "EA", note: `Demand ${lc.demandAmps} A. ${dir.spare} spare spaces.` });
+  // The service itself: meter socket, entrance cable, grounding and bonding. Sizes follow the service; lengths are a starting allowance.
+  const svc = SERVICE_GEAR[lc.serviceAmps] ?? SERVICE_GEAR[200];
+  rows.push({ section: "Panel", label: `${lc.serviceAmps} A meter socket`, qty: 1, unit: "EA", note: "Overhead or underground and who supplies it go by the utility's rules (assumed contractor-furnished)." });
+  rows.push({ section: "Panel", label: `Service entrance cable ${svc.ser}`, qty: 25, unit: "LF", note: "Meter to panel, 25 ft allowance. Change it to the actual run." });
+  rows.push({ section: "Panel", label: "Ground rod 5/8 in x 8 ft with clamp", qty: 2, unit: "EA", note: "Two rods unless one tests at 25 ohms or less (250.53(A)(2))." });
+  rows.push({ section: "Panel", label: `Grounding electrode conductor ${svc.gec}`, qty: 30, unit: "LF", note: "Sized from the service conductors (250.66). 30 ft allowance." });
+  rows.push({ section: "Panel", label: "Water and gas pipe bonding", qty: 1, unit: "LOT", note: "Bond the metal water piping and gas piping (250.104)." });
   return { rows, wire, breakers, panel: { spaces: dir.spaces, mainAmps: lc.serviceAmps, used: dir.used, spare: dir.spare }, warnings };
 }
 

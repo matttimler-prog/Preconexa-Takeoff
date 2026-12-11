@@ -54,9 +54,12 @@ export function loadCalc(l: Pick<Layout, "rooms" | "assumptions" | "circuits" | 
   const remainderVA = Math.max(0, subtotalVA - 10000) * 0.4;
   const demandVA = Math.round(first10kVA + remainderVA);
   const demandAmps = Math.round((demandVA / 240) * 10) / 10;
-  const serviceAmps = SERVICES.find((s) => s >= demandAmps) ?? 400;
+  // The code minimum is the smallest service at or above the demand. Contractors leave room to grow: demand at no more than 80% of the
+  // service, and 200 A for a new house of any size (as the contractor takeoffs price them).
+  const codeMin = SERVICES.find((s) => s >= demandAmps) ?? 400;
+  const serviceAmps = Math.max(SERVICES.find((s) => s >= demandAmps / 0.8) ?? 400, areaSf >= 1500 ? 200 : 0);
   if (demandAmps > 400) notes.push("Demand is above a 400 A service. This needs an engineered calculation.");
-  if (serviceAmps === 100 && demandAmps > 80) notes.push("Close to the limit of a 100 A service. Most new homes go to 200 A.");
+  if (serviceAmps > codeMin) notes.push(`The calculated demand needs at least a ${codeMin} A service. Priced at ${serviceAmps} A, leaving room to grow, as most new homes are built. Change it if the job calls for less.`);
   notes.push("Verify against the adopted NEC edition, local amendments, and the utility's rules. Existing-load and demand rules differ for service upgrades.");
 
   const spacesUsed = l.circuits.reduce((s, c) => s + c.poles, 0);
