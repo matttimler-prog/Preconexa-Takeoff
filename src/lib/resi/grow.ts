@@ -22,7 +22,7 @@ const erode = (m: Uint8Array, w: number, h: number, r: number): Uint8Array => {
 const count = (m: Uint8Array) => { let c = 0; for (let i = 0; i < m.length; i++) if (m[i]) c++; return c; };
 
 /** Words that sit on a plan next to a room name but are not rooms (fixtures, appliances, notes). */
-const NOT_ROOMS = /\b(shower|tub|bathing|toilet|washer|dryer|vanity|lav|sink|range|oven|fridge|refrigerator|dishwasher|archer|acrylic|door|glass|above|raised|portion|attic|access|outline|room above|ceiling|vaulted|truss(es)?|down|up|countertop|pot|filler|island|detail|ref|heights?|wall|floor)\b/i;
+const NOT_ROOMS = /\b(shower|tub|bathing|toilet|washer|dryer|vanity|lav|sink|range|oven|fridge|refrigerator|dishwasher|archer|acrylic|door|glass|above|raised|portion|attic|access|outline|room above|ceiling|vaulted|truss(es)?|down|up|countertop|pot|filler|island|detail|ref|heights?|wall|floor|dr)\b/i;
 
 /** Group the words of a page into labels: neighbours on one line, or stacked one line under another, belong together. Needs word sizes. */
 /** Dimension strings and notes ride along beside room names ("19'-8", "1/", "$"). Only words, a "1/2", or a short number or #number stay in a label. */
@@ -36,7 +36,8 @@ const keepsInLabel = (str: string) => {
 
 export function labelClusters(texts: TextBit[]): { str: string; x: number; y: number }[] {
   // a text run can carry a label and its dimension together ("GREAT ROOM 19'-8" x 21'-0""): keep the label's words and drop the rest
-  const t = texts.map((b) => ({ ...b, str: b.str.trim().split(/\s+/).filter(keepsInLabel).join(" ") })).filter((b) => b.str);
+  // OCR leaves stray symbols inside words ("ROO™M"); ceiling-height notes ("9'-1" CLG. HT.") sit under room names and are not part of them
+  const t = texts.map((b) => ({ ...b, str: b.str.trim().replace(/[^\x20-\x7E]/g, "").split(/\s+/).filter((w) => keepsInLabel(w) && !/^(clg|ht|ceil|ceiling|hgt)\.?$/i.test(w)).join(" ") })).filter((b) => b.str);
   const n = t.length, parent = t.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   const hOf = (b: TextBit) => b.h ?? 12, wOf = (b: TextBit) => b.w ?? b.str.length * (b.h ?? 12) * 0.6;
@@ -72,7 +73,7 @@ export function roomSeeds(texts: TextBit[], prefs?: LabelPrefs): Seed[] {
   const seeds: Seed[] = [];
   for (const c of labelClusters(texts)) {
     if (c.str.length > 40) continue;
-    const dog = /\bdog\s+(shower|wash)\b/i.test(c.str); // a fixture word on its own is not a room, but this one is
+    const dog = /\bdog\s+(shower|wash)\b|\b(toilet|w\.?c\.?)\s+(room|ro\S{0,2}m|rm\.?)(?=\s|$)/i.test(c.str); // a fixture word on its own is not a room, but these are
     if (NOT_ROOMS.test(c.str) && !dog) continue;
     const k = classify(c.str); if (!k) continue;
     const key = normLabel(c.str);
@@ -342,6 +343,29 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   };
   const forced = [...g.regions.map((r) => { const s = use[r.seed]; const k = classify(s.text); return { type: s.type, name: k?.name ?? s.text.toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase()), src: s.text }; }), ...leftovers.map(unlabeled)];
   // labels that ended up in no room of their kind: usually a room cut off by the edge of the plan area, so the caller can widen it
-  const missed = use.filter((sd) => !g.regions.some((r) => use[r.seed].type === sd.type && inPoly(sd, r.poly)));
-  return { rooms: inferOpenings(regionsToRooms(regions, texts, feetPerPx, forced, origin)), labelled: g.regions.length, missed };
+  let missed = use.filter((sd) => !g.regions.some((r) => use[r.seed].type === sd.type && inPoly(sd, r.poly)));
+  // a covered patio or porch open on its sides has no closed outline to grow, so its label lands outside. Measure it from the label to the
+  // walls around it (the house wall on one side, beams or columns on the others) and keep it as a rectangle, a guess the user can edit.
+  const open: Region[] = []; const openNames: { type: RoomType; name: string; src?: string }[] = [];
+  for (const sd of missed) {
+    if (sd.type !== "porch") continue;
+    const sx = Math.round(sd.x), sy = Math.round(sd.y);
+    if (sx < 0 || sy < 0 || sx >= img.w || sy >= img.h || !g.outside[sy * img.w + sx] || (hb && (sx < hb.x0 - px(20) || sx > hb.x1 + px(20) || sy < hb.y0 - px(20) || sy > hb.y1 + px(20)))) continue;
+    const reach = (dx: number, dy: number) => { const lim = px(14); let d = px(1.5);
+      for (; d < lim; d++) { const x = sx + dx * d, y = sy + dy * d; if (x < 0 || y < 0 || x >= img.w || y >= img.h) break; if (g.walls[y * img.w + x] || g.claimed[y * img.w + x]) return d; }
+      return 0; };
+    const [l, r, u, d] = [reach(-1, 0), reach(1, 0), reach(0, -1), reach(0, 1)];
+    // a side that meets the house sets that edge; an open side mirrors the opposite one, or takes 6 ft
+    const half = (a: number, b: number) => [a || b || px(6), b || a || px(6)].map((v) => Math.min(v, px(12)));
+    const [hl, hr] = half(l, r), [hu, hd] = half(u, d);
+    const x0 = sx - hl, x1 = sx + hr, y0 = sy - hu, y1 = sy + hd;
+    if ((x1 - x0) * (y1 - y0) / pxPerSqFt < 30) continue;
+    // a porch already read next to this label is the same porch (its label sat just outside the part that closed)
+    if (g.regions.some((r) => use[r.seed].type === "porch" && r.bbox.x0 - px(6) < sx && sx < r.bbox.x1 + px(6) && r.bbox.y0 - px(6) < sy && sy < r.bbox.y1 + px(6))) continue;
+    open.push({ poly: [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }], areaPx: (x1 - x0) * (y1 - y0), bbox: { x0, y0, x1, y1 } } as Region);
+    const k = classify(sd.text);
+    openNames.push({ type: "porch", name: (k?.name ?? "Patio") + " (open, size assumed)", src: sd.text });
+  }
+  if (open.length) missed = missed.filter((sd) => !(sd.type === "porch" && open.some((r) => inPoly(sd, r.poly))));
+  return { rooms: inferOpenings(regionsToRooms([...regions, ...open], texts, feetPerPx, [...forced, ...openNames], origin)), labelled: g.regions.length, missed };
 }

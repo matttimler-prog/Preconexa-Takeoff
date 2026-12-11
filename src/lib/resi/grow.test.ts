@@ -89,6 +89,18 @@ describe("roomsFromSheet", () => {
   });
 });
 
+describe("open patios", () => {
+  it("keeps a covered patio with no closed outline as an assumed rectangle against the house", () => {
+    const tall = plan(440, 480, [...walls, ...noise], gaps);
+    const r = roomsFromSheet(tall, [...texts, word("COVERED", 220, 376), word("PATIO", 220, 388)], 0.1);
+    const p = r.rooms.find((x) => x.type === "porch")!;
+    expect(p.name).toMatch(/patio.*size assumed/i);
+    expect(area(p.poly)).toBeGreaterThan(60); expect(area(p.poly)).toBeLessThan(400);
+    expect(Math.min(...p.poly.map((q) => q.y))).toBeGreaterThan(31); // starts at the house wall, not inside the house
+    expect(r.missed.some((m) => m.type === "porch")).toBe(false);
+  });
+});
+
 describe("unlabeled rooms", () => {
   // the kitchen has no label, only its appliances, and a 4 ft door to the outside; the bath has no label, only its tub
   const open = plan(440, 340, [...walls, ...noise], [...gaps, [350, 18, 390, 27]]);
