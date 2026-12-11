@@ -92,7 +92,16 @@ const FAN_ROOMS: Room["type"][] = ["bedroom", "living", "family"];
 // Cans go in the main living spaces and the bigger bedrooms. A dining room gets a pendant over the table, an entry and a small office a
 // ceiling fixture, and a secondary bedroom the fan's light kit (as the Plug Light Bulb takeoffs draw them).
 const CAN_ROOMS: Room["type"][] = ["living", "family", "kitchen", "office", "bedroom"];
+const OPEN_ROOMS: Room["type"][] = ["kitchen", "living", "family"];
 const CAN_SF: Partial<Record<Room["type"], number>> = { living: 65, family: 65, kitchen: 55, office: 65, bedroom: 65 };
+
+/** A second ceiling fan for a big open room, about a third of the way along its long side from the middle. */
+function secondFan(c: Ctx, r: Room) {
+  const cc = centroid(r.poly), xs = r.poly.map((p) => p.x), ys = r.poly.map((p) => p.y);
+  const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys), span = Math.max(w, h);
+  const at = [0.3, -0.3].map((f) => (w >= h ? { x: cc.x + f * span, y: cc.y } : { x: cc.x, y: cc.y + f * span })).find((p) => pointInPoly(p, r.poly));
+  if (at) add(c, r, "fan-ceiling", at, "Second ceiling fan for a large open great room, on its own switch (assumed).", "314.27(C)", { assumed: true });
+}
 
 function lightsFor(c: Ctx, r: Room) {
   const sf = area(r.poly);
@@ -113,6 +122,7 @@ function lightsFor(c: Ctx, r: Room) {
   const cc = centroid(r.poly);
   const fan = !!c.a.ceilingFans && FAN_ROOMS.includes(r.type) && sf >= 90 && !(c.lower && r.type !== "bedroom"); // basement ceilings are low: no fan in a rec room
   if (fan) add(c, r, "fan-ceiling", cc, "Ceiling fan outlet on a fan-rated box, on its own switch (assumed, as most new-build plans draw them).", "314.27(C)", { assumed: true });
+  if (fan && sf >= 800 && r.type !== "bedroom") secondFan(c, r);
   const cans = !!c.a.canLights && CAN_ROOMS.includes(r.type) && !(r.type === "bedroom" && sf < 250) && !(r.type === "office" && sf < 200);
   if (fan && !cans) return; // the fan's light kit is the room light
   if (r.type === "dining") { add(c, r, "light", cc, "Pendant or chandelier over the table, switched (assumed).", "210.70(A)(1)", { assumed: true }); return; }
@@ -156,8 +166,12 @@ function switches(c: Ctx, r: Room) {
   for (let z = 1; z < Math.ceil(cans / 8); z++) add(c, r, "switch-dimmer", pos(entries[0]), "Dimmer for another zone of recessed lights (assumed, about one per 8 cans).", "Common practice", { assumed: true });
   if (r.type === "kitchen" && c.devices.some((d) => d.roomId === r.id && d.kind === "light" && d.label === "Pendant"))
     add(c, r, "switch", pos(entries[0]), "Switch for the island pendants (assumed).", "Common practice", { assumed: true });
-  if (c.devices.some((d) => d.roomId === r.id && d.kind === "fan-ceiling"))
+  for (let f = c.devices.filter((d) => d.roomId === r.id && d.kind === "fan-ceiling").length; f > 0; f--)
     add(c, r, "switch", pos(entries[0]), "Separate switch for the ceiling fan, beside the light switch (assumed).", "Common practice", { assumed: true });
+  // a big open space on the main floor is lit in zones (kitchen, eating, living), each on its own switch leg
+  const sf = area(r.poly);
+  if (!c.lower && OPEN_ROOMS.includes(r.type) && sf >= 600) for (let z = 1; z < Math.round(sf / 325); z++)
+    add(c, r, "switch", pos(entries[0]), "Switch for another lighting zone of the open space (assumed; kitchen, eating and living areas each on their own leg).", "Common practice", { assumed: true });
 }
 
 export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; questions: Question[]; notes: string[]; assumptions: Assumptions } {
@@ -223,6 +237,8 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
         }
         // A kitchen that opens into the living area gets the living room's ceiling fan.
         if (c.a.ceilingFans && sf >= 600) { const cc = centroid(r.poly); add(c, r, "fan-ceiling", { x: cc.x, y: cc.y - 6 }, "Ceiling fan in the living part of the open great room (assumed).", "314.27(C)", { assumed: true }); }
+        // one of 800 sq ft and up (kitchen, eating and living in one space) gets a second, over the far end of its long side
+        if (c.a.ceilingFans && sf >= 800) secondFan(c, r);
         if (mainKitchens.has(r.id)) {
         if (asm.range === "electric") add(c, r, "receptacle-240", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.5), 0.8), "Electric range, 240 V, 40 or 50 A. Location is a guess; move it to the range.", "210.19(A)(3), 422.10", { amps: 50, volts: 240, assumed: true, label: "Range" });
         if (asm.dishwasher) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.3), 0.8), "Dishwasher on its own circuit (assumed). Move it to the sink cabinet.", "422.10, 210.8(D)", { amps: 20, volts: 120, assumed: true, label: "Dishwasher" });

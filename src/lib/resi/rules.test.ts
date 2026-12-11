@@ -163,15 +163,16 @@ describe("open great room", () => {
   const great = (): Room[] => [rect("gr", "Kitchen / great room", "kitchen", 0, 0, 40, 25, [
     { edge: 0, offset: 4, width: 3, kind: "exterior" }, { edge: 1, offset: 4, width: 3, kind: "opening" },
     { edge: 2, offset: 4, width: 3, kind: "door" }, { edge: 3, offset: 4, width: 3, kind: "door" }])];
-  it("gets an assumed island with pendants, zone dimmers, a third control point and a fan", () => {
+  it("gets an assumed island with pendants, zone dimmers, a third control point, two fans and a switch leg per lighting zone", () => {
     const g = generate(great(), { ...defaultAssumptions(), canLights: true, ceilingFans: true });
     const n = (k: string) => g.devices.filter((d) => d.kind === k).length;
     expect(g.devices.filter((d) => d.label === "Pendant").length).toBe(3);
     expect(n("light-recessed")).toBeGreaterThan(16);
     expect(n("switch-dimmer")).toBe(Math.ceil(n("light-recessed") / 8) - 1);
     expect(n("switch-3way")).toBe(3);
-    expect(n("fan-ceiling")).toBe(1);
-    expect(g.devices.filter((d) => d.kind === "switch" && /pendant|fan/i.test(d.reason)).length).toBe(2);
+    expect(n("fan-ceiling")).toBe(2);
+    expect(g.devices.filter((d) => d.kind === "switch" && /pendant|fan/i.test(d.reason)).length).toBe(3);
+    expect(g.devices.filter((d) => d.kind === "switch" && /lighting zone/.test(d.reason)).length).toBe(2);
   });
   it("a small kitchen gets no assumed island", () => {
     const g = generate([rect("k", "Kitchen", "kitchen", 0, 0, 12, 12, [{ edge: 0, offset: 4, width: 3, kind: "door" }])], defaultAssumptions());
@@ -257,5 +258,19 @@ describe("3-way switches", () => {
   it("gives a closet with two doors one switch, not a 3-way pair", () => {
     const g = generate([rect("c", "Closet", "closet", 0, 0, 5, 5, [{ edge: 0, offset: 1, width: 2, kind: "door" }, { edge: 2, offset: 1, width: 2, kind: "door" }])], defaultAssumptions());
     expect(g.devices.filter((d) => d.roomId === "c" && d.kind.startsWith("switch")).map((d) => d.kind)).toEqual(["switch"]);
+  });
+});
+
+describe("big open great room", () => {
+  it("gets a second fan and a switch leg for each lighting zone", () => {
+    const door = { edge: 0, offset: 2, width: 3, kind: "door" as const };
+    const big = generate([rect("g", "Kitchen / Great Room", "kitchen", 0, 0, 39, 25, [door])], { ...defaultAssumptions(), ceilingFans: true, canLights: true });
+    const small = generate([rect("g", "Kitchen", "kitchen", 0, 0, 16, 14, [door])], { ...defaultAssumptions(), ceilingFans: true, canLights: true });
+    const n = (g: typeof big, k: string, re?: RegExp) => g.devices.filter((d) => d.kind === k && (!re || re.test(d.reason))).length;
+    expect(n(big, "fan-ceiling")).toBe(2);
+    expect(n(big, "switch", /ceiling fan/)).toBe(2);
+    expect(n(big, "switch", /lighting zone/)).toBe(2);
+    expect(n(small, "switch", /lighting zone/)).toBe(0);
+    expect(n(small, "fan-ceiling")).toBeLessThanOrEqual(1);
   });
 });
