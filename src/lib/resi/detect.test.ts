@@ -168,3 +168,13 @@ describe("floors without an entry", () => {
     expect(g.devices.filter((d) => d.kind === "light-recessed").length).toBe(3);
   });
 });
+
+describe("doors for rooms read apart from their neighbours", () => {
+  it("a bedroom set back from the hall by a thick wall still gets a door", () => {
+    const box = (id: string, name: string, type: Room["type"], x: number, y: number, w: number, h: number): Room =>
+      ({ id, name, type, poly: [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }], openings: [] });
+    const rooms = inferOpenings([box("h", "Hall", "hall", 0, 0, 20, 4), box("b", "Bedroom", "bedroom", 0, 6.5, 12, 12), box("p", "Porch", "porch", 40, 40, 8, 8)]);
+    expect(rooms.find((r) => r.id === "b")!.openings.some((o) => o.kind === "door" && o.edge === 0)).toBe(true);
+    expect(rooms.find((r) => r.id === "p")!.openings.length).toBe(0);
+  });
+});

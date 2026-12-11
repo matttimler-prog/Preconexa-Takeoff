@@ -246,15 +246,38 @@ export function inferOpenings(rooms: Room[]): Room[] {
   for (const i of order) {
     const mine = shared.filter((s) => s.a.room === i || s.b.room === i).map((s) => ({ s, other: s.a.room === i ? s.b : s.a, me: s.a.room === i ? s.a : s.b }));
     if (!mine.length) continue;
-    if (out[i].openings.some((o) => o.kind === "door" || o.kind === "opening")) continue;
+    if (out[i].openings.some((o) => (o.kind === "door" || o.kind === "opening") && !o.toCloset)) continue;
     mine.sort((x, y) => hub(out[y.other.room]) - hub(out[x.other.room]) || y.s.len - x.s.len);
     // closets and baths open onto the room they are shared most with; others onto the best hub
     const pick = hub(out[i]) >= 3 ? mine.sort((x, y) => hub(out[y.other.room]) - hub(out[x.other.room]) || y.s.len - x.s.len)[0] : mine[0];
     const open = hub(out[i]) >= 2 && hub(out[pick.other.room]) >= 2 || (out[i].type === "dining" || out[i].type === "kitchen");
     const w = open ? 6 : 3, kind: Opening["kind"] = open ? "opening" : "door";
     out[i].openings.push(opening(out[i], pick.me.edge, pick.s.mid, w, kind));
-    out[pick.other.room].openings.push(opening(out[pick.other.room], pick.other.edge, pick.s.mid, w, kind));
+    out[pick.other.room].openings.push({ ...opening(out[pick.other.room], pick.other.edge, pick.s.mid, w, kind), ...(out[i].type === "closet" ? { toCloset: true } : {}) });
     linked.add(i); linked.add(pick.other.room);
+  }
+  // A room whose outline the read left ragged or set back from its neighbours (thick walls, a jog drawn on the slant) shares no wall
+  // within the tolerance, and would get no door and so no light switch. Give it a door on its edge nearest the closest room within 4 ft,
+  // halls and other hubs first.
+  const segGap = (p: Pt, a: Pt, b: Pt) => { const dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy || 1, t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / L2)); return Math.hypot(a.x + dx * t - p.x, a.y + dy * t - p.y); };
+  const NO_DOOR: RoomType[] = ["porch", "garage", "stairs"];
+  for (let i = 0; i < out.length; i++) {
+    const r = out[i];
+    if (NO_DOOR.includes(r.type) || r.openings.some((o) => (o.kind === "door" || o.kind === "opening") && !o.toCloset)) continue;
+    let best: { e: number; j: number; d: number; m: Pt } | undefined;
+    for (let e = 0; e < r.poly.length; e++) {
+      if (edgeLen(r, e) < 2.5) continue;
+      const a = r.poly[e], b = r.poly[(e + 1) % r.poly.length], m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      for (let j = 0; j < out.length; j++) {
+        if (j === i || NO_DOOR.includes(out[j].type) && out[j].type !== "stairs") continue;
+        const P = out[j].poly; let d = Infinity;
+        for (let f = 0; f < P.length; f++) d = Math.min(d, segGap(m, P[f], P[(f + 1) % P.length]));
+        if (d > 4) continue;
+        const score = d - 0.5 * hub(out[j]);
+        if (!best || score < best.d) best = { e, j, d: score, m };
+      }
+    }
+    if (best) r.openings.push(opening(r, best.e, best.m, Math.min(3, edgeLen(r, best.e)), "door"));
   }
   // exterior walls: long edges no other room shares
   const ext = (i: number) => out[i].poly.map((_, e) => e).filter((e) => edgeLen(out[i], e) >= 4 && axis(out[i].poly[e], out[i].poly[(e + 1) % out[i].poly.length]) && !hasEdgeRoomOn(out, shared, i, e));

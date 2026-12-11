@@ -148,7 +148,8 @@ function lightsFor(c: Ctx, r: Room) {
 }
 
 function switches(c: Ctx, r: Room) {
-  const doors = r.openings.filter((o) => o.kind !== "garage-overhead");
+  // a door into a closet off the room is no way in: the switches go at the doors people come through (the closet door alone if that is all there is)
+  const all = r.openings.filter((o) => o.kind !== "garage-overhead"), ways = all.filter((o) => !o.toCloset), doors = ways.length ? ways : all.slice(0, 1);
   if (!doors.length || r.type === "closet" && r.openings.length === 0) return;
   const pos = (o: (typeof doors)[number]) => {
     const L = edgeLen(r, o.edge), d = o.offset + o.width + 0.5 <= L ? o.offset + o.width + 0.5 : Math.max(0, o.offset - 0.5);

@@ -5,7 +5,7 @@ export type RoomType =
   | "garage" | "basement" | "utility" | "office" | "porch" | "stairs" | "other";
 
 /** A door or wide opening on one wall of a room. `edge` is the index of the polygon edge it sits on. */
-export type Opening = { edge: number; offset: number; width: number; kind: "door" | "opening" | "exterior" | "garage-overhead" };
+export type Opening = { edge: number; offset: number; width: number; kind: "door" | "opening" | "exterior" | "garage-overhead"; toCloset?: boolean }; // toCloset: the door into a closet off this room, not a way in
 export type Counter = { edge: number; from: number; to: number };
 
 export type Room = {
