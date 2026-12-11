@@ -18,7 +18,35 @@ export function assignUnits(rooms: Room[]): Room[] {
   if (groups.length < 2) return rooms;
   const at = (g: Room[]) => centroid(g[0].poly);
   groups.sort((a, b) => at(a).x - at(b).x || at(a).y - at(b).y);
+  const cuts = partyCuts(rooms, groups);
+  if (cuts) return rooms.map((r) => { const v = cuts.pos(centroid(r.poly)); return { ...r, unit: 1 + cuts.at.filter((c) => c < v).length }; });
   return rooms.map((r) => ({ ...r, unit: unitNear(centroid(r.poly), groups) }));
+}
+
+/** Townhomes and side-by-side duplexes are split by party walls that no room crosses. Between each pair of neighbouring kitchens, find the
+ *  widest strip that no living space crosses and cut there; a room then goes with the unit on its side of the cuts, which places a
+ *  bedroom on the far side of its own unit right even when the next unit's kitchen is nearer. Garages, porches and leftover spaces are
+ *  left out of the search (a row of garages need not line up with the units). Null when a pair of kitchens has no such strip between them. */
+function partyCuts(rooms: Room[], groups: Room[][]): { at: number[]; pos: (p: { x: number; y: number }) => number } | null {
+  const cs = groups.map((g) => centroid(g[0].poly));
+  const sx = Math.max(...cs.map((c) => c.x)) - Math.min(...cs.map((c) => c.x)), sy = Math.max(...cs.map((c) => c.y)) - Math.min(...cs.map((c) => c.y));
+  const pos = sx >= sy ? (p: { x: number; y: number }) => p.x : (p: { x: number; y: number }) => p.y;
+  const spans = rooms.filter((r) => !["garage", "porch", "other"].includes(r.type) && area(r.poly) >= 20)
+    .map((r) => { const v = r.poly.map(pos); return [Math.min(...v) + 0.25, Math.max(...v) - 0.25] as const; }).filter(([a, b]) => b > a);
+  const c = cs.map(pos).sort((a, b) => a - b), at: number[] = [];
+  for (let i = 0; i + 1 < c.length; i++) {
+    const lo = c[i], hi = c[i + 1];
+    const edges = [lo, hi, ...spans.flat().filter((e) => e > lo && e < hi)].sort((a, b) => a - b);
+    let best: [number, number] | null = null;
+    for (let j = 0; j + 1 < edges.length; j++) {
+      const m = (edges[j] + edges[j + 1]) / 2;
+      if (edges[j + 1] - edges[j] < 0.2 || spans.some(([a, b]) => a < m && b > m)) continue;
+      if (!best || edges[j + 1] - edges[j] > best[1] - best[0]) best = [edges[j], edges[j + 1]];
+    }
+    if (!best) return null;
+    at.push((best[0] + best[1]) / 2);
+  }
+  return { at, pos };
 }
 
 const segD = (p: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }) => { const dx = b.x - a.x, dy = b.y - a.y, L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / L)) : 0; return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy); };

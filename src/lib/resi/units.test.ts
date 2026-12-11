@@ -49,4 +49,11 @@ describe("dwelling units", () => {
     const bedDevs = new Set(r.devices.filter((d) => d.roomId === "abed").map((d) => d.id));
     for (const c of r.circuits) if (c.deviceIds.some((i) => bedDevs.has(i))) expect(c.unit).toBe(2);
   });
+  it("mirrored townhomes: a bedroom at the far side of its unit stays in its unit though the next kitchen is nearer", () => {
+    // unit A: kitchen at the left wall, bedroom against the party wall at x = 26; unit B mirrored, kitchen just past the party wall
+    const a = [rect("akit", "Kitchen", "kitchen", 0, 0, 10, 10), rect("aliv", "Living", "living", 0, 10, 26, 14), rect("abed", "Bedroom #2", "bedroom", 16, 0, 10, 10)];
+    const b = [rect("bkit", "Kitchen", "kitchen", 27, 0, 10, 10), rect("bliv", "Living", "living", 27, 10, 26, 14), rect("bbed", "Bedroom #2", "bedroom", 43, 0, 10, 10)];
+    const r = assignUnits([...a, ...b]);
+    expect(r.filter((x) => x.unit === 1).map((x) => x.id).sort()).toEqual(["abed", "akit", "aliv"]);
+  });
 });
