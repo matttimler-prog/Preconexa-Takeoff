@@ -635,7 +635,9 @@ export function guessLaundry(rooms: Room[]): Room[] {
     const kc = centroid(k.poly);
     const pick = out.filter((r) => ((r.type === "other" && /^room\b/i.test(r.name)) || (r.type === "closet" && !r.src)) && !used.has(r.id) && area(r.poly) >= 25 && area(r.poly) <= 120 && polyGap(r.poly, k.poly) < 40)
       .map((r) => { const g = garages.length ? Math.min(...garages.map((x) => polyGap(r.poly, x.poly))) : Infinity, c = centroid(r.poly);
-        return { r, score: (g <= 1.5 ? 0 : 100) + Math.hypot(c.x - kc.x, c.y - kc.y) }; })
+        // an unnamed room of laundry size (with its sink and tub drawn but no name) before a small unnamed space by the garage door,
+        // which is as often a mudroom bench or a closet: a closet-sized space is taken only when no such room is near
+        return { r, score: (r.type === "closet" ? 150 : 0) + (g <= 1.5 ? 0 : 100) + Math.hypot(c.x - kc.x, c.y - kc.y) }; })
       .sort((a, b) => a.score - b.score)[0];
     if (!pick) continue;
     used.add(pick.r.id);

@@ -237,8 +237,8 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
         }
         // A kitchen that opens into the living area gets the living room's ceiling fan.
         if (c.a.ceilingFans && sf >= 600) { const cc = centroid(r.poly); add(c, r, "fan-ceiling", { x: cc.x, y: cc.y - 6 }, "Ceiling fan in the living part of the open great room (assumed).", "314.27(C)", { assumed: true }); }
-        // one of 800 sq ft and up (kitchen, eating and living in one space) gets a second, over the far end of its long side
-        if (c.a.ceilingFans && sf >= 800) secondFan(c, r);
+        // one of 750 sq ft and up (kitchen, eating and living in one space, the living part alone the size of a big family room) gets a second, over the far end of its long side
+        if (c.a.ceilingFans && sf >= 750) secondFan(c, r);
         if (mainKitchens.has(r.id)) {
         if (asm.range === "electric") add(c, r, "receptacle-240", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.5), 0.8), "Electric range, 240 V, 40 or 50 A. Location is a guess; move it to the range.", "210.19(A)(3), 422.10", { amps: 50, volts: 240, assumed: true, label: "Range" });
         if (asm.dishwasher) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.3), 0.8), "Dishwasher on its own circuit (assumed). Move it to the sink cabinet.", "422.10, 210.8(D)", { amps: 20, volts: 120, assumed: true, label: "Dishwasher" });

@@ -268,6 +268,13 @@ describe("guessLaundry", () => {
     expect(out.find((r) => r.id === "b")).toMatchObject({ type: "laundry", name: "Laundry (assumed)" });
     expect(out.find((r) => r.id === "a")?.type).toBe("other");
   });
+  it("prefers an unnamed laundry-size room to a small unnamed space by the garage door", () => {
+    const rooms = [box("k", "Kitchen", "kitchen", 0, 0, 20, 20), box("g", "Garage", "garage", 20, 20, 24, 24),
+      box("c", "Closet", "closet", 20, 14, 7, 6), box("r", "Room 1", "other", -18, 20, 15, 6)];
+    const out = guessLaundry(rooms);
+    expect(out.find((r) => r.id === "r")!.type).toBe("laundry");
+    expect(out.find((r) => r.id === "c")!.type).toBe("closet");
+  });
   it("leaves a floor that already has a laundry, and named rooms, alone", () => {
     const rooms = [box("k", "Kitchen", "kitchen", 0, 0, 20, 15), box("l", "Laundry", "laundry", 0, 16, 8, 8), box("a", "Room 1", "other", 22, 0, 8, 6)];
     expect(guessLaundry(rooms)).toEqual(rooms);
