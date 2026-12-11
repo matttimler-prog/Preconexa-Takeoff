@@ -107,9 +107,13 @@ export function useResi(a: ResiArgs) {
       const rooms = detected.current?.key === key ? detected.current.rooms : await a.detectRooms({ ocr: readDrawn, area: box && fpu ? { x0: box.x0 / fpu, y0: box.y0 / fpu, x1: box.x1 / fpu, y1: box.y1 / fpu } : undefined, onStatus: say });
       detected.current = { key, rooms };
       if (!rooms.length) { say("No closed rooms were found. If the walls have gaps, trace rooms by hand or draw the missing wall line."); return; }
+      // A wrong scale is the commonest reason for a poor result: rooms come out tiny and almost all are dropped.
+      const total = rooms.reduce((t, r) => t + area(r.poly), 0), perInch = fpu * 72;
+      const scaleOff = perInch > 0 && (perInch < 0.9 || perInch > 40 || total < 300 || rooms.length < 3);
+      if (scaleOff) say(`Only ${rooms.length} room${rooms.length === 1 ? "" : "s"} (${Math.round(total)} sq ft) found. The sheet scale may be wrong: it is set to ${perInch.toFixed(2)} ft per paper inch. A 1/4" = 1'-0" plan should read 4. Fix the scale, then Find rooms again.`);
       if (replace) {
         if (layout && layout.devices.some((d) => d.edited) && !confirm("Replace the rooms and rebuild the layout? Devices you added, moved or edited will be lost.")) return;
-        makeLayout(rooms); say(`Found ${rooms.length} rooms. Doors and exterior doors are guesses: check them in Rooms.`);
+        makeLayout(rooms); if (!scaleOff) say(`Found ${rooms.length} rooms. Doors and exterior doors are guesses: check them in Rooms.`);
       }
       return rooms;
     } catch { say("Could not read this page to find rooms."); } finally { setBusy(false); }
