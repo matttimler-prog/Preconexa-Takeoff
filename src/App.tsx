@@ -10,6 +10,7 @@ import { classify, eraseBoxes } from "./lib/resi/detect";
 import { roomSeeds, roomsFromSheet } from "./lib/resi/grow";
 import { readSheet } from "./lib/resi/sheet";
 import type { Room } from "./lib/resi/types";
+import { classifyStamps, legendSamples, type DrawnResult, type LegendRow, type PBox } from "./lib/resi/drawn";
 import { addEntries, encodeEntry, findLabels, loadLib, saveLib } from "./lib/resi/labellib";
 import { loadPrefs } from "./lib/resi/labelmemory";
 import type { AiMessage } from "./lib/resi/aiops";
@@ -2070,7 +2071,47 @@ export function App() {
     const clean = eraseBoxes(raster, boxes.map((b) => ({ x: b.x * s, y: b.y * s, w: b.w * s, h: b.h * s })));
     return roomsFromSheet(clean, texts, ft / s, { prefs: loadPrefs() }).rooms;
   };
-  const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, embedded: !!parentOrigin(window, window, document.referrer), askAI, learnLabels, printedScale, applyPrintedScale, projectName: fileName.replace(/\.pdf$/i, "") });
+  /** Device stamps the designer drew on this page, matched to the page's own symbol legend. Null when it has no stamp legend. */
+  const drawnSymbols = async (): Promise<DrawnResult | null> => {
+    if (!doc) return null;
+    const p = await doc.getPage(page), base = p.getViewport({ scale: 1 });
+    const raw = (await p.getAnnotations({ intent: "display" })) as unknown as { subtype?: string; rect?: number[]; contentsObj?: { str?: string } }[];
+    const boxOf = (r: number[]): PBox => {
+      const [x0, y0] = base.convertToViewportPoint(r[0], r[1]), [x1, y1] = base.convertToViewportPoint(r[2], r[3]);
+      return { x: Math.min(x0, x1), y: Math.min(y0, y1), w: Math.abs(x1 - x0), h: Math.abs(y1 - y0) };
+    };
+    const stamps = raw.filter((x) => x.subtype === "Stamp" && x.rect).map((x) => boxOf(x.rect!));
+    const rows: LegendRow[] = raw.filter((x) => x.subtype === "FreeText" && x.rect && x.contentsObj?.str?.trim()).map((x) => ({ text: x.contentsObj!.str!, box: boxOf(x.rect!) }));
+    if (stamps.length < 5 || legendSamples(stamps, rows).samples.length < 3) return null;
+    // The stamps' own pixels: the page drawn with its markups minus the page drawn without them, at 150 dpi, a band at a time.
+    const s = Math.min(150 / 72, 8000 / base.width), vp = p.getViewport({ scale: s });
+    const W = Math.ceil(base.width * s), H = Math.ceil(base.height * s), bandH = Math.max(64, Math.floor(4e6 / W));
+    const crops = new Map<PBox, { x0: number; y0: number; w: number; h: number; a: Float32Array }>();
+    for (const b of stamps) {
+      const x0 = Math.max(0, Math.round(b.x * s) - 1), y0 = Math.max(0, Math.round(b.y * s) - 1);
+      const w = Math.max(0, Math.min(W, Math.round((b.x + b.w) * s) + 1) - x0), h = Math.max(0, Math.min(H, Math.round((b.y + b.h) * s) + 1) - y0);
+      crops.set(b, { x0, y0, w, h, a: new Float32Array(w * h) });
+    }
+    const band = async (y0: number, mode: number) => {
+      const c = document.createElement("canvas"); c.width = W; c.height = Math.min(bandH, H - y0);
+      const cx = c.getContext("2d"); if (!cx) throw new Error("no canvas");
+      cx.fillStyle = "#fff"; cx.fillRect(0, 0, c.width, c.height);
+      await p.render({ canvasContext: cx, viewport: vp, transform: [1, 0, 0, 1, 0, -y0], annotationMode: mode }).promise;
+      return cx.getImageData(0, 0, c.width, c.height).data;
+    };
+    const gray = (d: Uint8ClampedArray, i: number) => 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    for (let y0 = 0; y0 < H; y0 += bandH) {
+      const y1 = Math.min(H, y0 + bandH), need = [...crops.values()].filter((c) => c.y0 < y1 && c.y0 + c.h > y0);
+      if (!need.length) continue;
+      const on = await band(y0, pdfjs.AnnotationMode.ENABLE), off = await band(y0, pdfjs.AnnotationMode.DISABLE);
+      for (const c of need) for (let y = Math.max(c.y0, y0); y < Math.min(c.y0 + c.h, y1); y++) for (let x = 0; x < c.w; x++) {
+        const i = ((y - y0) * W + c.x0 + x) * 4;
+        c.a[(y - c.y0) * c.w + x] = Math.abs(gray(on, i) - gray(off, i)) / 255;
+      }
+    }
+    return classifyStamps(stamps, rows, (b) => { const c = crops.get(b); return c ? { a: c.a, w: c.w, h: c.h } : { a: new Float32Array(0), w: 0, h: 0 }; });
+  };
+  const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, embedded: !!parentOrigin(window, window, document.referrer), askAI, learnLabels, printedScale, applyPrintedScale, projectName: fileName.replace(/\.pdf$/i, ""), drawnSymbols });
 
   const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Compare revisions" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : rightTab === "resi" ? "Residential layout" : "Keyboard shortcuts";
 

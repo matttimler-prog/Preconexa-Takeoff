@@ -61,6 +61,9 @@ describe("circuits", () => {
     const sw = l.devices.filter((d) => d.kind.startsWith("switch"));
     expect(sw.length).toBeGreaterThan(0);
     for (const d of sw) expect(l.circuits.find((c) => c.deviceIds.includes(d.id))?.kind).toBe(d.label === "Disposal" ? "dedicated" : "lighting");
+    // one disposal circuit, holding the disposal and its switch
+    const disp = l.circuits.filter((c) => c.name === "Disposal");
+    expect(disp.length).toBe(1); expect(disp[0].deviceIds.length).toBe(2);
   });
   it("AFCI never lands on 240 V circuits, and bath and utility are not tagged AFCI", () => {
     for (const c of l.circuits.filter((x) => x.volts === 240)) expect(c.protection).not.toMatch(/AFCI/);

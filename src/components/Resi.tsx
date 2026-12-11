@@ -5,6 +5,7 @@ import type { Pt } from "../lib/measure";
 import type { Circuit, DeviceKind, Layout, Opening, Room, RoomType } from "../lib/resi/types";
 import { defaultAssumptions } from "../lib/resi/types";
 import { newLayout } from "../lib/resi/rules";
+import { layoutFromDrawn, type DrawnResult } from "../lib/resi/drawn";
 import { applyOps, ASSUMPTION_PATHS, DEVICE_KINDS, ROOM_TYPES, unassigned, type Op } from "../lib/resi/ops";
 import { loadCalc } from "../lib/resi/loadcalc";
 import { emptyPrefs, learnIgnore, learnType, loadPrefs, prefCount, savePrefs } from "../lib/resi/labelmemory";
@@ -39,6 +40,8 @@ export type ResiArgs = {
   t: Takeoff; apply: (f: (t: Takeoff) => Takeoff) => void; page: number; fpu: number | undefined; zoom: number;
   svgRef: RefObject<SVGSVGElement | null>; tool: string; say: (s: string) => void;
   detectRooms: (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => Promise<Room[]>; embedded: boolean; learnLabels: (rooms: Room[]) => number; printedScale: () => Promise<{ text: string; feetPerPaperInch: number } | null>; applyPrintedScale: (c: { text: string; feetPerPaperInch: number }) => void; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
+  /** The devices the designer drew on this sheet as stamps, matched to its symbol legend (null when it has none). */
+  drawnSymbols?: () => Promise<DrawnResult | null>;
 };
 
 const dist = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -111,6 +114,21 @@ export function useResi(a: ResiArgs) {
   const tolFt = (px: number) => (px / zoom) * (fpu ?? 1);
 
   const makeLayout = (rooms: Room[]) => setLayout(newLayout(rooms, layout?.assumptions ?? defaultAssumptions()));
+  /**
+   * Lays out the rooms. When the sheet already has the designer's devices drawn as stamps with a symbol legend, those
+   * are the takeoff; the rules only add what the legend doesn't cover. Returns a sentence saying which was used.
+   */
+  const layoutFor = async (rooms: Room[], ftPerUnit: number): Promise<string> => {
+    let dr: DrawnResult | null = null;
+    try { dr = (await a.drawnSymbols?.()) ?? null; } catch { dr = null; }
+    const matched = dr?.symbols.filter((x) => x.kind).length ?? 0, odd = dr ? dr.symbols.length - matched : 0;
+    if (dr && dr.samples.length >= 3 && matched >= 10) {
+      setLayout(layoutFromDrawn(rooms, dr, ftPerUnit, layout?.assumptions ?? defaultAssumptions()));
+      return ` Devices come from the ${matched} symbols drawn on this sheet, matched to its legend${odd ? `; ${odd} drawn symbol${odd === 1 ? " doesn't" : "s don't"} match it and ${odd === 1 ? "is" : "are"} left out` : ""}. Exhaust fans and appliance circuits the legend doesn't show are added by the rules.`;
+    }
+    makeLayout(rooms);
+    return "";
+  };
 
   /** Read the printed scale, then try the usual house scales until the rooms look like a house. Applies the first that does. */
   async function searchScale(why: string): Promise<boolean> {
@@ -121,8 +139,8 @@ export function useResi(a: ResiArgs) {
       say(`${why}. Trying ${canonicalScale(f)}…`);
       const got = await a.detectRooms({ ft: f / 72, ocr: readDrawn, area: box0 && fpu ? { x0: box0.x0 / fpu, y0: box0.y0 / fpu, x1: box0.x1 / fpu, y1: box0.y1 / fpu } : box0 ? undefined : undefined, onStatus: () => {} });
       if (looksLikeHouse(got)) {
-        a.applyPrintedScale({ text: canonicalScale(f), feetPerPaperInch: f }); makeLayout(got);
-        say(`${why}, so I read ${got.length} rooms at ${canonicalScale(f)}, the first scale that gives a house of believable size. Check it against a known dimension and change the scale if it is wrong.`);
+        a.applyPrintedScale({ text: canonicalScale(f), feetPerPaperInch: f }); const how = await layoutFor(got, f / 72);
+        say(`${why}, so I read ${got.length} rooms at ${canonicalScale(f)}, the first scale that gives a house of believable size. Check it against a known dimension and change the scale if it is wrong.${how}`);
         return true;
       }
     }
@@ -146,7 +164,7 @@ export function useResi(a: ResiArgs) {
       if (scaleOff) say(`Only ${rooms.length} room${rooms.length === 1 ? "" : "s"} (${Math.round(total)} sq ft) found. The sheet scale may be wrong: it is set to ${perInch.toFixed(2)} ft per paper inch. A 1/4" = 1'-0" plan should read 4. Fix the scale, then Find rooms again.`);
       if (replace) {
         if (layout && layout.devices.some((d) => d.edited) && !confirm("Replace the rooms and rebuild the layout? Devices you added, moved or edited will be lost.")) return;
-        makeLayout(rooms); if (!scaleOff) say(`Found ${rooms.length} rooms. Doors and exterior doors are guesses: check them in Rooms.`);
+        const how = await layoutFor(rooms, fpu); if (!scaleOff) say(`Found ${rooms.length} rooms. Doors and exterior doors are guesses: check them in Rooms.${how}`);
       }
       return rooms;
     } catch { say("Could not read this page to find rooms."); } finally { setBusy(false); }

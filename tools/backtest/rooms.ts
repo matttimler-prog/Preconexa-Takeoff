@@ -42,11 +42,11 @@ export async function readPage(pdfPath: string, pg: number) {
 }
 
 /** Render part of a page (page units at scale 1) at `s` pixels per page unit to an RGBA raster with poppler. */
-export function renderCrop(pdfPath: string, pg: number, box: { x0: number; y0: number; x1: number; y1: number }, s: number) {
+export function renderCrop(pdfPath: string, pg: number, box: { x0: number; y0: number; x1: number; y1: number }, s: number, hideAnnots = false) {
   const dir = mkdtempSync(join(tmpdir(), "rt-")), out = join(dir, "p");
   const dpi = s * 72;
   execFileSync("pdftoppm", ["-f", String(pg), "-l", String(pg), "-r", dpi.toFixed(3), "-x", String(Math.round(box.x0 * s)), "-y", String(Math.round(box.y0 * s)),
-    "-W", String(Math.ceil((box.x1 - box.x0) * s)), "-H", String(Math.ceil((box.y1 - box.y0) * s)), "-gray", "-aa", "yes", "-aaVector", "yes", "-singlefile", pdfPath, out]);
+    "-W", String(Math.ceil((box.x1 - box.x0) * s)), "-H", String(Math.ceil((box.y1 - box.y0) * s)), "-gray", "-aa", "yes", "-aaVector", "yes", "-singlefile", ...(hideAnnots ? ["-hide-annotations"] : []), pdfPath, out]);
   const { w, h, gray } = readPgm(readFileSync(out + ".pgm"));
   const rgba = new Uint8ClampedArray(w * h * 4);
   for (let i = 0; i < w * h; i++) { const v = gray[i]; rgba[i * 4] = v; rgba[i * 4 + 1] = v; rgba[i * 4 + 2] = v; rgba[i * 4 + 3] = 255; }

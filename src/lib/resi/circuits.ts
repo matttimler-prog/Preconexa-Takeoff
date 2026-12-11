@@ -132,14 +132,22 @@ const nameFor = (kind: CircuitKind, ids: string[], devs: Map<string, Device>, ro
 
 const idFor = (n: number) => `C${n}`;
 
+/** The labeled load a labeled switch controls (the disposal for the disposal switch), in the same room. */
+function loadForSwitch(d: Device, all: Device[]): Device | undefined {
+  if (!SWITCHES.has(d.kind) || !d.label) return undefined;
+  return all.find((x) => x.id !== d.id && x.label === d.label && x.roomId === d.roomId && !SWITCHES.has(x.kind));
+}
+
 /** Build circuits from scratch. Dedicated loads get their own. Pools fill room by room so a room is not split unless it has to be. */
 export function autoCircuits(l: Pick<Layout, "devices" | "rooms" | "assumptions">): Circuit[] {
   const devs = new Map(l.devices.map((d) => [d.id, d]));
   const panel = panelPoint(l);
   const groups = new Map<string, { cat: Cat; ids: string[] }>();
   for (const d of l.devices) {
-    const cat = categoryOf(d, l.rooms, l.assumptions);
+    let cat = categoryOf(d, l.rooms, l.assumptions);
     if (!cat) continue;
+    // A switch for a dedicated load (the disposal) rides that load's circuit, not one of its own.
+    const load = loadForSwitch(d, l.devices); if (load && cat.kind === "dedicated") cat = { ...cat, key: `ded:${load.id}` };
     // A switch rides with the lights in its room; if none are placed it still joins the lighting pool.
     const g = groups.get(cat.key) ?? { cat, ids: [] }; g.ids.push(d.id); groups.set(cat.key, g);
   }
@@ -209,6 +217,9 @@ export function attachDevice(l: Pick<Layout, "devices" | "rooms" | "assumptions"
   const d = l.devices.find((x) => x.id === deviceId); if (!d) return l.circuits;
   if (l.circuits.some((c) => c.deviceIds.includes(deviceId))) return l.circuits;
   const cat = categoryOf(d, l.rooms, l.assumptions); if (!cat) return l.circuits;
+  const load = cat.kind === "dedicated" ? loadForSwitch(d, l.devices) : undefined;
+  const home = load && l.circuits.find((c) => c.deviceIds.includes(load.id));
+  if (home) return l.circuits.map((c) => (c.id === home.id ? refreshCircuit({ ...c, deviceIds: [...c.deviceIds, deviceId] }, l) : c));
   const devs = new Map(l.devices.map((x) => [x.id, x]));
   const same = l.circuits.filter((c) => c.kind === cat.kind && c.kind !== "dedicated" && (cat.kind !== "bath" || c.name.startsWith(l.rooms.find((r) => r.id === d.roomId)?.name ?? "\u0000")));
   let best: Circuit | undefined, bd = Infinity;

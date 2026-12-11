@@ -1,6 +1,6 @@
 // End-to-end back-test: read a plan page, find rooms, lay out devices and circuits, then write the load calc,
 // panel schedule, quantities and circuiting schematic. Usage:
-//   BT_LIB=1 npx vite-node tools/backtest/estimate.ts <plan.pdf> <page> <feetPerPaperInch> <outDir>
+//   [BT_DRAWN=1] BT_LIB=1 npx vite-node tools/backtest/estimate.ts <plan.pdf> <page> <feetPerPaperInch> <outDir>
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { detect } from "./rooms";
@@ -11,13 +11,18 @@ import { buildSchedule, scheduleCsv, scheduleText } from "../../src/lib/resi/sch
 import { circuitSchematicSvg } from "../../src/lib/resi/schematic";
 import { layoutOutputs, outputsCsv } from "../../src/lib/resi/output";
 import { defaultEstSettings, estimateCsv, quickEstimate } from "../../src/lib/resi/estimate";
+import { layoutFromDrawn } from "../../src/lib/resi/drawn";
+import { readDrawn } from "./drawn";
 
 const [file, pg, fpi, outDir] = process.argv.slice(2).filter((a) => a !== "--");
 const t0 = Date.now();
 const d = await detect(file, +pg, +fpi);
 mkdirSync(outDir, { recursive: true });
 const asm = { ...defaultAssumptions(), canLights: !!process.env.BT_CANS, ceilingFans: !!process.env.BT_FANS };
-const l = newLayout(d.rooms, asm);
+// BT_DRAWN=1 takes the devices the designer drew (stamps matched to the sheet's legend) instead of generating them.
+const drawn = process.env.BT_DRAWN ? await readDrawn(file, +pg) : null;
+if (drawn) console.log(`drawn: ${drawn.stamps} stamps, ${drawn.result.samples.length} legend rows, ${drawn.result.symbols.filter((x) => x.kind).length} matched, ${drawn.result.symbols.filter((x) => !x.kind).length} unmatched`);
+const l = drawn && drawn.result.samples.length ? layoutFromDrawn(d.rooms, drawn.result, d.ft, asm) : newLayout(d.rooms, asm);
 const lc = loadCalc(l);
 const s = buildSchedule(l, lc.panelSpaces);
 const out = layoutOutputs(l);
