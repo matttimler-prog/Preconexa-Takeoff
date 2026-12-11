@@ -112,8 +112,11 @@ function lightsFor(c: Ctx, r: Room) {
   const cans = !!c.a.canLights && CAN_ROOMS.includes(r.type) && !(r.type === "bedroom" && sf < 250) && !(r.type === "office" && sf < 200);
   if (fan && !cans) return; // the fan's light kit is the room light
   if (r.type === "dining") { add(c, r, "light", cc, "Pendant or chandelier over the table, switched (assumed).", "210.70(A)(1)", { assumed: true }); return; }
-  const k = r.type === "closet" ? 1 : r.type === "basement" ? Math.max(1, Math.round(sf / 200)) : cans ? Math.max(2, Math.round(sf / (CAN_SF[r.type] ?? 55))) : Math.max(1, Math.round(sf / (r.type === "foyer" ? 120 : 130)));
-  const kind = cans || (r.type === "kitchen" && c.a.recessedKitchen) ? "light-recessed" : "light";
+  const pantry = r.type === "closet" && /pantry/i.test(r.name);
+  const k = pantry ? Math.max(1, Math.round(sf / 30)) : r.type === "closet" ? 1 : r.type === "basement" ? Math.max(1, Math.round(sf / 200)) : cans ? Math.max(2, Math.round(sf / (CAN_SF[r.type] ?? 55))) : Math.max(1, Math.round(sf / (r.type === "foyer" ? 120 : 130)));
+  // with cans through the house, the pantry, laundry and a covered entry get them too (as the contractor takeoffs draw them)
+  const smallCan = !!c.a.canLights && (pantry || r.type === "laundry" || (r.type === "porch" && /cover/i.test(r.name)));
+  const kind = cans || smallCan || (r.type === "kitchen" && c.a.recessedKitchen) ? "light-recessed" : "light";
   if (k === 1) { add(c, r, kind, cc, "One switched lighting outlet in the room.", "210.70(A)(1)"); return; }
   const xs = r.poly.map((p) => p.x), ys = r.poly.map((p) => p.y);
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
