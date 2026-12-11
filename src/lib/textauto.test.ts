@@ -22,3 +22,12 @@ describe("text auto count", () => {
     expect(looksLikeScheduleSheet([b("FIRST FLOOR PLAN", 0, 0)])).toBe(false);
   });
 });
+
+describe("colon schedules", () => {
+  it("reads B1: / C: / OC2: entries under a SCHEDULE heading", async () => {
+    const { guessTags } = await import("./textauto");
+    const b = (str: string, x: number, y: number) => ({ str, x, y, w: 14, h: 10 });
+    const boxes = [b("LIGHT FIXTURE SCHEDULE:", 1880, 241), ...["A:", "A1:", "B:", "NOTE:", "B1:", "EM1:"].map((t, i) => b(t, 1852, 377 + i * 45)), b("LIGHTING CONTROL SCHEDULE:", 1423, 332), ...["OC1:", "OC2:", "DM1:", "SW1:"].map((t, i) => b(t, 1381, 373 + i * 56)), b("X:", 200, 200)];
+    expect(guessTags(boxes)).toEqual(["A", "A1", "B", "B1", "EM1", "OC1", "OC2", "DM1", "SW1"]);
+  });
+});

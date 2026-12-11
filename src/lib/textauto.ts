@@ -17,10 +17,28 @@ export function guessTags(boxes: TBox[]): string[] {
   // The heading row must also say DESCRIPTION, so a circuit schedule's "MARK" column is not mistaken for fixture tags.
   const heads = boxes.filter((b) => /^(TYPE|MARK|TAG)$/i.test(b.str.trim()) && boxes.some((o) => /DESCRIPTION/i.test(o.str) && Math.abs(o.y - b.y) < 8 && o.x > b.x));
   const head = heads.find((b) => /^TYPE$/i.test(b.str.trim())) ?? heads[0];
-  if (!head) return [];
+  if (!head) return colonTags(boxes);
   const col = boxes.filter((b) => b.y > head.y + head.h * 0.5 && b.y < head.y + 900 && Math.abs(b.x - head.x) < Math.max(18, head.w * 1.5) && isTag(b.str.trim().toUpperCase()));
   const seen = new Set<string>(), out: string[] = [];
   for (const b of col.sort((p, q) => p.y - q.y)) { const t = b.str.trim().toUpperCase(); if (!seen.has(t)) { seen.add(t); out.push(t); } }
+  return out;
+}
+
+/**
+ * Schedules written as a list of "B1:  IKIO 2X2 LED TROFFER" entries under a "... SCHEDULE" heading: the codes before the colons,
+ * read from columns of 4 or more such entries. Words like NOTE: are not codes.
+ */
+export function colonTags(boxes: TBox[]): string[] {
+  const c = boxes.filter((b) => /^[A-Z]{1,4}\d{0,2}[A-Z]?:$/i.test(b.str.trim()) && !/^(NOTES?|TYPE|MARK|TAG|ITEM|SEE|REF|PER|AND|THE|FOR|WITH):$/i.test(b.str.trim()));
+  const out: string[] = [], seen = new Set<string>();
+  const cols = new Map<number, TBox[]>();
+  for (const b of c) { const k = [...cols.keys()].find((x) => Math.abs(x - b.x) <= 3) ?? b.x; cols.set(k, [...(cols.get(k) ?? []), b]); }
+  for (const col of cols.values()) {
+    if (col.length < 4) continue;
+    const top = Math.min(...col.map((b) => b.y));
+    if (!boxes.some((h) => /SCHEDULE/i.test(h.str) && h.y < top && top - h.y < 200 && Math.abs(h.x - col[0]!.x) < 150)) continue;
+    for (const b of col.sort((p, q) => p.y - q.y)) { const t = b.str.trim().slice(0, -1).toUpperCase(); if (!seen.has(t)) { seen.add(t); out.push(t); } }
+  }
   return out;
 }
 
