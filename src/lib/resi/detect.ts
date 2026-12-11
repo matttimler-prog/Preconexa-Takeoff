@@ -85,9 +85,9 @@ const NAMES: [RegExp, RoomType][] = [
   [/(\b(powder|half\s*bath|1\/2\s*bath|wc|toilet|lav)\b|\bw\/c\b)/, "halfbath"],
   [/\b(master\s*bath|m\.?\s*bath|bath(room)?|ba|bth|shower|tub)\b/, "bath"],
   [/\b(kitchen|kit|kitchenette)\b/, "kitchen"],
-  [/\b(dining|din|nook|breakfast|eat[\s-]*in)\b/, "dining"],
+  [/\b(dining|dinette|din|nook|breakfast|eat[\s-]*in)\b/, "dining"],
   [/\b(laundry|laun|w\/d|wash(er)?|dryer)\b/, "laundry"],
-  [/\b(garage|gar|carport)\b/, "garage"],
+  [/\b(garage|gar|carport|car)\b/, "garage"],
   [/\b(mech(anical)?|utility|util|furnace|water\s*heater|elec(trical)?)\b/, "utility"],
   [/\b(closet|clo|cl|wic|w\.i\.c\.?|walk[\s-]*in|pantry|linen|storage|stor)\b/, "closet"],
   [/\b(stair(s|way)?)\b/, "stairs"],
@@ -96,7 +96,7 @@ const NAMES: [RegExp, RoomType][] = [
   [/\b(master|owner'?s?|primary|bed(room)?|bdrm|br|mbr|guest|nursery)\b/, "bedroom"],
   [/\b(office|study|library|den)\b/, "office"],
   [/\b(family|fam|great\s*room|living|lounge|rec(reation)?|bonus|loft|sunroom|sun\s*room|media|theater)\b/, "living"],
-  [/\b(porch|patio|deck|lanai|balcony|covered)\b/, "porch"],
+  [/\b(porch|patio|deck|lanai|balcony|covered|cov\.?)(?=\s|$)/, "porch"],
   [/\b(basement|crawl|cellar)\b/, "basement"],
 ];
 const DIM = /\d+\s*['"]|\bx\b|\d+\s*sf\b|\d+\s*sq/i;

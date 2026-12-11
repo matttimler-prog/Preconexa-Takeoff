@@ -1992,7 +1992,7 @@ export function App() {
   /** Save a picture of each confirmed room's label into the label library, so later plans find it without reading characters or an AI. */
   const learnLabels = (rooms: Room[]): number => {
     const L = lastSheet.current; if (!L) return 0;
-    const isWord = (t: string) => /^(treads?|risers?|rises|runs|stairs?|primary|master|guest|dog|great|family|dining|living|mud|pantry|powder|room|walk|in|dinette|nook|bonus|loft|den)$/i.test(t) || /^#\d{1,2}$/.test(t) || !!classify(t);
+    const isWord = (t: string) => /^(treads?|risers?|rises|runs|stairs?|primary|master|guest|dog|great|family|dining|living|mud|pantry|powder|room|walk|in|dinette|nook|bonus|loft|den|car|cov\.?|bath)$/i.test(t) || /^#\d{1,2}$/.test(t) || !!classify(t);
     const add: ReturnType<typeof encodeEntry>[] = [];
     for (const r of rooms) {
       const poly = r.poly.map((p) => ({ x: (p.x / L.ft - L.x0) * L.s, y: (p.y / L.ft - L.y0) * L.s }));
@@ -2040,7 +2040,7 @@ export function App() {
         o?.onStatus?.("Reading the drawn labels. This can take a minute…");
         try {
           // keep only words that can name a room: reading a drawing gives a lot of fragments, and a stray one beside a real label spoils it
-          const useful = (t: string) => /^(treads?|risers?|rises|runs|stairs?|primary|master|guest|dog|great|family|dining|living|mud|pantry|powder|room|walk|in|dinette|nook|bonus|loft|den)$/i.test(t) || /^#\d{1,2}$/.test(t) || !!classify(t);
+          const useful = (t: string) => /^(treads?|risers?|rises|runs|stairs?|primary|master|guest|dog|great|family|dining|living|mud|pantry|powder|room|walk|in|dinette|nook|bonus|loft|den|car|cov\.?|bath)$/i.test(t) || /^#\d{1,2}$/.test(t) || !!classify(t);
           const words = (await ocrCanvas(c)).filter((w) => w.conf >= 35 && useful(w.text.trim().replace(/[^A-Za-z/.#0-9-]/g, "").replace(/^([A-Za-z/.-]+)\d*$/, "$1")));
           const tallest = Math.max(0, ...words.map((w) => w.y1 - w.y0)); // lettering of room names is the largest; notes such as "GARAGE WALLS" are smaller and are not rooms
           for (const w of words.filter((w) => w.y1 - w.y0 >= tallest * 0.5 || /^#\d/.test(w.text.trim()))) {
@@ -2048,6 +2048,8 @@ export function App() {
             if (px.some((r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h)) continue; // already real text
             texts.push({ str: w.text.trim(), x: cx, y: cy, w: w.x1 - w.x0, h: w.y1 - w.y0 }); px.push({ x: w.x0, y: w.y0, w: w.x1 - w.x0, h: w.y1 - w.y0 });
           }
+          // Plans often print "BEDROOM #2" with the number set apart; a lone "#N" with no room word beside it is read as a bedroom number (an assumption: change it in Rooms).
+          for (const t of texts) if (/^#\d{1,2}$/.test(t.str) && !texts.some((u) => u !== t && /bed|bath|room|office|den/i.test(u.str) && Math.abs(u.x - t.x) < 14 * Math.max(t.h, 1) && Math.abs(u.y - t.y) < 4 * Math.max(t.h, 1))) t.str = `Bedroom ${t.str}`;
         } catch { o?.onStatus?.("Could not read the drawn labels; using the plan's own text only."); }
       }
       lastSheet.current = { im: { w: im.width, h: im.height, data: new Uint8ClampedArray(im.data) }, texts: texts.slice(), s, x0, y0, ft };
