@@ -1245,7 +1245,7 @@ export function App() {
       const p = await doc.getPage(page);
       const g = extractGeometry((await p.getOperatorList()) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, p.getViewport({ scale: 1 }).transform as number[]);
       let boxes: TBox[] = []; try { boxes = await pageBoxes(page); } catch { /* no text */ }
-      const groups = roundSymbols(g.circles, boxes);
+      const groups = roundSymbols(g.circles, boxes, { segs: g.segs });
       if (!groups.length) { say("No repeated round symbols were found on this sheet. It may be a scan; use the box auto-count instead."); setBusy(false); return; }
       apply((x) => {
         let tk = x; const add: Measurement[] = [];
@@ -1257,7 +1257,7 @@ export function App() {
         });
         return finishAuto(tk, add, page);
       });
-      say(`Found ${groups.map((gr) => `${gr.pts.length} × ${groupName(gr).replace("Round symbol", "").replace(/^, /, "").trim()}`).join("; ")}. Rename each layer to what it is (duplex receptacle, J-box…); a few may be drawing detail.`);
+      say(`Found ${groups.map((gr) => `${gr.pts.length} × ${groupName(gr).replace("Round symbol", "").replace(/^, /, "").trim()}`).join("; ")}. Receptacles are sorted into duplex, double duplex and GFI from their symbols; rename the other layers to what they are (J-box, floor box…). A few may be drawing detail.`);
     } catch { say("Couldn't read this sheet's drawing."); }
     setBusy(false);
   };

@@ -9,4 +9,4 @@ const doc = await pdfjs.getDocument({ data: new Uint8Array(readFileSync(f!)), is
 const p = await doc.getPage(Number(pgS ?? 1)), vp = p.getViewport({ scale: 1 });
 const g = extractGeometry((await p.getOperatorList()) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, vp.transform as number[]);
 const boxes = textBoxes((await p.getTextContent()).items as TextItem[], vp.transform as number[]);
-for (const s of roundSymbols(g.circles, boxes)) console.log(String(s.pts.length).padStart(4), groupName(s));
+for (const s of roundSymbols(g.circles, boxes, { segs: g.segs as [number, number, number, number][] })) console.log(String(s.pts.length).padStart(4), groupName(s));
