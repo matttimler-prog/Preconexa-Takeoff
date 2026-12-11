@@ -55,6 +55,7 @@ import { ocrCanvas, wordsToBoxes } from "./lib/ocr";
 import { DEFAULT_PIPE, pipeCsv, projectPipe, type PipeSettings } from "./lib/pipe";
 import { guessTags, looksLikeScheduleSheet } from "./lib/textauto";
 import { countTags, tagFrequencies } from "./lib/tagcount";
+import { groupName, roundSymbols } from "./lib/vecsyms";
 import { isCountable, parseLegend, shortName, type LegendEntry } from "./lib/legendsyms";
 import { attachLabels, circuitSummary, panelSpots } from "./lib/devlabels";
 import { proposeRuns } from "./lib/autopipe";
@@ -1234,6 +1235,31 @@ export function App() {
     setBusy(false);
   };
 
+  /** Groups the small circles drawn on a CAD sheet (receptacles, J-boxes, rough-ins) by size and the letter inside, and drops a count mark on each. */
+  const roundSyms = async () => {
+    if (!doc) return;
+    setBusy(true);
+    try {
+      const p = await doc.getPage(page);
+      const g = extractGeometry((await p.getOperatorList()) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, p.getViewport({ scale: 1 }).transform as number[]);
+      let boxes: TBox[] = []; try { boxes = await pageBoxes(page); } catch { /* no text */ }
+      const groups = roundSymbols(g.circles, boxes);
+      if (!groups.length) { say("No repeated round symbols were found on this sheet. It may be a scan; use the box auto-count instead."); setBusy(false); return; }
+      apply((x) => {
+        let tk = x; const add: Measurement[] = [];
+        const par = ensureLayer(tk, "Round symbols", "#64748b"); tk = par.takeoff;
+        groups.forEach((gr, i) => {
+          const name = groupName(gr), col = COLORS[i % COLORS.length];
+          const r = ensureLayer(tk, name, col, par.layerId); tk = r.takeoff;
+          for (const c of gr.pts) add.push({ id: newId("m"), layerId: r.layerId, kind: "count", shape: "point", page, label: name, pts: [c], color: col, lineWidth: 2, symbol: { shape: "ring", size: 10 } });
+        });
+        return finishAuto(tk, add, page);
+      });
+      say(`Found ${groups.map((gr) => `${gr.pts.length} × ${groupName(gr).replace("Round symbol", "").replace(/^, /, "").trim()}`).join("; ")}. Rename each layer to what it is (duplex receptacle, J-box…); a few may be drawing detail.`);
+    } catch { say("Couldn't read this sheet's drawing."); }
+    setBusy(false);
+  };
+
   /** Adds a callout label ("F1220 - 473 ft") with a leader touching each measured length on this page, kept clear of sheet text and of each other. */
   const idLabels = async () => {
     if (!doc) return;
@@ -1422,6 +1448,7 @@ export function App() {
       case "export:pdf": void exportPdf(); break;
       case "export:pdflayers": void exportPdf(true); break;
       case "autotags": void autoTags(); break;
+      case "roundsyms": void roundSyms(); break;
       case "idlabels": void idLabels(); break;
       case "autotakeoff": setRightTab("autotk"); break;
       case "resi": setRightTab("resi"); break;
@@ -1595,6 +1622,7 @@ export function App() {
       { label: "Auto takeoff: legend symbols, circuits, runs and specs…", disabled: !doc, onClick: () => run("autotakeoff") },
       { label: "Residential layout: rooms, devices, circuits, panel…", disabled: !doc, onClick: () => run("resi") },
       { label: "Auto-count tags from the sheet text…", disabled: !doc || busy, onClick: () => run("autotags") },
+      { label: "Count round symbols on this sheet", disabled: !doc || busy, onClick: () => run("roundsyms") },
       { label: "Label measured runs with IDs and lengths (this sheet)", disabled: !doc || busy, onClick: () => run("idlabels") },
       { label: "Project pipe footage", disabled: !doc, onClick: () => setRightTab("pipe") },
       { label: "Import markups already in this PDF", disabled: !doc || busy, onClick: () => run("import:annots") },
@@ -1664,7 +1692,7 @@ export function App() {
     { id: "xpc", label: "Send to Preconexa", run: () => run("export:preconexa") },
     { id: "xpf", label: "Save Preconexa file (JSON)", run: () => run("export:preconexa-file") },
     { id: "ocr", label: "Read this scanned sheet (OCR)", run: () => run("ocr:page") },
-    { id: "autotakeoff", label: "Auto takeoff: legend symbols, circuits, runs and specs", run: () => run("autotakeoff") }, { id: "resi", label: "Residential layout: rooms, devices, circuits, panel", run: () => run("resi") }, { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "idlabels", label: "Label measured runs with IDs and lengths", run: () => run("idlabels") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
+    { id: "autotakeoff", label: "Auto takeoff: legend symbols, circuits, runs and specs", run: () => run("autotakeoff") }, { id: "resi", label: "Residential layout: rooms, devices, circuits, panel", run: () => run("resi") }, { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "roundsyms", label: "Count round symbols on this sheet (receptacles, J-boxes, rough-ins)", run: () => run("roundsyms") }, { id: "idlabels", label: "Label measured runs with IDs and lengths", run: () => run("idlabels") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
     { id: "cp", label: "Copy selected markups to other pages (same spot)", run: () => run("copy:pages") }, { id: "cmp", label: "Compare with an older revision", run: () => run("compare:open") },
     { id: "ext", label: "Extract pages to a new PDF", run: () => run("doc:extract") }, { id: "dpg", label: "Delete pages (new PDF)", run: () => run("doc:delete") }, { id: "rot", label: "Rotate pages (new PDF)", run: () => run("doc:rotate") },
     { id: "mrg", label: "Merge another PDF", run: () => run("doc:merge") }, { id: "hdr", label: "Add header / footer / page numbers", run: () => run("doc:stamp") },

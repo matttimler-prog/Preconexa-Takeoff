@@ -1,0 +1,12 @@
+// Round-symbol inventory back-test: env BT_LIB= npx vite-node tools/backtest/round.ts <plan.pdf> [page]
+import { readFileSync } from "node:fs";
+import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
+import { extractGeometry, type OpList, type OpsTable } from "../../src/lib/pdfgeom";
+import { textBoxes, type TextItem } from "../../src/lib/textboxes";
+import { groupName, roundSymbols } from "../../src/lib/vecsyms";
+const [f, pgS] = process.argv.slice(2);
+const doc = await pdfjs.getDocument({ data: new Uint8Array(readFileSync(f!)), isEvalSupported: false, useSystemFonts: false, verbosity: 0 }).promise;
+const p = await doc.getPage(Number(pgS ?? 1)), vp = p.getViewport({ scale: 1 });
+const g = extractGeometry((await p.getOperatorList()) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, vp.transform as number[]);
+const boxes = textBoxes((await p.getTextContent()).items as TextItem[], vp.transform as number[]);
+for (const s of roundSymbols(g.circles, boxes)) console.log(String(s.pts.length).padStart(4), groupName(s));

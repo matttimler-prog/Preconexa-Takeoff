@@ -4,6 +4,8 @@ import type { Seg } from "./snapindex";
 export type Matrix = number[]; // [a,b,c,d,e,f]
 export type OpList = { fnArray: number[]; argsArray: unknown[] };
 export type OpsTable = Record<string, number>;
+/** A round closed path (centre and radius, page units). */
+export type Circle = { x: number; y: number; r: number };
 
 /** m1 applied after m2 (same convention as canvas.transform). */
 export const mulM = (m1: Matrix, m2: Matrix): Matrix => [
@@ -20,19 +22,24 @@ const D = { move: 0, line: 1, curve: 2, quad: 3, close: 4 };
  * Pull straight edges and centre points out of a page's operator list, in page units (viewTransform = viewport.transform at scale 1).
  * Handles both pdf.js constructPath layouts. Curves contribute their end points only; closed all-curve subpaths (circles) contribute a centre.
  */
-export function extractGeometry(list: OpList, OPS: OpsTable, viewTransform: Matrix, maxSegs = 400000): { segs: Seg[]; centers: Pt[] } {
-  const segs: Seg[] = [], centers: Pt[] = [];
+export function extractGeometry(list: OpList, OPS: OpsTable, viewTransform: Matrix, maxSegs = 400000): { segs: Seg[]; centers: Pt[]; circles: Circle[] } {
+  const segs: Seg[] = [], centers: Pt[] = [], circles: Circle[] = [];
+  let pendCircles: Circle[] = [];
   let ctm = viewTransform; const stack: Matrix[] = [];
   let pend: Seg[] = [], pendCenters: Pt[] = [];
   const paint = new Set([OPS.stroke, OPS.closeStroke, OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke].filter((v) => v !== undefined));
-  const commit = () => { for (const s of pend) if (segs.length < maxSegs) segs.push(s); centers.push(...pendCenters); pend = []; pendCenters = []; };
+  const commit = () => { for (const s of pend) if (segs.length < maxSegs) segs.push(s); centers.push(...pendCenters); circles.push(...pendCircles); pend = []; pendCenters = []; pendCircles = []; };
 
   const addPath = (kinds: string[], c: number[]) => {
     let ci = 0, cur: Pt | null = null, start: Pt | null = null;
     let curveEnds: Pt[] = [], curveOnly = true, nonClose = 0;
     const flush = () => {
       if (curveOnly && curveEnds.length >= 3 && nonClose === curveEnds.length) {
-        const n = curveEnds.length; pendCenters.push({ x: curveEnds.reduce((s, p) => s + p.x, 0) / n, y: curveEnds.reduce((s, p) => s + p.y, 0) / n });
+        const n = curveEnds.length, c = { x: curveEnds.reduce((s, p) => s + p.x, 0) / n, y: curveEnds.reduce((s, p) => s + p.y, 0) / n };
+        pendCenters.push(c);
+        const ds = curveEnds.map((p) => Math.hypot(p.x - c.x, p.y - c.y)), r = ds.reduce((a, b) => a + b, 0) / n;
+        // a round shape: every curve end about the same distance out (ovals and arcs-with-lines are left out)
+        if (r > 0 && Math.max(...ds) - Math.min(...ds) <= 0.15 * r) pendCircles.push({ ...c, r });
       }
       curveEnds = []; curveOnly = true; nonClose = 0;
     };
@@ -79,11 +86,11 @@ export function extractGeometry(list: OpList, OPS: OpsTable, viewTransform: Matr
           else break;
         }
         addPath(kinds, coords);
-        if (paint.has(a[0] as number)) commit(); else { pend = []; pendCenters = []; }
+        if (paint.has(a[0] as number)) commit(); else { pend = []; pendCenters = []; pendCircles = []; }
       }
     }
     else if (paint.has(fn)) commit();
-    else if (fn === OPS.endPath) { pend = []; pendCenters = []; }
+    else if (fn === OPS.endPath) { pend = []; pendCenters = []; pendCircles = []; }
   }
-  return { segs, centers };
+  return { segs, centers, circles };
 }
