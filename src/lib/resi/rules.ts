@@ -328,7 +328,14 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
   const bedrooms = rooms.filter((r) => r.type === "bedroom" || r.sleeping);
   for (const r of bedrooms) add(c, r, "smoke", inset(r, centroid(r.poly), 0), "Smoke alarm in each sleeping room, interconnected with the rest.", "IRC R314.3 / NFPA 72");
   // and one on each story, basements included
-  for (const r of rooms.filter((x) => x.type === "basement")) add(c, r, "smoke-co", centroid(r.poly), "Smoke and CO alarm in the basement: one on each story, near the stairs, interconnected.", "IRC R314.3(3), R315.2", { assumed: true });
+  // An open basement can be read as several pieces split by its furnace or closet notes, with no wall between them: one alarm covers
+  // the pieces that touch, on the biggest. Two units' basements meet only across a foundation wall, which keeps them apart.
+  const segD = (p: Pt, a: Pt, b: Pt) => { const dx = b.x - a.x, dy = b.y - a.y, L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / L)) : 0; return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy); };
+  const near = (u: Room, v: Room) => u.poly.some((p) => v.poly.some((_, i) => segD(p, v.poly[i], v.poly[(i + 1) % v.poly.length]) < 0.4)) || v.poly.some((p) => u.poly.some((_, i) => segD(p, u.poly[i], u.poly[(i + 1) % u.poly.length]) < 0.4));
+  const bases = rooms.filter((x) => x.type === "basement"), bGroup = bases.map((_, i) => i), bFind = (i: number): number => (bGroup[i] === i ? i : (bGroup[i] = bFind(bGroup[i])));
+  for (let i = 0; i < bases.length; i++) for (let j = i + 1; j < bases.length; j++) if (near(bases[i], bases[j])) bGroup[bFind(i)] = bFind(j);
+  const bBiggest = new Map<number, Room>(); bases.forEach((r, i) => { const g = bFind(i), cur = bBiggest.get(g); if (!cur || area(r.poly) > area(cur.poly)) bBiggest.set(g, r); });
+  for (const r of bBiggest.values()) add(c, r, "smoke-co", centroid(r.poly), "Smoke and CO alarm in the basement: one on each story, near the stairs, interconnected.", "IRC R314.3(3), R315.2", { assumed: true });
   const alarmAt = new Set<string>();
   const alarm = (r: Room, why: string) => { if (alarmAt.has(r.id)) return; alarmAt.add(r.id); add(c, r, "smoke-co", centroid(r.poly), why, "IRC R314.3, R315.2", { assumed: true }); };
   const halls = rooms.filter((r) => r.type === "hall");
