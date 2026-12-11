@@ -18,7 +18,7 @@ const [file, pg, fpi, outDir] = process.argv.slice(2).filter((a) => a !== "--");
 const t0 = Date.now();
 const d = await detect(file, +pg, +fpi);
 mkdirSync(outDir, { recursive: true });
-const asm = { ...defaultAssumptions(), canLights: !!process.env.BT_CANS, ceilingFans: !!process.env.BT_FANS };
+const asm = { ...defaultAssumptions(), canLights: !!process.env.BT_CANS, ceilingFans: !!process.env.BT_FANS, lowVoltage: !!process.env.BT_LV };
 // BT_DRAWN=1 takes the devices the designer drew (stamps matched to the sheet's legend) instead of generating them.
 const drawn = process.env.BT_DRAWN ? await readDrawn(file, +pg) : null;
 if (drawn) console.log(`drawn: ${drawn.stamps} stamps, ${drawn.result.samples.length} legend rows, ${drawn.result.symbols.filter((x) => x.kind).length} matched, ${drawn.result.symbols.filter((x) => !x.kind).length} unmatched`);

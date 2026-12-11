@@ -215,3 +215,12 @@ describe("utility and alarm placement", () => {
     expect(at).toEqual(["f1", "l2"]);
   });
 });
+
+describe("low voltage", () => {
+  it("adds a TV outlet in each bedroom and living room and one doorbell, only when asked", () => {
+    expect(generate(house(), defaultAssumptions()).devices.some((d) => d.kind === "tv" || d.kind === "doorbell")).toBe(false);
+    const g = generate(house(), { ...defaultAssumptions(), lowVoltage: true });
+    expect(g.devices.filter((d) => d.kind === "tv").map((d) => d.roomId).sort()).toEqual(["bed1", "bed2", "liv"]);
+    expect(g.devices.filter((d) => d.kind === "doorbell").length).toBe(1);
+  });
+});

@@ -303,6 +303,17 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
 
   if (asm.ev && !rooms.some((r) => r.type === "garage")) c.questions.push({ id: "ev-place", text: "The EV charger is on but no garage is drawn, so no outlet or circuit was placed for it. The service load still includes it. Add the outlet where it goes.", assumptionKey: "ev" });
 
+  // Low voltage: a TV outlet on the longest wall of each bedroom, living room and office, and a doorbell chime by the entry (assumed).
+  if (asm.lowVoltage) {
+    for (const r of rooms.filter((x) => ["bedroom", "living", "family"].includes(x.type) || (x.type === "office" && area(x.poly) >= 120))) {
+      const run = perimeterRuns(r).sort((a, b) => b.len - a.len)[0]; if (!run) continue;
+      let left = run.len / 2;
+      for (const [e, a0, b0] of run.pieces) { if (left <= b0 - a0 + 1e-9) { add(c, r, "tv", inset(r, edgePoint(r, e, a0 + left), 0.5), "TV outlet on the longest wall (assumed; low voltage, no circuit).", "800 / 820", { assumed: true }); break; } left -= b0 - a0; }
+    }
+    const entry = rooms.find((r) => r.type === "foyer") ?? ext[0]?.room;
+    if (entry) add(c, entry, "doorbell", centroid(entry.poly), "Doorbell chime by the front entry, with its transformer at the panel (assumed).", "725", { assumed: true });
+  }
+
   // Alarms: each sleeping room, outside sleeping areas, and CO.
   const bedrooms = rooms.filter((r) => r.type === "bedroom" || r.sleeping);
   for (const r of bedrooms) add(c, r, "smoke", inset(r, centroid(r.poly), 0), "Smoke alarm in each sleeping room, interconnected with the rest.", "IRC R314.3 / NFPA 72");
