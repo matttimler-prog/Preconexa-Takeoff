@@ -1,5 +1,5 @@
 import type { Assumptions, Device, DeviceKind, Layout, Pt, Question, Room, RoomType } from "./types";
-import { area, centroid, dist, edgeLen, edgePoint, inset, lerp, wallRuns } from "./geom";
+import { area, centroid, dist, edgeLen, edgePoint, inset, lerp, pointInPoly, wallRuns } from "./geom";
 import { autoCircuits } from "./circuits";
 
 /**
@@ -69,15 +69,18 @@ function lightsFor(c: Ctx, r: Room) {
   if (fan) add(c, r, "fan-ceiling", cc, "Ceiling fan outlet on a fan-rated box, on its own switch (assumed, as most new-build plans draw them).", "314.27(C)", { assumed: true });
   const cans = !!c.a.canLights && CAN_ROOMS.includes(r.type) && !(r.type === "bedroom" && sf < 150);
   if (fan && !cans) return; // the fan's light kit is the room light
-  const k = r.type === "closet" ? 1 : cans ? Math.max(r.type === "foyer" || r.type === "office" ? 1 : 2, Math.round(sf / (r.type === "bedroom" ? 60 : 45))) : Math.max(1, Math.round(sf / 130));
+  const k = r.type === "closet" ? 1 : r.type === "basement" ? Math.max(1, Math.round(sf / 200)) : cans ? Math.max(r.type === "foyer" || r.type === "office" ? 1 : 2, Math.round(sf / (r.type === "bedroom" ? 60 : 45))) : Math.max(1, Math.round(sf / 130));
   const kind = cans || (r.type === "kitchen" && c.a.recessedKitchen) ? "light-recessed" : "light";
   if (k === 1) { add(c, r, kind, cc, "One switched lighting outlet in the room.", "210.70(A)(1)"); return; }
   const xs = r.poly.map((p) => p.x), ys = r.poly.map((p) => p.y);
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-  const cols = Math.ceil(Math.sqrt(k * ((x1 - x0) / Math.max(1, y1 - y0)))), rows = Math.ceil(k / cols);
+  // an L-shaped room leaves some of its bounding box empty: lay the grid over the box's share that is room, and skip cells outside it
+  const fill = Math.min(1, sf / Math.max(1, (x1 - x0) * (y1 - y0))), kk = Math.ceil(k / Math.max(0.4, fill));
+  const cols = Math.ceil(Math.sqrt(kk * ((x1 - x0) / Math.max(1, y1 - y0)))), rows = Math.ceil(kk / cols);
   let placed = 0;
   for (let i = 0; i < cols && placed < k; i++) for (let j = 0; j < rows && placed < k; j++) {
     const at = { x: x0 + ((i + 0.5) * (x1 - x0)) / cols, y: y0 + ((j + 0.5) * (y1 - y0)) / rows };
+    if (fill < 0.95 && !pointInPoly(at, r.poly)) continue;
     if (fan && Math.hypot(at.x - cc.x, at.y - cc.y) < 2) continue; // leave the middle to the fan
     add(c, r, kind, at, cans ? "Recessed can, laid out about one per 45 to 60 sq ft. Change the count to suit the lighting plan." : "Room lighting, switched. Count is a starting guess from floor area; change it to suit the fixture schedule.", "210.70(A)(1)", { assumed: true });
     placed++;
@@ -190,9 +193,22 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
         add(c, r, "receptacle-dedicated", centroid(r.poly), "Overhead door opener receptacle in the ceiling (assumed).", "210.52(G)", { amps: 20, volts: 120, assumed: true, label: "Opener" });
         break;
       }
-      case "basement": case "utility":
-        wallReceptacles(c, { ...r }, Math.max(20, 50), "Unfinished basement or utility space: at least one GFCI receptacle.", "210.52(G)");
+      case "basement": case "utility": {
+        if (r.type === "utility" || sf <= 400) { wallReceptacles(c, { ...r }, Math.max(20, 50), "Unfinished basement or utility space: at least one GFCI receptacle.", "210.52(G)"); break; }
+        // a big unfinished basement: about one receptacle per 50 ft of wall, on the longest runs, rather than one on every jog of the outline
+        const runs: { e: number; from: number; to: number }[] = [];
+        for (let e = 0; e < r.poly.length; e++) for (const [from, to] of wallRuns(r, e)) if (to - from >= 6) runs.push({ e, from, to });
+        runs.sort((a, b) => b.to - b.from - (a.to - a.from));
+        const wall = runs.reduce((s, x) => s + x.to - x.from, 0), n = Math.max(2, Math.ceil(wall / 50));
+        for (let i = 0; i < Math.min(n, runs.length * 3); i++) {
+          const x = runs[i % runs.length], on = Math.ceil((n - (i % runs.length)) / runs.length), k = Math.floor(i / runs.length);
+          add(c, r, "receptacle", inset(r, edgePoint(r, x.e, x.from + ((k + 0.5) * (x.to - x.from)) / on), 0.5), "Unfinished basement: receptacles spaced along the long walls, all GFCI. Count is a starting guess, about one per 50 ft of wall.", "210.52(G)(3), 210.8(A)(5)", { assumed: true });
+        }
+        // the stairs come down from the floor above, so the lights are switched at the top and the bottom
+        const doors = r.openings.filter((o) => o.kind !== "garage-overhead").length;
+        for (let i = doors; i < 2; i++) add(c, r, "switch", inset(r, edgePoint(r, runs[0]?.e ?? 0, 1 + i * 1.5), 0.4), `3-way switch for the basement lights at the ${i ? "top" : "bottom"} of the stairs (assumed; the stairs and their door are on the floor above).`, "210.70(A)(2)(c)", { assumed: true });
         break;
+      }
       default: break;
     }
     lightsFor(c, r); switches(c, r);
@@ -217,6 +233,8 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
   // Alarms: each sleeping room, outside sleeping areas, and CO.
   const bedrooms = rooms.filter((r) => r.type === "bedroom" || r.sleeping);
   for (const r of bedrooms) add(c, r, "smoke", inset(r, centroid(r.poly), 0), "Smoke alarm in each sleeping room, interconnected with the rest.", "IRC R314.3 / NFPA 72");
+  // and one on each story, basements included
+  for (const r of rooms.filter((x) => x.type === "basement")) add(c, r, "smoke-co", centroid(r.poly), "Smoke and CO alarm in the basement: one on each story, near the stairs, interconnected.", "IRC R314.3(3), R315.2", { assumed: true });
   const halls = rooms.filter((r) => r.type === "hall");
   const target = halls.length ? halls : bedrooms.length ? [bedrooms[0]] : [];
   target.forEach((r) => add(c, r, "smoke-co", centroid(r.poly), "Smoke and CO alarm outside the sleeping areas (CO needed with fuel-burning appliances or an attached garage).", "IRC R314.3, R315.2", { assumed: true }));

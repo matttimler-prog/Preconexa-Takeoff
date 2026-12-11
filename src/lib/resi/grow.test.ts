@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Raster } from "../rasterfill";
 import { area } from "./geom";
-import { dropFrame, fillHatch, growRooms, labelClusters, planArea, roomSeeds, roomsFromSheet } from "./grow";
+import { dropFrame, fillHatch, growRooms, isAreaList, labelClusters, planArea, roomSeeds, roomsFromSheet } from "./grow";
 import type { TextBit } from "./detect";
 
 /** 10 px per foot. Walls are 5 px black bars, thin lines are 1 px, doors and windows are gaps. */
@@ -98,6 +98,22 @@ describe("open patios", () => {
     expect(area(p.poly)).toBeGreaterThan(60); expect(area(p.poly)).toBeLessThan(400);
     expect(Math.min(...p.poly.map((q) => q.y))).toBeGreaterThan(31); // starts at the house wall, not inside the house
     expect(r.missed.some((m) => m.type === "porch")).toBe(false);
+  });
+});
+
+describe("foundation plans", () => {
+  it("an area schedule's titles are not a room label", () => {
+    expect(isAreaList("GARAGE AREA COVERED PORCH COVERED PATIO")).toBe(true);
+    expect(isAreaList("Kitchen / great room")).toBe(false);
+    expect(isAreaList("Garage Area")).toBe(false);
+    expect(isAreaList("Covered Porch")).toBe(false);
+    expect(roomSeeds([word("GARAGE AREA", 50, 50), word("COVERED PORCH", 50, 62), word("COVERED PATIO", 50, 74)])).toEqual([]);
+  });
+  it("a lone basement label still grows its room", () => {
+    const one = plan(440, 340, box(20, 20, 420, 320));
+    const r = roomsFromSheet(one, [word("BASEMENT", 200, 150)], 0.1);
+    expect(r.rooms.length).toBe(1); expect(r.rooms[0].type).toBe("basement");
+    expect(area(r.rooms[0].poly)).toBeGreaterThan(1000);
   });
 });
 

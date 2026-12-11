@@ -240,3 +240,22 @@ describe("outputs", () => {
     expect(layoutOutputs(r.layout).warnings.some((w) => /panel/i.test(w))).toBe(true);
   });
 });
+
+describe("unfinished basement on a foundation plan", () => {
+  // an L-shaped basement, 50 x 32 with a 24 x 20 wing, no doors drawn (the stairs come down from the floor above)
+  const poly = [{ x: 0, y: 0 }, { x: 50, y: 0 }, { x: 50, y: 32 }, { x: 24, y: 32 }, { x: 24, y: 52 }, { x: 0, y: 52 }];
+  const L = newLayout([{ id: "b", name: "Basement", type: "basement", poly, openings: [] }], defaultAssumptions());
+  const of = (k: string) => L.devices.filter((d) => d.kind === k);
+  it("spaces receptacles along the walls instead of one per jog", () => {
+    const n = L.devices.filter((d) => d.kind.startsWith("receptacle") && !d.label).length;
+    expect(n).toBeGreaterThanOrEqual(3); expect(n).toBeLessThanOrEqual(6);
+  });
+  it("keeps every light inside the L", () => {
+    const lights = of("light"); expect(lights.length).toBeGreaterThanOrEqual(8);
+    for (const d of lights) expect(d.at.x < 24 || d.at.y < 32).toBe(true);
+  });
+  it("adds a smoke alarm and a 3-way pair for the stairs", () => {
+    expect(of("smoke-co").length).toBe(1);
+    expect(of("switch").length).toBe(2);
+  });
+});

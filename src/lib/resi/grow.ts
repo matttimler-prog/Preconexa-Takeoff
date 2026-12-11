@@ -69,10 +69,21 @@ const CLOSET_WORDS = /\b(shelving|shelves|shelf|she|rod|s\s*&\s*r|closet|clos\.?
 const inPoly = (p: Pt, poly: Pt[]) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i], b = poly[j]; if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) c = !c; } return c; };
 
 /** The labels on a page that name a room, with the point each one starts from. `prefs` carries what the person has taught it. */
+const ROOM_NOUN = /\b(garage|porch|patio|deck|bedroom|bed|kitchen|dining|living|family|great|bath|laundry|office|basement|foyer|entry|closet|pantry|mudroom)\b/gi;
+/** A run of room names joined with AREA or repeated nouns is a schedule of areas, not a label: three room nouns, or two with the word AREA. */
+export function isAreaList(s: string): boolean {
+  const n = new Set((s.match(ROOM_NOUN) ?? []).map((w) => w.toLowerCase())).size;
+  return n >= 3 || (n >= 2 && /\barea\b/i.test(s) && !/\//.test(s));
+}
+
+/** Notes that sit on a foundation plan's unfinished parts. Not rooms, but they mark where the drawing is. */
+const PLAN_ANCHOR = /\b(unexcavated|crawl\s*space|unfinished)\b/i;
+
 export function roomSeeds(texts: TextBit[], prefs?: LabelPrefs): Seed[] {
   const seeds: Seed[] = [];
   for (const c of labelClusters(texts)) {
     if (c.str.length > 40) continue;
+    if (isAreaList(c.str)) continue; // an area schedule's row titles (GARAGE AREA COVERED PORCH COVERED PATIO), not a room
     const dog = /\bdog\s+(shower|wash)\b|\b(toilet|w\.?c\.?)\s+(room|ro\S{0,2}m|rm\.?)(?=\s|$)/i.test(c.str); // a fixture word on its own is not a room, but these are
     if (NOT_ROOMS.test(c.str) && !dog) continue;
     const k = classify(c.str); if (!k) continue;
@@ -267,11 +278,14 @@ export function growRooms(img: Raster, seeds: Seed[], o: GrowOpts): GrowResult {
 /** The part of a sheet that holds the floor plan: the biggest cluster of room labels, plus a margin for the walls and dimension strings.
  *  A sheet often carries a second, larger drawing (a kitchen detail) whose labels would otherwise pull the plan area across the page. Page units. */
 export function planArea(texts: TextBit[], marginPu: number, linkPu: number): { x0: number; y0: number; x1: number; y1: number } | null {
-  const seeds = roomSeeds(texts); if (!seeds.length) return null;
+  const found = roomSeeds(texts); if (!found.length) return null;
+  const seeds: Seed[] = [...found, ...labelClusters(texts).filter((c) => PLAN_ANCHOR.test(c.str) && c.str.length <= 40).map((c) => ({ x: c.x, y: c.y, type: "other" as const, text: c.str }))];
   const parent = seeds.map((_, i) => i); const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   for (let i = 0; i < seeds.length; i++) for (let j = i + 1; j < seeds.length; j++) if (Math.hypot(seeds[i].x - seeds[j].x, seeds[i].y - seeds[j].y) < linkPu) parent[find(i)] = find(j);
   const groups = new Map<number, Seed[]>(); seeds.forEach((s, i) => { const r = find(i); (groups.get(r) ?? groups.set(r, []).get(r)!).push(s); });
   const best = [...groups.values()].sort((a, b) => b.length - a.length)[0];
+  // two or fewer labels (a foundation plan) say little about where the drawing ends: look further out from them
+  if (best.length < 3) marginPu *= 2.5;
   return { x0: Math.min(...best.map((s) => s.x)) - marginPu, y0: Math.min(...best.map((s) => s.y)) - marginPu, x1: Math.max(...best.map((s) => s.x)) + marginPu, y1: Math.max(...best.map((s) => s.y)) + marginPu };
 }
 
@@ -284,7 +298,8 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   const origin = opts.origin ?? { x: 0, y: 0 };
   const seeds = roomSeeds(texts, opts.prefs);
   const shift = (rooms: Room[]) => (origin.x || origin.y ? rooms.map((r) => ({ ...r, poly: r.poly.map((p) => ({ x: p.x + origin.x, y: p.y + origin.y })) })) : rooms);
-  if (seeds.length < 2) return { rooms: shift(roomsFromPlan(img, texts, feetPerPx, opts).rooms), labelled: 0, missed: [] };
+  // one label is too little to trust growth from, except a foundation plan's lone basement, which is the one space the sheet draws
+  if (seeds.length < 2 && !(seeds.length === 1 && seeds[0].type === "basement")) return { rooms: shift(roomsFromPlan(img, texts, feetPerPx, opts).rooms), labelled: 0, missed: [] };
   const ppf = 1 / feetPerPx, pxPerSqFt = ppf * ppf, door = opts.doorFt ?? 3.4;
   const px = (ft: number) => Math.max(1, Math.round(ft * ppf));
   const run = (sd: Seed[], hatch = false) => growRooms(img, sd, { doorPx: px(door), wallOpenPx: Math.max(1, Math.round(0.0185 * ppf)), envPx: px(10), hatchPx: hatch ? px(0.15) : 0, speckPx: px(1.2), thinPx: px(1.8), minAreaPx: Math.round((opts.minSqFt ?? 8) * pxPerSqFt), maxAreaPx: Math.round((opts.maxSqFt ?? 2500) * pxPerSqFt) });
@@ -308,6 +323,8 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   const inHouse = (r: Region) => !hb || (Math.min(r.bbox.x1, hb.x1 + px(3)) - Math.max(r.bbox.x0, hb.x0 - px(3)) > 0.5 * (r.bbox.x1 - r.bbox.x0) && Math.min(r.bbox.y1, hb.y1 + px(3)) - Math.max(r.bbox.y0, hb.y0 - px(3)) > 0.5 * (r.bbox.y1 - r.bbox.y0));
   const leftovers = found.filter((r) => { const bw = r.bbox.x1 - r.bbox.x0 + 1, bh = r.bbox.y1 - r.bbox.y0 + 1, fill = r.areaPx / (bw * bh);
     if (!inHouse(r)) return false;
+    // a foundation plan's unexcavated parts (the slab under a porch or garage, with its wall and footing notes) are not rooms
+    if (texts.some((t) => /\b(foundation|unexcavated|footings?)\b/i.test(t.str) && inPoly({ x: t.x, y: t.y }, r.poly))) return false;
     return sqft(r) <= 300 ? Math.min(bw, bh) >= px(2.2) && fill >= 0.55 : Math.min(bw, bh) >= px(8) && fill >= 0.35; });
   const regions: Region[] = [...g.regions, ...leftovers];
   // a big space with no label (an open great room, a hall) is still a room: it gets a plain name and a question instead of being lost

@@ -32,3 +32,10 @@ export function wallRuns(r: Room, edge: number): [number, number][] {
   if (cur < L) out.push([cur, L]);
   return out;
 }
+
+/** Even-odd test: is the point inside the polygon. */
+export function pointInPoly(p: Pt, poly: Pt[]): boolean {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i], b = poly[j]; if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) c = !c; }
+  return c;
+}
