@@ -9,6 +9,7 @@ import { sideTextBoxes, textBoxes, tiltedTextBoxes, type TBox, type TextItem } f
 import { guessTags } from "../../src/lib/textauto";
 import { countTags, discoverTags, inBubble, ringInk } from "../../src/lib/tagcount";
 import { untaggedCopies } from "../../src/lib/tagblocks";
+import { isExitTag, xRings } from "../../src/lib/exitsigns";
 import { extractGeometry, type OpList, type OpsTable } from "../../src/lib/pdfgeom";
 
 async function boxesOf(file: string, pg = 1) {
@@ -40,6 +41,13 @@ if (!process.env.BT_NOBARE) {
   const geo = extractGeometry((await pp.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, pp.getViewport({ scale: 1 }).transform as number[]);
   const bare = untaggedCopies(geo.segs, r);
   for (const c of r) { const b = bare.get(c.tag); if (b) { console.log(`  + ${b.length} bare ${c.tag}`, b.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join(" ")); c.pts.push(...b); } }
+}
+if (!tags.some(isExitTag)) {
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(readFileSync(plan!)), isEvalSupported: false, useSystemFonts: false, verbosity: 0 }).promise;
+  const pp = await doc.getPage(pg);
+  const geo = extractGeometry((await pp.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, pp.getViewport({ scale: 1 }).transform as number[]);
+  const ex = xRings(geo, all);
+  console.log(`EXIT (ringed X) ${ex.length}${truth.EXIT !== undefined ? `  truth ${truth.EXIT}` : ""}`, ex.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join(" "));
 }
 let ok = 0, n = 0, off = 0;
 for (const c of r) {

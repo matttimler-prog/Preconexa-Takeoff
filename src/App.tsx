@@ -61,6 +61,7 @@ import { breakerList, readPanelSchedules } from "./lib/panelsched";
 import { isCountable, legendAreas, parseLegend, shortName, type LegendEntry } from "./lib/legendsyms";
 import { findVecSymbol, settleOverlaps, symbolFromCell, type Geo, type VecSymbol } from "./lib/legendvec";
 import { untaggedCopies } from "./lib/tagblocks";
+import { isExitTag, xRings } from "./lib/exitsigns";
 import { circleKinds, legendPics, letterKinds, nameKinds, type LegendPic, type SymbolKind } from "./lib/rasterlegend";
 import { attachLabels, circuitSummary, panelSpots } from "./lib/devlabels";
 import { proposeRuns } from "./lib/autopipe";
@@ -83,6 +84,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
 type Tool = string; // "select" | "pan" | "calibrate" | "capture" | a drawing tool id from lib/tools
 const COLORS = ["#e11d48", "#2563eb", "#16a34a", "#d97706", "#7c3aed", "#0891b2"];
+const EXIT_TAG = "EXIT (⊗)";
 const CHEST_KEY = "preconexa.chest.v1";
 const SNAP_KEY = "preconexa.snap.v1";
 const CLIP_KEY = "preconexa.clip.v1";
@@ -1226,7 +1228,10 @@ export function App() {
           leftOut.listed += c.listed; leftOut.bubbled += c.bubbled;
           if (c.pts.length) found.set(c.tag, [...(found.get(c.tag) ?? []), { page: pg, pts: c.pts }]);
         }
+        // exit signs drawn as a ringed X with no fixture tag of their own
+        if (!tags.some(isExitTag)) try { const v = await pageVec(pg); const ex = xRings(v.geo, v.texts); if (ex.length) found.set(EXIT_TAG, [...(found.get(EXIT_TAG) ?? []), { page: pg, pts: ex.map((e) => ({ x: e.x, y: e.y })) }]); } catch { /* text count alone */ }
       }
+      if (found.has(EXIT_TAG) && !tags.includes(EXIT_TAG)) tags.push(EXIT_TAG);
       if (!anyText) { say("These sheets have no text to read (they're scans). Use the OCR command first."); setBusy(false); return; }
       apply((x) => {
         let tk = x; const add: Measurement[] = [];
@@ -1241,7 +1246,8 @@ export function App() {
       const sum = tags.map((k) => `${k} ${(found.get(k) ?? []).reduce((n, h) => n + h.pts.length, 0)}`).join(", ");
       const extra = [leftOut.bubbled ? `${leftOut.bubbled} keynote bubble${leftOut.bubbled > 1 ? "s" : ""}` : "", leftOut.listed ? `${leftOut.listed} list entr${leftOut.listed > 1 ? "ies" : "y"}` : ""].filter(Boolean).join(" and ");
       const bareNote = leftOut.bare ? ` ${leftOut.bare} fixture${leftOut.bare > 1 ? "s" : ""} drawn the same as a tagged one but with no tag of ${leftOut.bare > 1 ? "their" : "its"} own ${leftOut.bare > 1 ? "were" : "was"} counted with that tag.` : "";
-      say(`Counted from text: ${sum}. Legend and schedule sheets were skipped (${skippedSheets})${extra ? `, and ${extra} with the same names were left out` : ""}.${bareNote} Check the marks: a tag that is also used for something else will be counted too.`);
+      const exitNote = found.has(EXIT_TAG) ? " Exit signs are the ringed X symbols (⊗) with no tag of their own; check them against the legend." : "";
+      say(`Counted from text: ${sum}.${exitNote} Legend and schedule sheets were skipped (${skippedSheets})${extra ? `, and ${extra} with the same names were left out` : ""}.${bareNote} Check the marks: a tag that is also used for something else will be counted too.`);
     } catch { say("Couldn't read the sheet text."); }
     setBusy(false);
   };

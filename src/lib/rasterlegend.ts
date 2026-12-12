@@ -175,7 +175,7 @@ export function findRing(pts: Pt[], stroke: number): Ring | null {
 
 /** A grid of lines (by cells they cross) so the lines near a spot come back without a scan of the whole sheet. */
 const segIdx = new WeakMap<Seg[], (x: number, y: number, r: number) => Seg[]>();
-function segsNear(segs: Seg[]) {
+export function segsNear(segs: Seg[]) {
   let f = segIdx.get(segs);
   if (f) return f;
   const cs = 8, g = new Map<number, number[]>(), key = (i: number, j: number) => i * 100003 + j;
