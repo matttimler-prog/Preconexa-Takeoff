@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { crossWays, nameKinds, shapeDist, type LegendPic, type Shape, type SymbolKind } from "./rasterlegend";
+import { crossWays, letterKinds, nameKinds, shapeDist, type LegendPic, type Shape, type SymbolKind } from "./rasterlegend";
 
 type Pt = { x: number; y: number };
 const line = (a: Pt, b: Pt, n = 12): Pt[] => Array.from({ length: n + 1 }, (_, i) => ({ x: a.x + ((b.x - a.x) * i) / n, y: a.y + ((b.y - a.y) * i) / n }));
@@ -76,6 +76,21 @@ describe("crossWays", () => {
     const wall: S = [c.x - 30, c.y + 0.4, c.x + 30, c.y + 0.4], wire: S = [c.x, c.y, c.x, c.y + 20];
     expect(crossWays(geo([bar(-1.25), bar(1.25), [c.x - 1, c.y - 30, c.x - 1, c.y + 30], wire, wall]), c, r)).toBe(1);
     expect(crossWays(geo([wire]), c, r)).toBe(0);
+  });
+});
+
+describe("letterKinds", () => {
+  const descs = [{ key: 0, desc: "DUPLEX RECEPTACLE" }, { key: 5, desc: "JUNCTION BOX FOR ELECTRICAL DEVICE INSTALLATION" }];
+  const tb = (str: string, x: number, y: number) => ({ str, x: x - 1, y: y - 1.5, w: 2, h: 3 });
+  it("names a ring by the letter written in most of its copies", () => {
+    const k = kind(duplex, 4, 3), boxes = k.at.map((a, i) => tb(i < 2 ? "J" : "", a.x, a.y));
+    expect(letterKinds([k], () => boxes, descs).map((l) => [l.key, l.letter])).toEqual([[5, "J"]]);
+  });
+  it("leaves rings alone when the letter is elsewhere, rare, or has no legend row", () => {
+    const k = kind(duplex, 4, 4);
+    expect(letterKinds([k], () => k.at.map((a) => tb("J", a.x + 10, a.y)), descs)).toEqual([]);
+    expect(letterKinds([k], () => [tb("J", k.at[0]!.x, k.at[0]!.y)], descs)).toEqual([]);
+    expect(letterKinds([k], () => k.at.map((a) => tb("T", a.x, a.y)), descs)).toEqual([]);
   });
 });
 

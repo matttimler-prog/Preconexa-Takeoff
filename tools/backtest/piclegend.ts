@@ -7,7 +7,7 @@ import { join } from "node:path";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { extractGeometry, type OpList, type OpsTable } from "../../src/lib/pdfgeom";
 import { legendAreas, parseLegend, shortName } from "../../src/lib/legendsyms";
-import { circleKinds, legendPics, nameKinds, type Gray, type SymbolKind } from "../../src/lib/rasterlegend";
+import { circleKinds, legendPics, letterKinds, nameKinds, type Gray, type SymbolKind } from "../../src/lib/rasterlegend";
 import { textBoxes, type TextItem } from "../../src/lib/textboxes";
 const [f, lpS, pagesS] = process.argv.slice(2);
 const doc = await pdfjs.getDocument({ data: new Uint8Array(readFileSync(f!)), isEvalSupported: false, useSystemFonts: false, verbosity: 0 }).promise;
@@ -33,8 +33,13 @@ for (const pg of (pagesS ?? String(lp)).split(",").map(Number)) {
   for (const k of circleKinds(P.geo, { skip: own })) kinds.push({ page: pg, k });
 }
 const pageOf = new Map(kinds.map((x) => [x.k, x.page])), tot = new Map<number, number>();
+const boxesBy = new Map<number, Awaited<ReturnType<typeof load>>["boxes"]>();
+for (const pg of new Set(kinds.map((x) => x.page))) boxesBy.set(pg, (await load(pg)).boxes);
+const lettered = letterKinds(kinds.map((x) => x.k), (k) => boxesBy.get(pageOf.get(k)!) ?? [], es.map((e, key) => ({ key, desc: e.desc })));
+for (const l of lettered) { tot.set(l.key, (tot.get(l.key) ?? 0) + l.kind.at.length); if (process.env.BT_KINDS) console.log(`  p${pageOf.get(l.kind)} ${String(l.kind.at.length).padStart(3)} letter ${l.letter} → ${shortName(es[l.key]!.desc).slice(0, 40)}`); }
+const byLetter = new Set(lettered.map((l) => l.kind));
 const dump: { page: number; name: string; x: number; y: number }[] = [];
-for (const n of nameKinds(kinds.map((x) => x.k), pics)) {
+for (const n of nameKinds(kinds.map((x) => x.k).filter((k) => !byLetter.has(k)), pics)) {
   for (const a of n.kind.at) dump.push({ page: pageOf.get(n.kind)!, name: shortName(es[n.key]!.desc).slice(0, 24), x: a.x, y: a.y });
   tot.set(n.key, (tot.get(n.key) ?? 0) + n.kind.at.length);
   if (process.env.BT_KINDS) console.log(`  p${pageOf.get(n.kind)} ${String(n.kind.at.length).padStart(3)} r${n.kind.r.toFixed(2)} w${n.kind.ways} @${n.kind.at[0]!.x.toFixed(0)},${n.kind.at[0]!.y.toFixed(0)} → ${shortName(es[n.key]!.desc).slice(0, 40)} d${n.d.toFixed(2)} alts ${n.alts.map((a) => shortName(es[a]!.desc).slice(0, 20)).join(" / ")}`);

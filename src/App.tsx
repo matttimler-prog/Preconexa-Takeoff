@@ -61,7 +61,7 @@ import { breakerList, readPanelSchedules } from "./lib/panelsched";
 import { isCountable, legendAreas, parseLegend, shortName, type LegendEntry } from "./lib/legendsyms";
 import { findVecSymbol, settleOverlaps, symbolFromCell, type Geo, type VecSymbol } from "./lib/legendvec";
 import { untaggedCopies } from "./lib/tagblocks";
-import { circleKinds, legendPics, nameKinds, type LegendPic, type SymbolKind } from "./lib/rasterlegend";
+import { circleKinds, legendPics, letterKinds, nameKinds, type LegendPic, type SymbolKind } from "./lib/rasterlegend";
 import { attachLabels, circuitSummary, panelSpots } from "./lib/devlabels";
 import { proposeRuns } from "./lib/autopipe";
 import { labelText, placeLabels, splitId } from "./lib/idlabels";
@@ -1479,8 +1479,22 @@ export function App() {
       }
       if (pics.length) {
         // CAD repeats each symbol exactly, so the kinds are exact counts; only their names are read from the legend's pictures
-        const pageOf = new Map(kindsAt.map((x) => [x.k, x.page])), named = nameKinds(kindsAt.map((x) => x.k), pics);
+        const pageOf = new Map(kindsAt.map((x) => [x.k, x.page])), boxesAt = new Map<number, TBox[]>();
+        for (const pg of new Set(kindsAt.map((x) => x.page))) boxesAt.set(pg, await pageBoxes(pg).catch(() => [] as TBox[]));
+        // a ring with a letter written in it (J, T) is named by the letter: the legend's picture of it can't be matched by look
+        const lettered = letterKinds(kindsAt.map((x) => x.k), (k) => boxesAt.get(pageOf.get(k)!) ?? [], atk.entries.map((e, key) => ({ key, desc: e.desc })));
+        const byLetter = new Set(lettered.map((l) => l.kind)), named = nameKinds(kindsAt.map((x) => x.k).filter((k) => !byLetter.has(k)), pics);
         const by = new Map<AtkEntry, number>(), alt = new Map<AtkEntry, Set<string>>();
+        for (const e of new Set(lettered.map((l) => atk.entries[l.key]))) {
+          // the letter count replaces a picture-match count of the same row, so nothing is counted twice
+          if (!e || !tpls.has(e) || !found.has(e)) continue;
+          found.delete(e); for (let i = devices.length - 1; i >= 0; i--) if (devices[i]!.entry === e) devices.splice(i, 1);
+        }
+        for (const l of lettered) {
+          const e = atk.entries[l.key]; if (!e) continue;
+          by.set(e, (by.get(e) ?? 0) + l.kind.at.length);
+          if (e.sel && !vecs.has(e)) put(e, pageOf.get(l.kind)!, l.kind.at);
+        }
         for (const n of named) {
           const e = picOf.get(n.key); if (!e) continue;
           by.set(e, (by.get(e) ?? 0) + n.kind.at.length);

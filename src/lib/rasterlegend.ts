@@ -593,3 +593,26 @@ export function legendPics(g: Gray, cells: Rect[], texts: TBox[], min = 3): Lege
   });
   return out.length >= min ? out : [];
 }
+
+/** Words in a legend description that a single letter drawn inside a ring stands for. */
+const LETTER_WORDS: Record<string, RegExp> = { J: /\bjunction\b|\bj-?box\b/i, T: /\bthermostat\b/i };
+/**
+ * Kinds whose copies mostly have one letter written inside the ring (J, T): a legend drawn as a picture can't be matched by look
+ * for these (the letter is text on the plan but part of the picture in the legend), but the letter names them.
+ * Returns each such kind with the legend row its letter stands for; kinds with no such row are left out.
+ */
+export function letterKinds(kinds: SymbolKind[], boxesOf: (k: SymbolKind) => TBox[], descs: { key: number; desc: string }[]): { kind: SymbolKind; key: number; letter: string }[] {
+  const out: { kind: SymbolKind; key: number; letter: string }[] = [];
+  for (const k of kinds) {
+    const bs = boxesOf(k), tally = new Map<string, number>();
+    for (const a of k.at) {
+      const b = bs.find((t) => /^[A-Z]$/.test(t.str.trim()) && t.h < 1.8 * k.r && Math.hypot(t.x + t.w / 2 - a.x, t.y + t.h / 2 - a.y) < 0.6 * k.r);
+      if (b) tally.set(b.str.trim(), (tally.get(b.str.trim()) ?? 0) + 1);
+    }
+    const [letter, n] = [...tally].sort((x, y) => y[1] - x[1])[0] ?? ["", 0];
+    if (!letter || n < 0.6 * k.at.length || !LETTER_WORDS[letter]) continue;
+    const row = descs.find((d) => LETTER_WORDS[letter]!.test(d.desc));
+    if (row) out.push({ kind: k, key: row.key, letter });
+  }
+  return out;
+}
