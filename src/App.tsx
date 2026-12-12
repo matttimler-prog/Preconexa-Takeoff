@@ -62,6 +62,7 @@ import { isCountable, legendAreas, parseLegend, shortName, type LegendEntry } fr
 import { findVecSymbol, settleOverlaps, symbolFromCell, type Geo, type VecSymbol } from "./lib/legendvec";
 import { untaggedCopies } from "./lib/tagblocks";
 import { isExitTag, xRings } from "./lib/exitsigns";
+import { starterCost, starterPrice } from "./lib/starterprices";
 import { circleKinds, legendPics, letterKinds, nameKinds, type LegendPic, type SymbolKind } from "./lib/rasterlegend";
 import { attachLabels, circuitSummary, panelSpots } from "./lib/devlabels";
 import { proposeRuns } from "./lib/autopipe";
@@ -1282,6 +1283,21 @@ export function App() {
     setBusy(false);
   };
 
+  /** Fills a starter installed price (material plus labor at $85/hr) for each item that has no price yet; prices already typed stay. */
+  const fillStarterPrices = () => {
+    const rows = summarize(t), done: string[] = [], none: string[] = []; let fixtures = 0;
+    const costs = { ...(t.costs ?? {}) };
+    for (const r of rows) {
+      const k = costKey(r.label); if (costs[k] != null || done.includes(r.label)) continue;
+      const s = starterPrice(r.label, r.kind);
+      if (!s) { if (!none.includes(r.label)) none.push(r.label); continue; }
+      costs[k] = starterCost(s, 85); done.push(r.label); if (s.mat === 0) fixtures++;
+    }
+    if (!done.length) { say(none.length ? `No starter price fits ${none.slice(0, 6).join(", ")}${none.length > 6 ? "…" : ""}. Type a unit price beside each.` : "Every item already has a price."); return; }
+    apply((x) => ({ ...x, costs }));
+    say(`Starter prices filled for ${done.length} item${done.length > 1 ? "s" : ""} (material plus labor at $85 an hour).${fixtures ? ` ${fixtures} fixture tag${fixtures > 1 ? "s are" : " is"} install labor only; add the fixture price from your lighting quote.` : ""}${none.length ? ` No price fits ${none.slice(0, 5).join(", ")}${none.length > 5 ? "…" : ""}; type those.` : ""} Prices you typed were kept. Change any unit price in the table.`);
+  };
+
   /** Reads a commercial one-line from its text: each breaker with its feeder and load, written as notes beside the breakers. */
   const oneLine = async () => {
     if (!doc) return;
@@ -1793,6 +1809,7 @@ export function App() {
       { label: "Read this scanned sheet (OCR)", disabled: !doc || busy, onClick: () => run("ocr:page") },
       { label: "Compare with an older revision…", disabled: !doc, onClick: () => run("compare:open") }, { label: "Close comparison", disabled: !cmp, onClick: () => run("compare:close") },
       { label: "Export summary (CSV)", disabled: !doc, onClick: () => download("takeoff-summary.csv", summaryCsv(t)) },
+      { label: "Fill starter prices", disabled: !doc, onClick: fillStarterPrices },
       { label: "Export every markup (CSV)", disabled: !doc, onClick: () => download("takeoff-detail.csv", toCsv(t)) },
       { label: "Auto count beta: summary", onClick: autoLogSummary },
       { label: "Auto count beta: export log (CSV)", onClick: () => { const l = store.get<AutoCountEntry[]>(AUTOLOG_KEY) ?? []; if (!l.length) say("No auto count runs logged yet."); else download("autocount-beta-log.csv", logCsv(l)); } } ] },
@@ -1952,7 +1969,8 @@ export function App() {
             <td><CostInput value={t.costs?.[costKey(r.label)]} onCommit={(v) => apply((x) => { const c = { ...(x.costs ?? {}) }; if (v == null) delete c[costKey(r.label)]; else c[costKey(r.label)] = v; return { ...x, costs: c }; })} /></td>
             <td>{e == null ? "" : e.toFixed(2)}</td></tr>; })}
             {t.costs && Object.keys(t.costs).length > 0 && <tr><td colSpan={5}><b>Total</b></td><td><b>{summary.reduce((n, r) => n + (extended(t, r) ?? 0), 0).toFixed(2)}</b></td></tr>}</tbody></table>}
-      <div style={{ marginTop: 8 }}><button className="btn" disabled={!doc} onClick={() => download("takeoff-summary.csv", summaryCsv(t))}><Icon name="download" size={16} />Export CSV</button></div>
+      <div style={{ marginTop: 8, display: "flex", gap: 6, flexWrap: "wrap" }}><button className="btn" disabled={!doc} onClick={() => download("takeoff-summary.csv", summaryCsv(t))}><Icon name="download" size={16} />Export CSV</button>
+        <button className="btn" disabled={!summary.length} onClick={fillStarterPrices}>Fill starter prices</button></div>
     </>
   );
 
