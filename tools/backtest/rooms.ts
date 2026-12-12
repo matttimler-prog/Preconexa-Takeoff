@@ -2,7 +2,7 @@
 //   npx vite-node tools/backtest/rooms.ts -- <plan.pdf> <page> [feetPerPaperInch|auto] [--png out.png] [--json out.json] [--truth truth.json]
 // Rendering uses poppler's pdftoppm (gray PGM), so the raster is close to, but not exactly, what pdf.js draws in the browser.
 // A truth file is { "rooms": [{ "name": "Kitchen", "type": "kitchen", "sqft": 120 }] }; it scores rooms found by type and by area.
-import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,7 +55,7 @@ export function renderCrop(pdfPath: string, pg: number, box: { x0: number; y0: n
   const dpi = s * 72;
   execFileSync("pdftoppm", ["-f", String(pg), "-l", String(pg), "-r", dpi.toFixed(3), "-x", String(Math.round(box.x0 * s)), "-y", String(Math.round(box.y0 * s)),
     "-W", String(Math.ceil((box.x1 - box.x0) * s)), "-H", String(Math.ceil((box.y1 - box.y0) * s)), "-gray", "-aa", "yes", "-aaVector", "yes", "-singlefile", ...(hideAnnots ? ["-hide-annotations"] : []), pdfPath, out]);
-  const { w, h, gray } = readPgm(readFileSync(out + ".pgm"));
+  const { w, h, gray } = readPgm(readFileSync(out + ".pgm")); rmSync(dir, { recursive: true, force: true });
   const rgba = new Uint8ClampedArray(w * h * 4);
   for (let i = 0; i < w * h; i++) { const v = gray[i]; rgba[i * 4] = v; rgba[i * 4 + 1] = v; rgba[i * 4 + 2] = v; rgba[i * 4 + 3] = 255; }
   return { w, h, data: rgba };

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Raster } from "../rasterfill";
 import { area } from "./geom";
-import { dropBorderLines, dropDimLines, dropFrame, fillHatch, growRooms, guessLaundry, isAreaList, labelClusters, planArea, roomSeeds, roomsFromSheet } from "./grow";
+import { dropBorderLines, dropDimLines, dropFrame, fillHatch, growRooms, guessLaundry, siblingNames, isAreaList, labelClusters, planArea, roomSeeds, roomsFromSheet } from "./grow";
 import type { Room } from "./types";
 import type { TextBit } from "./detect";
 
@@ -306,5 +306,24 @@ describe("furniture labels", () => {
     expect(r.rooms.length).toBe(1);
     expect(r.rooms[0].name).toMatch(/rec room/i);
     expect(area(r.rooms[0].poly)).toBeGreaterThan(1000);
+  });
+});
+
+describe("siblingNames", () => {
+  const R = (id: string, type: Room["type"], name: string, x0: number, y0: number, x1: number, y1: number, src?: string): Room =>
+    ({ id, type, name, src, poly: [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }], openings: [] }) as Room;
+  it("names an unlabelled room after the same room in a mirrored unit", () => {
+    const rooms = [
+      R("k1", "kitchen", "Kitchen", 0, 0, 14, 12, "KITCHEN"), R("b1", "bath", "Bath", 8, 13, 15, 18, "BATH"),
+      R("k2", "kitchen", "Kitchen", 30, 0, 44, 12, "KITCHEN"), R("c2", "closet", "Closet", 29, 13, 36, 18),
+      R("c3", "closet", "Closet", 36, 20, 40, 24),
+    ];
+    const out = siblingNames(rooms);
+    expect(out.find((r) => r.id === "c2")).toMatchObject({ type: "bath", name: "Bath" });
+    expect(out.find((r) => r.id === "c3")!.type).toBe("closet");
+  });
+  it("leaves a single dwelling alone", () => {
+    const rooms = [R("k1", "kitchen", "Kitchen", 0, 0, 14, 12, "KITCHEN"), R("c", "closet", "Closet", 8, 13, 15, 18)];
+    expect(siblingNames(rooms)).toBe(rooms);
   });
 });

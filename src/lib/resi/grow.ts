@@ -630,8 +630,31 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   // An unfinished basement's future rooms are drawn with dashed lines that do not close, so the furnace or linen closet note grows over the
   // open basement around it. A closet or furnace space bigger than any real one is that basement.
   if (use.some((sd) => sd.type === "basement")) rooms = rooms.map((r) => ((r.type === "utility" || r.type === "closet") && area(r.poly) > 150 ? { ...r, type: "basement" as RoomType, name: "Basement" } : r));
-  rooms = guessLaundry(rooms);
+  rooms = guessLaundry(siblingNames(rooms));
   return { rooms: inferOpenings(rooms), labelled: g.regions.length, missed };
+}
+
+/**
+ * Multi-unit plans repeat (or mirror) one unit, but reading the drawing can miss a label in one copy (an underlined BATH lost to its line).
+ * An unnamed room or closet takes the name of a labelled room in another unit when it has the same size (within two feet each way) and sits
+ * in the same place against its own kitchen, left-right mirrored or not. Only small named spaces are copied (bath, laundry, pantry, mechanical).
+ */
+const SIBLING_TYPES = new Set(["bath", "halfbath", "laundry", "pantry", "utility", "mechanical"]);
+export function siblingNames(rooms: Room[]): Room[] {
+  const kitchens = rooms.filter((r) => r.type === "kitchen" && area(r.poly) >= 70);
+  if (kitchens.length < 2) return rooms;
+  const box = (r: Room) => { const xs = r.poly.map((p) => p.x), ys = r.poly.map((p) => p.y); return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }; };
+  const near = (r: Room) => { const c = centroid(r.poly); return kitchens.map((k) => ({ k, d: Math.hypot(centroid(k.poly).x - c.x, centroid(k.poly).y - c.y) })).sort((a, b) => a.d - b.d)[0]!.k; };
+  const rel = (r: Room) => { const c = centroid(r.poly), k = near(r), kc = centroid(k.poly); return { k, dx: c.x - kc.x, dy: c.y - kc.y }; };
+  const named = rooms.filter((r) => r.src && SIBLING_TYPES.has(r.type)).map((r) => ({ r, b: box(r), p: rel(r), a: area(r.poly) }));
+  if (!named.length) return rooms;
+  return rooms.map((u) => {
+    if (u.src || !(u.type === "closet" || (u.type === "other" && /^room\b/i.test(u.name)))) return u;
+    const b = box(u), a = area(u.poly), p = rel(u);
+    const m = named.find((n) => n.p.k !== p.k && Math.abs((n.b.x1 - n.b.x0) - (b.x1 - b.x0)) <= 1.75 && Math.abs((n.b.y1 - n.b.y0) - (b.y1 - b.y0)) <= 1.75
+      && Math.abs(n.a - a) <= 0.25 * n.a && Math.abs(n.p.dy - p.dy) <= 3 && Math.min(Math.abs(n.p.dx - p.dx), Math.abs(n.p.dx + p.dx)) <= 3);
+    return m ? { ...u, type: m.r.type, name: m.r.name } : u;
+  });
 }
 
 /** Shortest distance between two outlines (feet), corner to edge both ways. */
