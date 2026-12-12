@@ -405,7 +405,7 @@ export function polarDist(a: Polar, b: Polar): { d: number; shift: number; mir: 
   return best;
 }
 
-export type SymbolKind = { r: number; at: Pt[]; look: Polar; boxed: boolean; shape: Shape };
+export type SymbolKind = { r: number; at: Pt[]; look: Polar; boxed: boolean; shape: Shape; ways?: number };
 
 /** What is drawn at a ringed symbol, in units of its radius about its centre, the ring itself left out: stroked lines and solid areas inside it, and the lines that leave it (a wall-mounted device's stub to the wall). */
 export type Shape = { lines: Pt[]; solid: Pt[]; outer: Pt[] };
@@ -462,6 +462,27 @@ function outerPts(geo: Geo, c: Pt, r: number, gap: number): Pt[] {
   }
   return out;
 }
+/**
+ * How many ways the straight lines drawn across a ring run: 0 none, 1 all one way (a duplex's two bars), 2 crossing ways (a grid).
+ * Chords only: lines that run most of the way across, so the ring's own sides, a wire ending at its edge or centre and a line passing behind are left out.
+ */
+export function crossWays(geo: Geo, c: Pt, r: number): number {
+  const angs: number[] = [];
+  for (const s of segsNear(geo.segs)(c.x, c.y, r)) {
+    const dx = s[2] - s[0], dy = s[3] - s[1], L = Math.hypot(dx, dy); if (L < 0.5 * r) continue;
+    const ux = dx / L, uy = dy / L, t = (c.x - s[0]) * ux + (c.y - s[1]) * uy, h = Math.hypot(s[0] + ux * t - c.x, s[1] + uy * t - c.y), R = 0.95 * r;
+    if (h >= R) continue;
+    const half = Math.sqrt(R * R - h * h), inside = Math.min(L, t + half) - Math.max(0, t - half);
+    if (inside < 1.5 * r) continue;
+    // a symbol's own bar stops at the ring; a wall or cabinet line drawn behind runs on past it both ways
+    const atRing = (x: number, y: number) => Math.abs(Math.hypot(x - c.x, y - c.y) - r) < 0.12 * r;
+    if (!atRing(s[0], s[1]) && !atRing(s[2], s[3])) continue;
+    angs.push(((Math.atan2(dy, dx) % Math.PI) + Math.PI) % Math.PI);
+  }
+  if (!angs.length) return 0;
+  const apart = (a: number, b: number) => { const d = Math.abs(a - b) % Math.PI; return Math.min(d, Math.PI - d); };
+  return angs.some((a) => angs.some((b) => apart(a, b) > Math.PI / 3)) ? 2 : 1;
+}
 /** Whether a box is drawn round the circle: four sides, square to each other, each spanning the circle (walls and wires do not close all four). */
 export function boxedAt(geo: Geo, c: Pt, r: number): boolean {
   const sides: { ang: number; d: number }[] = [];
@@ -487,17 +508,17 @@ export function circleKinds(geo: Geo, opt: { skip?: Rect[]; rRange?: [number, nu
     if (opt.skip?.some((s) => cc.x >= s.x && cc.x <= s.x + s.w && cc.y >= s.y && cc.y <= s.y + s.h)) continue;
     const key = `${Math.round(cc.x * 2)},${Math.round(cc.y * 2)}`; if (seen.has(key)) continue; seen.add(key);
     const R = RINGS[RINGS.length - 1]! * cc.r, gap = Math.max(0.08, 0.1 * cc.r), around = localPts(geo, circles, cc, R, gap);
-    const solidPts = fillPts(geo, cc, R, gap), look = polarOf(around, cc, cc.r, solidPts), boxed = boxedAt(geo, cc, cc.r);
+    const solidPts = fillPts(geo, cc, R, gap), look = polarOf(around, cc, cc.r, solidPts), boxed = boxedAt(geo, cc, cc.r), ways = crossWays(geo, cc, cc.r);
     let home: (SymbolKind & { n: number }) | null = null, hd = maxD;
     for (const k of kinds) {
-      if (Math.abs(k.r - cc.r) > 0.08 * k.r + 0.1 || k.boxed !== boxed) continue;
+      if (Math.abs(k.r - cc.r) > 0.08 * k.r + 0.1 || k.boxed !== boxed || k.ways !== ways) continue;
       const d = polarDist(look, k.look).d;
       if (d < hd) { hd = d; home = k; }
     }
     if (home) { home.at.push({ x: cc.x, y: cc.y }); home.n++; }
-    else { const band = Math.max(0.06, 0.15 / cc.r + 0.04); kinds.push({ r: cc.r, at: [{ x: cc.x, y: cc.y }], look, boxed, n: 1, shape: { lines: unitPts(around, cc, cc.r, band), solid: unitPts(solidPts, cc, cc.r, band), outer: unitPts(outerPts(geo, cc, cc.r, gap), cc, cc.r, band, 1, OUT_R) } }); }
+    else { const band = Math.max(0.06, 0.15 / cc.r + 0.04); kinds.push({ r: cc.r, at: [{ x: cc.x, y: cc.y }], look, boxed, ways, n: 1, shape: { lines: unitPts(around, cc, cc.r, band), solid: unitPts(solidPts, cc, cc.r, band), outer: unitPts(outerPts(geo, cc, cc.r, gap), cc, cc.r, band, 1, OUT_R) } }); }
   }
-  return kinds.sort((a, b) => b.n - a.n).map(({ r, at, look, boxed, shape }) => ({ r, at, look, boxed, shape }));
+  return kinds.sort((a, b) => b.n - a.n).map(({ r, at, look, boxed, shape, ways }) => ({ r, at, look, boxed, shape, ways }));
 }
 
 /** The ink joined to the seed points through touching ink (letters standing apart from the drawing are left out). */

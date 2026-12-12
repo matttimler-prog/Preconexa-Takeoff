@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nameKinds, shapeDist, type LegendPic, type Shape, type SymbolKind } from "./rasterlegend";
+import { crossWays, nameKinds, shapeDist, type LegendPic, type Shape, type SymbolKind } from "./rasterlegend";
 
 type Pt = { x: number; y: number };
 const line = (a: Pt, b: Pt, n = 12): Pt[] => Array.from({ length: n + 1 }, (_, i) => ({ x: a.x + ((b.x - a.x) * i) / n, y: a.y + ((b.y - a.y) * i) / n }));
@@ -59,3 +59,23 @@ describe("nameKinds", () => {
     expect(nameKinds([kind(duplex, 3, 10)], [])).toEqual([]);
   });
 });
+
+describe("crossWays", () => {
+  const c = { x: 100, y: 100 }, r = 4;
+  type S = [number, number, number, number];
+  const bar = (y: number): S => [c.x - 9, c.y + y, c.x + Math.sqrt(r * r - y * y), c.y + y]; // a duplex bar: from the stem, stopping at the far side
+  const geo = (segs: S[]) => ({ segs, circles: [{ ...c, r }] });
+  it("reads a duplex's bars as one way", () => {
+    expect(crossWays(geo([bar(-1.25), bar(1.25)]), c, r)).toBe(1);
+  });
+  it("reads a grid as two ways", () => {
+    const cross = (x: number): S => [c.x + x, c.y - Math.sqrt(r * r - x * x), c.x + x, c.y + Math.sqrt(r * r - x * x)];
+    expect(crossWays(geo([bar(-1.25), bar(1.25), cross(-1), cross(1)]), c, r)).toBe(2);
+  });
+  it("leaves out a wall line behind the symbol and a wire ending at its centre", () => {
+    const wall: S = [c.x - 30, c.y + 0.4, c.x + 30, c.y + 0.4], wire: S = [c.x, c.y, c.x, c.y + 20];
+    expect(crossWays(geo([bar(-1.25), bar(1.25), [c.x - 1, c.y - 30, c.x - 1, c.y + 30], wire, wall]), c, r)).toBe(1);
+    expect(crossWays(geo([wire]), c, r)).toBe(0);
+  });
+});
+
