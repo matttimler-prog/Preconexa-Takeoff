@@ -28,8 +28,27 @@ const RULES: { re: RegExp; kinds: Kind[]; u: Starter }[] = [
 /** A fixture schedule tag: one to three letters, a number, maybe a suffix (LF-1, L3E, B8, D6LE, EX-B1 is an exit). */
 const FIXTURE_TAG = /^[A-Z]{1,3}-?\d{1,3}[A-Z]{0,3}$/;
 
+/** A panel schedule's breakers ("Breaker 20A 1-pole") and panelboards ("Panelboard 225A MCB, 42 circuits"), priced by size. */
+function gearPrice(l: string): Starter | null {
+  const b = l.match(/^Breaker (\d+)A (\d)-pole/i);
+  if (b) {
+    const a = +b[1]!, p = +b[2]!;
+    if (p === 1) return { mat: a > 30 ? 25 : 14, hrs: 0.25, note: "1-pole bolt-on breaker" };
+    if (p === 2) return { mat: a > 60 ? 160 : a > 30 ? 70 : 45, hrs: 0.4, note: "2-pole bolt-on breaker" };
+    return { mat: a > 400 ? 4200 : a > 225 ? 1800 : a > 100 ? 650 : a > 60 ? 260 : 150, hrs: a > 225 ? 3 : a > 100 ? 1.5 : 0.6, note: "3-pole breaker" };
+  }
+  const pb = l.match(/^Panelboard\b\s*(\d{2,4})?.*?(\d+) circuits/i);
+  if (pb) {
+    const a = +(pb[1] ?? 225), n = +pb[2]!;
+    if (a >= 800) return { mat: 14000, hrs: 40, note: "switchboard section, set and terminated" };
+    return { mat: (a > 225 ? 2600 : a > 125 ? 1400 : 900) + (n > 42 ? 900 : 0), hrs: (a > 225 ? 14 : 10) + (n > 42 ? 6 : 0), note: "panelboard, set and terminated, breakers priced on their own rows" };
+  }
+  return null;
+}
+
 export function starterPrice(label: string, kind: Kind): Starter | null {
   const l = label.trim();
+  if (kind === "count") { const g = gearPrice(l); if (g) return g; }
   for (const r of RULES) if (r.kinds.includes(kind) && r.re.test(l)) return r.u;
   if (kind === "count" && FIXTURE_TAG.test(l.toUpperCase())) return { mat: 0, hrs: 0.8, note: "fixture install labor; fixture from the lighting quote" };
   return null;

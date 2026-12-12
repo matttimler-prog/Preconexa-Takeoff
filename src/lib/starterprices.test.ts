@@ -21,5 +21,14 @@ describe("starterPrice", () => {
     expect(starterPrice("Duplex receptacle", "length")).toBeNull();
     expect(starterPrice("3/4\" EMT", "length")?.note).toMatch(/EMT/);
   });
+  it("prices breakers and panelboards read from panel schedules", () => {
+    expect(starterPrice("Breaker 20A 1-pole", "count")?.mat).toBe(14);
+    expect(starterPrice("Breaker 30A 2-pole", "count")?.mat).toBe(45);
+    expect(starterPrice("Breaker 250A 3-pole", "count")?.mat).toBe(1800);
+    expect(starterPrice("Panelboard 225A MCB, 42 circuits", "count")?.mat).toBe(1400);
+    expect(starterPrice("Panelboard 2500, 42 circuits", "count")?.note).toMatch(/switchboard/);
+    expect(starterPrice("Panelboard, 30 circuits", "count")?.mat).toBe(1400);
+    expect(starterPrice("Panelboard 100 AMP MLO, 24 circuits", "count")?.mat).toBe(900);
+  });
   it("adds labor at the rate", () => { expect(starterCost({ mat: 6, hrs: 0.35, note: "" }, 85)).toBe(35.75); });
 });
