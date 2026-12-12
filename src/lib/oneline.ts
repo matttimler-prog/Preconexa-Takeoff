@@ -71,3 +71,37 @@ export function readOneLine(boxes: TBox[]): { rows: OneLineRow[]; feeders: (Feed
   rows.sort((a, b) => a.at.y - b.at.y);
   return { rows, feeders };
 }
+
+/**
+ * A run written the way an estimator lists it, conduit first: 2" EMT 3-3/0+#6Grd, (2) 2" EMT w/ (3) 1/0 +#3 Grd in each run,
+ * 3/4" 4#12+Grd, 1" 12#10's+Grd, (4) 3-1/2" PVC w/ (4) 500 AL. Falls back to the one-line callout form (3#3/0 & 1#6 GND IN 2" C.).
+ * A ground written with no size ("+Grd", "+IG") is taken as the size of the smallest other conductor.
+ */
+export function parseRun(text: string): Feeder | null {
+  const t = text.toUpperCase().replace(/[’`]/g, "'").replace(/\s+/g, " ").trim();
+  const lead = /^(?:\((\d+)\)\s*)?(\d+-\d\/\d|\d\/\d|\d{1,2})\s*(?:"|''|'|IN\.?)\s*(EMT|PVC|GRC|RMC|IMC|ENT|CONDUIT|C\b)?/.exec(t);
+  if (!lead) return parseFeeder(text);
+  const sets = Number(lead[1] ?? 1), conduit = lead[2]!;
+  let rest = t.slice(lead[0].length);
+  const SZ = String.raw`(\d\/0|\d{3}|\d{1,2})`;
+  const wires: Wire[] = [];
+  const take = (re: RegExp, f: (m: RegExpExecArray) => Wire | null) => {
+    rest = rest.replace(re, (...a) => { const m = a.slice(0, -2) as unknown as RegExpExecArray; const w = f(m); if (w) wires.push(w); return " "; });
+  };
+  const mat = (s: string | undefined) => (/AL/.test(s ?? "") ? "AL" : "CU") as Wire["material"];
+  const gnd = (s: string | undefined) => /G(RD|ND|ROUND)?\b|EGC/.test(s ?? "");
+  // (3) 1/0, (3) #8, (4) 500 AL
+  take(new RegExp(String.raw`\((\d+)\)\s*#?\s*${SZ}(?!\d)\s*(AL|CU)?\s*(GRD|GND|GROUND|G\b)?`, "g"), (m) => ({ count: +m[1]!, size: m[2]!, material: mat(m[3]), ground: gnd(m[4]) }));
+  // 4#12, 8 #12, 12#10's, 1#6 GND
+  take(new RegExp(String.raw`(\d+)\s*#\s*${SZ}(?!\d)(?:'S)?\s*(AL|CU)?\s*(GRD|GND|GROUND|G\b)?`, "g"), (m) => ({ count: +m[1]!, size: m[2]!, material: mat(m[3]), ground: gnd(m[4]) }));
+  // 3-3/0, 3-500
+  take(new RegExp(String.raw`\b(\d)-(\d\/0|\d{3})\b\s*(AL|CU)?`, "g"), (m) => ({ count: +m[1]!, size: m[2]!, material: mat(m[3]), ground: false }));
+  // #6GRD, #10 Grd: one ground
+  take(new RegExp(String.raw`#\s*${SZ}(?!\d)\s*(AL|CU)?\s*(GRD|GND|GROUND|G\b)`, "g"), (m) => ({ count: 1, size: m[1]!, material: mat(m[2]), ground: true }));
+  if (!wires.length) return null;
+  // + Grd / + IG with no size: one more conductor the size of the smallest
+  const rank = (s: string) => (/\/0/.test(s) ? 100 + +s[0]! : +s >= 100 ? 1000 + +s : -+s);
+  const small = wires.reduce((a, w) => (rank(w.size) < rank(a.size) ? w : a)).size;
+  for (const m of rest.matchAll(/\+\s*(IG|GRD|GND|GROUND)\b/g)) wires.push({ count: 1, size: small, material: "CU", ground: true });
+  return { sets, wires, conduit, text: text.trim() };
+}
