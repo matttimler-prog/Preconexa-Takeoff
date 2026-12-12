@@ -13,16 +13,20 @@ const SIZE = String.raw`(\d\/0|\d{3}(?:\s*KCMIL)?|\d{1,2})`;
 /** Parses one feeder callout. Returns null when the text names no conductors. */
 export function parseFeeder(text: string): Feeder | null {
   const t = text.toUpperCase().replace(/\s+/g, " ");
-  const re = new RegExp(String.raw`(\d+)\s*#\s*${SIZE}\s*(AL|CU|COPPER|ALUMINUM)?[^,&#]*?(GND|GROUND|EGC)?(?=\s*(?:,|&|IN\b|$|#|\d+\s*#))`, "g");
+  // a P, N or G right after the size marks phase, neutral or ground ("3#3/0P+1#3/0N+1#4G")
+  const re = new RegExp(String.raw`(\d+)\s*#\s*${SIZE}\s*([PNG](?![A-Z]))?\s*(AL|CU|COPPER|ALUMINUM)?[^,&#]*?(GND|GROUND|EGC)?(?=\s*(?:,|&|IN\b|$|#|\d+\s*#))`, "g");
   const wires: Wire[] = [];
   for (const m of t.matchAll(re)) {
-    const mat = /AL/.test(m[3] ?? "") ? "AL" : "CU";
-    wires.push({ count: Number(m[1]), size: m[2]!.replace(/\s*KCMIL/, ""), material: mat, ground: !!m[4] });
+    const mat = /AL/.test(m[4] ?? "") ? "AL" : "CU";
+    wires.push({ count: Number(m[1]), size: m[2]!.replace(/\s*KCMIL/, ""), material: mat, ground: !!m[5] || m[3] === "G" });
   }
   if (!wires.length) return null;
+  // a material written once after the bracketed set ("7(3#750+1#750N)4"C AL") covers every wire in it
+  if (/\)\s*(AL|ALUMINUM)\b|\bC\s+AL\b|"\s*C?\s*AL\s*$/.test(t) && !/#[^#]*\b(CU|COPPER)\b/.test(t)) for (const w of wires) w.material = "AL";
   // a material named once ("4#500 AL") covers the set; a ground with no material is copper
-  const sets = Number(/(\d+)\s*SETS?\b/.exec(t)?.[1] ?? 1);
-  const conduit = /IN\s+(\d+(?:-\d\/\d)?|\d\/\d)\s*(?:"|IN\.?)\s*(?:C\b|C\.|CONDUIT|EMT|PVC|RMC|GRC)?/.exec(t)?.[1] ?? null;
+  const sets = Number(/(\d+)\s*SETS?\b/.exec(t)?.[1] ?? /^(\d+)\s*\(/.exec(t)?.[1] ?? 1);
+  const conduit = /IN\s+(\d+(?:-\d\/\d)?|\d\/\d)\s*(?:"|IN\.?)\s*(?:C\b|C\.|CONDUIT|EMT|PVC|RMC|GRC)?/.exec(t)?.[1]
+    ?? /\)\s*(?:AL|CU)?\s*(\d+(?:[- ]\d\/\d)?|\d\/\d)\s*"/.exec(t)?.[1]?.replace(" ", "-") ?? null;
   return { sets, wires, conduit, text: text.trim() };
 }
 
@@ -41,8 +45,11 @@ export function readOneLine(boxes: TBox[]): { rows: OneLineRow[]; feeders: (Feed
   // join a callout broken over two lines ("... 4#500 AL 'XHHW'" / "IN 3-1/2" CONDUIT.")
   const used = new Set<TBox>();
   const feeders: (Feeder & { x: number; y: number })[] = [];
+  // a feeder schedule's conductor column ("3 # 1/0" stacked down a table) is a lookup, not a feeder on the diagram
+  const lone = (b: TBox) => /^\d+\s*#\s*[\d/]+(\s*(KCMIL|\((CU|AL)\)))?$/i.test(b.str.trim());
+  const inTable = (b: TBox) => lone(b) && boxes.filter((c) => c !== b && lone(c) && Math.abs(c.x - b.x) < 3).length >= 3;
   for (const b of boxes) {
-    if (used.has(b) || !/#\s*\d/.test(b.str) || /GROUND$|BUSMANN|CAT\./i.test(b.str.trim())) continue;
+    if (used.has(b) || !/#\s*\d/.test(b.str) || /GROUND$|BUSMANN|CAT\./i.test(b.str.trim()) || /\bINDICATES\b|=/i.test(b.str) || inTable(b)) continue;
     let text = b.str;
     if (!/\bIN\s+\d/i.test(text)) {
       const nx = boxes.find((c) => c !== b && Math.abs(c.x - b.x) < 4 && c.y > b.y && c.y - b.y < 2 * b.h && /^IN\s+\d/i.test(c.str.trim()));

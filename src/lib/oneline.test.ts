@@ -14,6 +14,12 @@ describe("parseFeeder", () => {
     expect(feederText(f)).toBe('2 sets of 3 #1/0 + 1 #3 ground in 2" conduit');
     expect(parseFeeder(`3#3/0 & 1#6 GND IN 2" C.`)!.wires.map((w) => [w.count, w.size, w.ground])).toEqual([[3, "3/0", false], [1, "6", true]]);
   });
+  it("reads a bracketed set count, P/N/G marks, a trailing material and a conduit with no IN", () => {
+    const f = parseFeeder(`7(3#750+1#750N)4"C AL`)!;
+    expect([f.sets, f.conduit, f.wires.map((w) => [w.count, w.size, w.material, w.ground])]).toEqual([7, "4", [[3, "750", "AL", false], [1, "750", "AL", false]]]);
+    const g = parseFeeder(`(3#1/0P+1#6G)CU 2 1/2"C`)!;
+    expect([g.sets, g.conduit, g.wires.map((w) => [w.count, w.size, w.material, w.ground])]).toEqual([1, "2-1/2", [[3, "1/0", "CU", false], [1, "6", "CU", true]]]);
+  });
   it("is null for text with no conductors", () => { expect(parseFeeder("CONNECT ISOLATED GROUND TO GROUND BAR.")).toBeNull(); });
 });
 
@@ -30,5 +36,10 @@ describe("readOneLine", () => {
       ["225A/3P", "PANELBOARD L1", 31.1, true, 0],
       ["200A/3P", "RTU-1", 58, false, 2],
     ]);
+  });
+  it("leaves out a feeder schedule's stacked conductor column and its key notes", () => {
+    const boxes = [b("3 # 1", 100, 10), b("3 # 1/0", 100, 20), b("3 # 2/0", 100, 30), b("3 # 3/0", 100, 40),
+      b("150NG = INDICATES 1 SET OF 4# 3/0 + 1# 4 GROUND CONDUCTOR PER SET.", 300, 60, 200), b(`7(3#750+1#750N)4"C AL`, 500, 100, 80)];
+    expect(readOneLine(boxes).feeders.map((f) => f.sets)).toEqual([7]);
   });
 });
