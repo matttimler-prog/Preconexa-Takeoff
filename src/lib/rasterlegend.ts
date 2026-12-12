@@ -544,7 +544,10 @@ export function nameKinds(kinds: SymbolKind[], legs: LegendPic[], opt: { maxD?: 
   const tries = kinds.map((k) => {
     const ds = legs.map((l) => ({ l, d: shapeDist(k.shape, l.shape).d + (l.boxed !== k.boxed ? 0.3 : 0) })).sort((a, b) => a.d - b.d);
     const near = ds.filter((x) => x.d <= ds[0]!.d + tie).sort((a, b) => a.l.key - b.l.key);
-    return { k, best: near[0]!, alts: ds.filter((x) => x.l !== near[0]!.l).slice(0, 2).map((x) => x.l.key) };
+    const next = ds.find((x) => x.l.key !== near[0]!.l.key);
+    // a looser match still names a kind when nothing else in the legend comes close to it
+    const ok = ds[0]!.d <= maxD || (ds[0]!.d <= maxD * 1.4 && (!next || next.d >= ds[0]!.d + 0.1));
+    return { k, best: near[0]!, ok, alts: ds.filter((x) => x.l !== near[0]!.l).slice(0, 2).map((x) => x.l.key) };
   });
   // the plans' scale against the legend: the size ratio most copies agree on, among good matches
   const votes: { q: number; w: number }[] = [];
@@ -552,7 +555,7 @@ export function nameKinds(kinds: SymbolKind[], legs: LegendPic[], opt: { maxD?: 
   if (!votes.length) return [];
   votes.sort((a, b) => a.q - b.q);
   let acc = 0; const tot = votes.reduce((a, v) => a + v.w, 0), q = votes.find((v) => (acc += v.w) >= tot / 2)!.q;
-  return tries.filter((t) => t.best.d <= maxD && Math.abs(Math.log(t.k.r / t.best.l.r) - q) <= 0.25)
+  return tries.filter((t) => t.ok && Math.abs(Math.log(t.k.r / t.best.l.r) - q) <= 0.25)
     .map((t) => ({ kind: t.k, key: t.best.l.key, d: t.best.d, alts: t.alts }))
     .sort((a, b) => b.kind.at.length - a.kind.at.length);
 }

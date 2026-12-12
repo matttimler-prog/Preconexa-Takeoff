@@ -33,8 +33,11 @@ for (const pg of (pagesS ?? String(lp)).split(",").map(Number)) {
   for (const k of circleKinds(P.geo, { skip: own })) kinds.push({ page: pg, k });
 }
 const pageOf = new Map(kinds.map((x) => [x.k, x.page])), tot = new Map<number, number>();
+const dump: { page: number; name: string; x: number; y: number }[] = [];
 for (const n of nameKinds(kinds.map((x) => x.k), pics)) {
+  for (const a of n.kind.at) dump.push({ page: pageOf.get(n.kind)!, name: shortName(es[n.key]!.desc).slice(0, 24), x: a.x, y: a.y });
   tot.set(n.key, (tot.get(n.key) ?? 0) + n.kind.at.length);
   if (process.env.BT_KINDS) console.log(`  p${pageOf.get(n.kind)} ${String(n.kind.at.length).padStart(3)} r${n.kind.r.toFixed(2)} → ${shortName(es[n.key]!.desc).slice(0, 40)} d${n.d.toFixed(2)} alts ${n.alts.map((a) => shortName(es[a]!.desc).slice(0, 20)).join(" / ")}`);
 }
 for (const [k, n] of [...tot].sort((a, b) => b[1] - a[1])) console.log(`${String(n).padStart(4)}  ${shortName(es[k]!.desc).slice(0, 60)}`);
+if (process.env.BT_DUMP) (await import("node:fs")).writeFileSync(process.env.BT_DUMP, JSON.stringify(dump));

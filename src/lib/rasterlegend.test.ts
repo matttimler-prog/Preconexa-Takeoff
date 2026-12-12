@@ -43,6 +43,17 @@ describe("nameKinds", () => {
     const out = nameKinds([kind(duplex, 3, 40), kind(tailed, 3, 20), kind(duplex, 9, 4)], legs);
     expect(out.map((n) => n.kind.at.length)).toEqual([40, 20]);
   });
+  it("takes a looser match only when no other picture comes close", () => {
+    const wide: Shape = { ...duplex, lines: [...duplex.lines, ...line({ x: -0.5, y: 0 }, { x: 0.5, y: 0 }, 6)] };
+    const d = shapeDist(wide, duplex).d, maxD = d / 1.2;
+    const named = nameKinds([kind(duplex, 3, 30), kind(wide, 3, 6)], legs, { maxD });
+    expect(named.find((n) => n.kind.at.length === 6)?.key).toBe(0);
+    const shifted: Shape = { ...duplex, lines: duplex.lines.map((q) => ({ x: q.x * 1.1, y: q.y })) };
+    const two: LegendPic[] = [{ key: 0, shape: duplex, boxed: false, r: 6 }, { key: 1, shape: shifted, boxed: false, r: 6 }];
+    const d2 = Math.min(shapeDist(wide, duplex).d, shapeDist(wide, shifted).d);
+    expect(Math.abs(shapeDist(wide, duplex).d - shapeDist(wide, shifted).d)).toBeLessThan(0.1);
+    expect(nameKinds([kind(duplex, 3, 30), kind(wide, 3, 6)], two, { maxD: d2 / 1.2 }).find((n) => n.kind.at.length === 6)).toBeUndefined();
+  });
   it("names nothing when no picture fits", () => {
     expect(nameKinds([kind(solidDot, 3, 10)], legs)).toEqual([]);
     expect(nameKinds([kind(duplex, 3, 10)], [])).toEqual([]);
