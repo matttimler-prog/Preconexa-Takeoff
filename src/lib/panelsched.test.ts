@@ -56,4 +56,32 @@ describe("readPanelSchedules", () => {
       [1, 50, 2, "WALKIN COOLER CU"], [2, 20, 1, "PANEL RECEPT."], [4, 20, 1, "EXIT SIGNS"], [5, 60, 3, "RTU-1 (VERIFY SIZE)"], [6, 20, 2, "ICE MACHINE"], [10, 20, 1, "SPARE"],
     ]);
   });
+  it("reads odd and even circuit columns side by side, trip and poles in one cell, a 2-pole cell centred across its rows, and a second section", () => {
+    const head = (y: number) => [
+      b("LOAD DESCRIPTION", 130, y, 100), b("TRIP POLE", 300, y, 50), b("CKT NO.", 400, y, 40), b("CKT NO.", 450, y, 40), b("TRIP POLE", 540, y, 50), b("LOAD DESCRIPTION", 700, y, 100),
+    ];
+    const row = (y: number, n: number, l?: [string, string], r?: [string, string]) => [
+      b(String(n), 415, y, 6), b(String(n + 1), 465, y, 6),
+      ...(l ? [b(l[0], 100, y, 80), b(l[1], 300, y, 50)] : []), ...(r ? [b(r[1], 540, y, 50), b(r[0], 740, y, 60)] : []),
+    ];
+    const boxes = [
+      b("SERVICE: 3 PHASE,4-WIRE", 100, 0, 120), b("VOLTAGE:208Y/120", 100, 12, 100), b("PANEL 'HPA & HLA'", 420, 20, 90),
+      ...head(40),
+      b("SECTION-1 'HPA'", 420, 52, 80),
+      ...row(65, 1, ["CORRIDOR RCPT", "20/1P"], ["LOBBY RCPT", "20/1P(GFCI)"]),
+      ...row(80, 3, undefined, ["SPACE", ""]).filter((x) => x.str !== ""),
+      b("J-BOX FOR SIGN", 100, 87, 80), b("20/2P", 300, 87, 50),
+      ...row(95, 5),
+      b("SECTION-2 'HLA'", 420, 110, 80),
+      ...row(125, 1, ["CORRIDOR LTG", "20/1P"], ["STAIR LTG", "20/1P"]),
+      b("SUBTOTAL VA", 100, 140, 70), b("52", 415, 155, 10),
+    ];
+    const ps = readPanelSchedules(boxes);
+    expect(ps.map((p) => p.name)).toEqual(["HPA", "HLA"]);
+    expect(ps[0]!.circuits.map((c) => [c.ckt, c.trip, c.poles, c.desc])).toEqual([
+      [1, 20, 1, "CORRIDOR RCPT"], [2, 20, 1, "LOBBY RCPT"], [3, 20, 2, "J-BOX FOR SIGN"], [4, null, 0, "SPACE"], [6, null, 0, ""],
+    ]);
+    expect(ps[1]!.circuits.map((c) => [c.ckt, c.trip, c.desc])).toEqual([[1, 20, "CORRIDOR LTG"], [2, 20, "STAIR LTG"]]);
+    expect(ps[0]!.volts).toBe("208Y/120");
+  });
 });

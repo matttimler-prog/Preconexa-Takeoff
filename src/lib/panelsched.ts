@@ -85,8 +85,8 @@ function meta(boxes: TBox[], head: TBox, bottom: number, x0: number, x1: number)
   const near = [...above, ...boxes.filter((b) => b.y > bottom && b.y - bottom < 120 && b.x > x0 && b.x < x1)];
   const nextOn = (k: TBox, pool: TBox[], gap = 200) => pool.filter((b) => same(b, k, k.h * 0.4) && b.x > k.x + k.w - 2 && b.x - (k.x + k.w) < gap).sort((a, b) => a.x - b.x)[0];
   const dist = (a: TBox) => Math.abs(a.x - x0) + (head.y - a.y);
-  let name = "";
-  const tag = above.filter(word(/^(PANEL\s*)?(TAG|DESIGNATION|NAME|MARK):?$/i)).sort((a, b) => dist(a) - dist(b))[0];
+  let name = above.filter((b) => /^PANEL(BOARD)?\s*['"`][^'"`]{1,24}['"`]$/i.test(b.str.trim())).sort((a, b) => dist(a) - dist(b))[0]?.str.trim().replace(/^PANEL(BOARD)?\s*/i, "") ?? "";
+  const tag = name ? undefined : above.filter(word(/^(PANEL\s*)?(TAG|DESIGNATION|NAME|MARK):?$/i)).sort((a, b) => dist(a) - dist(b))[0];
   if (tag) name = nextOn(tag, above)?.str.trim() ?? "";
   if (!name) {
     const title = above.filter((b) => /\bPANEL(BOARD)?\s*(NAME)?\s*([:'"`]|$|\s+[A-Z0-9][A-Z0-9-]{0,9}['"`]?$)/i.test(b.str.trim()) && !/SCHEDULES?\s*$/i.test(b.str.trim()) && b.str.trim().length < 60).sort((a, b) => dist(a) - dist(b))[0];
@@ -94,11 +94,13 @@ function meta(boxes: TBox[], head: TBox, bottom: number, x0: number, x1: number)
     if (title && !name) name = nextOn(title, above)?.str.trim() ?? "";
   }
   const after = (re: RegExp) => { const k = near.find((b) => re.test(b.str.trim())); if (!k) return null; const vs = near.filter((b) => same(b, k, k.h * 0.6) && b.x > k.x && b.x - (k.x + k.w) < 120).sort((a, b) => a.x - b.x); return vs.length ? vs.slice(0, 4).map((v) => v.str.trim()).join(" ").replace(/\s+(BALANCED|TOTAL).*$/i, "") : null; };
+  // "VOLTAGE:208Y/120" written as one cell
+  const inline = (re: RegExp) => { for (const b of near) { const m = b.str.trim().match(re); if (m) return [...m].reverse().find((g) => g !== undefined)!.trim(); } return null; };
   return {
     name: name.replace(/['"`]/g, "").trim() || "?",
-    volts: after(/^VOLT(S|AGE)?:?$/i),
-    mains: after(/^MAINS RATING:?$/i) ?? after(/^(MAIN|MAIN BREAKER|MCB RATING|MLO RATING|BUS RATING):?$/i),
-    mainsType: after(/^MAINS TYPE:?$/i),
+    volts: after(/^VOLT(S|AGE)?:?$/i) ?? inline(/^VOLT(S|AGE)?\s*:\s*(\S.*)$/i),
+    mains: after(/^MAINS RATING:?$/i) ?? after(/^(MAIN|MAIN BREAKER|MCB RATING|MLO RATING|BUS RATING):?$/i) ?? inline(/^(MAIN BUS|MAINS RATING|BUS RATING)\s*(\(A\))?\s*:\s*(\S.*)$/i),
+    mainsType: after(/^MAINS TYPE:?$/i) ?? inline(/^MAINS(\s+TYPE)?\s*:\s*(MLO|MCB|MAIN\s+(LUGS|BREAKER).*)$/i),
   };
 }
 
@@ -150,6 +152,84 @@ export function readPanelSchedules(boxes: TBox[]): PanelSchedule[] {
       { nums: nums(true), trip: tL, pole: pL, descFrom: lLoad.x - 2, descTo: lNotes ? lNotes.x - 4 : pL.x - 60 },
       { nums: nums(false), trip: tR, pole: pR, descFrom: rLoad.x - 2, descTo: rNotes ? rNotes.x - 4 : rLoad.x + 250 },
     ], lLoad.x - 20, (rNotes ?? rLoad).x + 120);
+  }
+  // 3) odd and even circuit numbers side by side in the middle, with the trip and poles in one cell ("20/1P(AFCI)"):
+  // LOAD DESCRIPTION | A B LOAD | TRIP POLE | WIRE | CONDUIT | CKT NO. | CKT NO. | WIRE | CONDUIT | TRIP POLE | A B LOAD | LOAD DESCRIPTION.
+  // A 2- or 3-pole breaker's cell sits centred across the rows it takes.
+  const ckHeads = boxes.flatMap((b) => {
+    const t = b.str.trim();
+    if (/^CKT\.?\s*(NO\.?|#)\s+CKT\.?\s*(NO\.?|#)$/i.test(t)) return [{ ...b, w: b.w / 2 }, { ...b, x: b.x + b.w / 2, w: b.w / 2 }];
+    return /^CKT\.?\s*(NO\.?|#)$/i.test(t) ? [b] : [];
+  }).sort((a, b) => a.y - b.y || a.x - b.x);
+  for (const L of ckHeads) {
+    const R = ckHeads.find((o) => o !== L && same(o, L) && o.x > L.x && o.x - (L.x + L.w) < 60);
+    if (!R || out.some((p) => Math.abs(p.at.y - L.y) < 3 && Math.abs(p.at.x - L.x) < 1)) continue;
+    const line = boxes.filter((b) => Math.abs(cy(b) - cy(L)) < L.h * 1.2 && Math.abs(cx(b) - cx(L)) < 900);
+    const tp = line.filter(word(/^TRIP\s*(\/\s*)?POLES?$/i));
+    const tL = tp.filter((b) => b.x < L.x).sort((a, b) => b.x - a.x)[0], tR = tp.filter((b) => b.x > R.x).sort((a, b) => a.x - b.x)[0];
+    if (!tL || !tR) continue;
+    const dsc = line.filter(word(/^(LOAD\s+)?DESCRIPTION$/i));
+    const dL = dsc.filter((b) => b.x < tL.x).sort((a, b) => b.x - a.x)[0], dR = dsc.filter((b) => b.x > tR.x).sort((a, b) => a.x - b.x)[0];
+    const rowH = L.h * 1.35;
+    // the table's left edge is where its title block starts (SERVICE:, VOLTAGE:), else a little left of the centred heading
+    const edge = boxes.filter((b) => b.y < L.y && L.y - b.y < 150 && /^(SERVICE|VOLTAGE|MOUNTING|TYPE)\s*:/i.test(b.str.trim()) && b.x < tL.x && (!dL || b.x > dL.x - 200));
+    const x0 = edge.length ? Math.min(...edge.map((b) => b.x)) - 4 : dL ? dL.x - 80 : tL.x - 330, x1r = dR ? dR.x + dR.w + 120 : tR.x + tR.w + 330;
+    // ...and its right edge stops short of the next table's title block
+    const nextEdge = boxes.filter((b) => b.y < L.y && L.y - b.y < 150 && /^(SERVICE|VOLTAGE|MOUNTING|TYPE)\s*:/i.test(b.str.trim()) && b.x > tR.x + tR.w);
+    const x1 = Math.min(x1r, ...nextEdge.map((b) => b.x - 4));
+    // the table ends at its subtotal line; numbers under it are loads and amps
+    const stop = Math.min(Infinity, ...boxes.filter((b) => b.y > L.y && b.x >= x0 && b.x < x1 && /^(SUB-?TOTAL|TOTAL\s+(VA|LOAD|CONNECTED))/i.test(b.str.trim())).map((b) => b.y - 2));
+    const nL = column(boxes, L, rowH, (b) => b.y < stop && Math.abs(cx(b) - cx(L)) < Math.max(10, L.w * 0.6));
+    const nR = column(boxes, R, rowH, (b) => b.y < stop && Math.abs(cx(b) - cx(R)) < Math.max(10, R.w * 0.6));
+    if (nL.length < 2 && nR.length < 2) continue;
+    const all = [...nL, ...nR], bottom = Math.max(...all.map((n) => n.y + n.h));
+    const pitch = nL.length > 1 ? (cy(nL[nL.length - 1]!) - cy(nL[0]!)) / (nL.length - 1) : rowH;
+    const side = (nums: TBox[], trip: TBox, descX0: number, descX1: number, top: number, bottom: number): PanelCircuit[] => {
+      if (!nums.length) return [];
+      const inRows = (b: TBox) => b.y > top && b.y < bottom + pitch * 0.6;
+      const cells = boxes.filter((b) => inRows(b) && Math.abs(cx(b) - cx(trip)) < Math.max(45, trip.w) && /^\d{1,4}\s*A?\s*\/\s*[123]\s*P/i.test(b.str.trim()));
+      const rows = nums.map((n) => ({ n, ckt: Number(n.str.trim()), y: cy(n), trip: null as number | null, poles: 0, taken: false, desc: [] as string[], anchor: cy(n) }));
+      for (const c of cells.sort((a, b) => a.y - b.y)) {
+        const m = c.str.trim().match(/^(\d{1,4})\s*A?\s*\/\s*([123])\s*P/i)!;
+        const k = Number(m[2]), y = cy(c);
+        let best = -1, bd = Infinity;
+        for (let i = 0; i + k <= rows.length; i++) { const g = rows.slice(i, i + k); if (g.some((r) => r.taken)) continue; const d = Math.abs(g.reduce((s, r) => s + r.y, 0) / k - y); if (d < bd) { bd = d; best = i; } }
+        if (best < 0 || bd > pitch * 0.7) continue;
+        const g = rows.slice(best, best + k);
+        g.forEach((r) => (r.taken = true));
+        g[0]!.trip = Number(m[1]); g[0]!.poles = k; g[0]!.anchor = y;
+        for (const r of g.slice(1)) r.poles = -1;
+      }
+      const heads = rows.filter((r) => r.poles >= 0);
+      for (const b of boxes.filter((b) => inRows(b) && b.x >= descX0 && b.x + b.w <= descX1 + 2 && /[A-Z]{2}/i.test(b.str) && !/^(SUBTOTAL|INDIVIDUAL|TOTAL|PHASE)\b/i.test(b.str.trim()))) {
+        let r: (typeof rows)[number] | undefined, bd = Infinity;
+        for (const h of heads) { const d = Math.abs(h.anchor - cy(b)); if (d < bd) { bd = d; r = h; } }
+        if (r && bd < pitch * 0.85) r.desc.push(b.str.trim());
+      }
+      return heads.map((r) => {
+        const desc = r.desc.filter((d, i) => r.desc.indexOf(d) === i).join(" ").replace(/\s+/g, " ").trim();
+        return { ckt: r.ckt, desc, trip: r.trip, poles: r.trip ? r.poles : 0, spare: /\bSPARE\b/i.test(desc), space: /\bSPACE\b/i.test(desc) || (!r.trip && !/\bSPARE\b/i.test(desc)), at: { x: cx(r.n), y: r.anchor } };
+      });
+    };
+    const lDesc1 = Math.min(tL.x - 4, ...boxes.filter((b) => same(b, L, L.h * 1.2) && /^LOAD$/i.test(b.str.trim()) && b.x > x0 && b.x < tL.x).map((b) => b.x - 4));
+    const rDesc0 = Math.max(tR.x + tR.w + 4, ...boxes.filter((b) => Math.abs(cy(b) - cy(L)) < L.h * 1.8 && /LOAD$/i.test(b.str.trim()) && !/DESCRIPTION/i.test(b.str) && b.x > tR.x && b.x < (dR ? dR.x : Infinity)).map((b) => b.x + b.w + 4));
+    // a two-section board numbers each section from 1 again, under a "SECTION-2 'HLA'" line
+    const runs = (ns: TBox[]) => ns.reduce<TBox[][]>((acc, n) => { const r = acc[acc.length - 1]; if (r && Number(n.str.trim()) > Number(r[r.length - 1]!.str.trim())) r.push(n); else acc.push([n]); return acc; }, []);
+    const rl = runs(nL), rr = runs(nR), info = meta(boxes, L, bottom, x0, x1);
+    let top = L.y + L.h;
+    for (let i = 0; i < Math.max(rl.length, rr.length); i++) {
+      const a = rl[i] ?? [], b = rr[i] ?? [], ns = [...a, ...b];
+      if (!ns.length) continue;
+      const first = Math.min(...ns.map((n) => n.y)), last = Math.max(...ns.map((n) => n.y + n.h));
+      const label = boxes.filter((t) => /^SECTION\b/i.test(t.str.trim()) && t.y >= top - 2 && t.y < first && t.x >= x0 && t.x < x1).sort((p, q) => q.y - p.y)[0];
+      const t0 = label ? label.y + label.h : top;
+      const circuits = [...side(a, tL, x0, lDesc1, t0, last), ...side(b, tR, rDesc0, x1, t0, last)].sort((p, q) => p.ckt - q.ckt);
+      top = last + 1;
+      if (!circuits.length) continue;
+      const sec = label?.str.match(/['"`]([^'"`]+)['"`]/)?.[1]?.trim();
+      const many = Math.max(rl.length, rr.length) > 1;
+      out.push({ ...info, name: sec ?? (many ? `${info.name} section ${i + 1}` : info.name), circuits, at: { x: L.x, y: i ? first : L.y } });
+    }
   }
   return out;
 }
