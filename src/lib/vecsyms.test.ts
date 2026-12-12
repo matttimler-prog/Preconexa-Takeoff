@@ -33,6 +33,11 @@ describe("receptacleKind", () => {
     expect(receptacleKind(c, [S(-0.7, -20, -0.7, 20), S(0.7, -20, 0.7, 20)], [])).toBe("");
     expect(receptacleKind(c, [...duplex, S(-2.5, -0.4, -0.5, -2.4), S(-0.5, -2.4, 4, 2.1), S(4, 6.2, -2.5, -0.4)], [])).toBe("duplex");
   });
+  it("counts a GFI double duplex as a GFI and a double duplex", () => {
+    const dbl = [...duplex, S(-1.5, 4.2, -1.5, -8.6), S(1.5, 4.2, 1.5, -8.6)];
+    const g = roundSymbols([c, { x: 300, y: 100, r: 4.5 }], [{ str: "G", x: 88, y: 104, w: 5, h: 8 }, { str: "G", x: 288, y: 104, w: 5, h: 8 }], { segs: [...dbl, ...dbl.map(([a, b, d, e]) => [a + 200, b, d + 200, e] as [number, number, number, number])] });
+    expect(g.map((x) => [x.kind, x.pts.length])).toEqual([["gfi", 2], ["double", 2]]);
+  });
   it("names the groups for the takeoff", () => {
     const g = roundSymbols([c, { x: 300, y: 100, r: 4.5 }], [], { segs: [...duplex, ...duplex.map(([a, b, d, e]) => [a + 200, b, d + 200, e] as [number, number, number, number])] });
     expect(g.map(groupName)).toEqual(["Duplex receptacle"]);

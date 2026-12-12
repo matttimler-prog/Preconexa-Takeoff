@@ -151,6 +151,11 @@ export function roundSymbols(circles: Circle[], boxes: TBox[], opt: { minR?: num
     if (kind && legendRow(c.x, c.y, c.r, boxes)) continue;
     const g = groups.get(key) ?? { key, r, label, ...(kind ? { kind } : {}), pts: [] };
     g.pts.push({ x: c.x, y: c.y }); groups.set(key, g);
+    // a GFI double duplex is a GFI and a second receptacle in one two-gang box: it counts in both
+    if (kind === "gfi" && receptacleKind(c, segsNear(c), []) === "double") {
+      const dk = `${r}||double`, d = groups.get(dk) ?? { key: dk, r, label: "", kind: "double" as RecKind, pts: [] };
+      d.pts.push({ x: c.x, y: c.y }); groups.set(dk, d);
+    }
   }
   // triangles on their own, the size of a device symbol and with no words inside, are data rough-ins
   const data = tris.filter((q, i) => !inTri.has(i) && q.side >= 2 * minR && q.side <= 2.5 * maxR
