@@ -60,6 +60,7 @@ import { feederText, perFoot, readOneLine } from "./lib/oneline";
 import { breakerList, readPanelSchedules } from "./lib/panelsched";
 import { isCountable, legendAreas, parseLegend, shortName, type LegendEntry } from "./lib/legendsyms";
 import { findVecSymbol, settleOverlaps, symbolFromCell, type Geo, type VecSymbol } from "./lib/legendvec";
+import { circleKinds, legendPics, nameKinds, type LegendPic, type SymbolKind } from "./lib/rasterlegend";
 import { attachLabels, circuitSummary, panelSpots } from "./lib/devlabels";
 import { proposeRuns } from "./lib/autopipe";
 import { labelText, placeLabels, splitId } from "./lib/idlabels";
@@ -1388,12 +1389,27 @@ export function App() {
     setBusy(false);
   };
   /** A sheet's own drawing as vectors (markups left out), with all its text, level, sideways and slanted. */
-  const pageVec = async (pg: number): Promise<{ geo: Geo; texts: TBox[] }> => {
+  const pageVec = async (pg: number): Promise<{ geo: Geo; texts: TBox[]; images: { x: number; y: number; w: number; h: number }[] }> => {
     const p = await doc!.getPage(pg), vt = p.getViewport({ scale: 1 }).transform as number[];
     const g = extractGeometry((await p.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, vt);
     let texts: TBox[] = []; try { texts = await pageBoxes(pg); } catch { /* no text */ }
     texts = [...texts, ...(sideCache.current.get(pg) ?? []), ...(tiltCache.current.get(pg) ?? [])];
-    return { geo: { segs: g.segs, arcs: g.arcs, circles: g.circles }, texts };
+    return { geo: { segs: g.segs, arcs: g.arcs, circles: g.circles, fills: g.fills }, texts, images: g.images };
+  };
+  /** A legend's pictures, rendered sharp (4 px a point) over the rows' symbol cells only, read into ringed symbols. */
+  const legendPictures = async (pg: number, es: AtkEntry[], texts: TBox[]): Promise<LegendPic[]> => {
+    if (!es.length) return [];
+    const S = 4, x0 = Math.min(...es.map((e) => e.symbol.x)) - 4, y0 = Math.min(...es.map((e) => e.symbol.y)) - 4;
+    const x1 = Math.max(...es.map((e) => e.symbol.x + e.symbol.w)) + 4, y1 = Math.max(...es.map((e) => e.symbol.y + e.symbol.h)) + 4;
+    const W = Math.ceil((x1 - x0) * S), H = Math.ceil((y1 - y0) * S);
+    if (W * H > 24e6) return [];
+    const p = await doc!.getPage(pg), vp = p.getViewport({ scale: S, offsetX: -x0 * S, offsetY: -y0 * S });
+    const c = document.createElement("canvas"); c.width = W; c.height = H;
+    const cx = c.getContext("2d"); if (!cx) return [];
+    cx.fillStyle = "#fff"; cx.fillRect(0, 0, W, H);
+    await p.render({ canvasContext: cx, viewport: vp, annotationMode: pdfjs.AnnotationMode.DISABLE }).promise;
+    const im = cx.getImageData(0, 0, W, H);
+    return legendPics({ w: W, h: H, data: im.data, ch: 4, x0, y0, s: S }, es.map((e) => e.symbol), texts);
   };
   const runAutoTakeoff = async () => {
     if (!doc || !atk) return;
@@ -1406,18 +1422,28 @@ export function App() {
     try {
       // Each ticked symbol: its drawing as vectors where the legend is drawn in lines (exact, any angle), otherwise a picture cut from the legend sheet.
       const tpls = new Map<AtkEntry, Img>(), vecs = new Map<AtkEntry, VecSymbol>();
+      // a legend drawn as a picture: each row's ringed symbol, to name the kinds of symbol the plans repeat
+      const pics: LegendPic[] = [], picOf = new Map<number, AtkEntry>();
       for (const pg of [...new Set(picked.map((e) => e.page))]) {
         let v: Awaited<ReturnType<typeof pageVec>> | null = null; try { v = await pageVec(pg); } catch { /* scan */ }
+        const es = atk.entries.filter((e) => e.page === pg);
+        // a picture legend: most symbol cells sit on a placed image (a scan pasted in, or a sheet saved as tiles)
+        const onImage = v ? es.filter((e) => v!.images.some((im) => e.symbol.x + e.symbol.w / 2 > im.x && e.symbol.x + e.symbol.w / 2 < im.x + im.w && e.symbol.y + e.symbol.h / 2 > im.y && e.symbol.y + e.symbol.h / 2 < im.y + im.h)).length : 0;
+        if (v && onImage >= es.length / 2 && picked.some((x) => x.page === pg && !symbolFromCell(x.symbol, v!.geo, v!.texts))) {
+          try { for (const pc of await legendPictures(pg, es, v.texts)) { const e = es[pc.key]!; pics.push({ ...pc, key: atk.entries.indexOf(e) }); picOf.set(atk.entries.indexOf(e), e); } } catch { /* no canvas */ }
+        }
         // a symbol that is only a code in letters (OC1, SW1) is found by its letters
         const raster = picked.some((x) => x.page === pg && !(v && symbolFromCell(x.symbol, v.geo, v.texts))) ? await renderRaster(pg, true) : null;
         for (const e of picked.filter((x) => x.page === pg)) {
           const vs = v ? symbolFromCell(e.symbol, v.geo, v.texts) : null;
           if (vs) { vecs.set(e, vs); continue; }
+          if (pics.some((pc) => picOf.get(pc.key) === e)) continue;
           if (!raster) continue;
           const tpl = trimTemplate(templateFrom(raster.raster, { x: e.symbol.x * raster.s, y: e.symbol.y * raster.s, w: e.symbol.w * raster.s, h: e.symbol.h * raster.s }));
           if (tpl.w >= 6 && tpl.h >= 6) tpls.set(e, tpl); else notes.push(`${e.name}: symbol too small to match`);
         }
       }
+      const kindsAt: { page: number; k: SymbolKind }[] = [];
       const found = new Map<AtkEntry, { page: number; pts: Pt[] }[]>();
       const devices: { page: number; at: Pt; entry: AtkEntry }[] = [];
       const put = (e: AtkEntry, pg: number, pts: Pt[]) => { if (!pts.length) return; found.set(e, [...(found.get(e) ?? []), { page: pg, pts }]); for (const at of pts) devices.push({ page: pg, at, entry: e }); };
@@ -1428,6 +1454,9 @@ export function App() {
         // a legend on a plan sheet: count the plan, not the legend's own samples
         const own = legendPages.has(pg) ? legendAreas(atk.entries.filter((e) => e.page === pg), boxes) : [];
         say(`Counting symbols on page ${pg} of ${pageCount}…`); await new Promise((r) => setTimeout(r, 15));
+        if (pics.length) {
+          try { const v = await pageVec(pg); for (const k of circleKinds(v.geo, { skip: own })) kindsAt.push({ page: pg, k }); } catch { /* no vectors */ }
+        }
         if (vecs.size) {
           try {
             const v = await pageVec(pg), hits = new Map<AtkEntry, ReturnType<typeof findVecSymbol>>(), sizes = new Map<AtkEntry, number>();
@@ -1442,6 +1471,19 @@ export function App() {
           const ms = findMatchesTpl(r.raster, tpl, { threshold: 0.78, rotations: true, maxMatches: 600 });
           put(e, pg, ms.map((m) => ({ x: (m.x + m.w / 2) / r.s, y: (m.y + m.h / 2) / r.s })).filter((q) => !inOwn(q)));
         }
+      }
+      if (pics.length) {
+        // CAD repeats each symbol exactly, so the kinds are exact counts; only their names are read from the legend's pictures
+        const pageOf = new Map(kindsAt.map((x) => [x.k, x.page])), named = nameKinds(kindsAt.map((x) => x.k), pics);
+        const by = new Map<AtkEntry, number>(), alt = new Map<AtkEntry, Set<string>>();
+        for (const n of named) {
+          const e = picOf.get(n.key); if (!e) continue;
+          by.set(e, (by.get(e) ?? 0) + n.kind.at.length);
+          for (const a of n.alts) { const ae = picOf.get(a); if (ae) alt.set(e, (alt.get(e) ?? new Set()).add(ae.name)); }
+          if (e.sel && !vecs.has(e)) put(e, pageOf.get(n.kind)!, n.kind.at);
+        }
+        if (by.size) notes.push(`The legend is drawn as a picture, so symbols were grouped by their exact drawing on the plans and named by look: ${[...by].map(([e, n]) => `${n} as "${e.name}"${alt.get(e)?.size ? ` (or ${[...alt.get(e)!].slice(0, 2).map((x) => `"${x}"`).join(", ")})` : ""}`).join("; ")}. Check the names on the plan before pricing.`);
+        else notes.push("The legend is drawn as a picture and no plan symbols could be matched to it; use Auto count on one symbol instead.");
       }
       const rows: AtkResult["rows"] = [];
       const keep = new Set<AtkEntry>();

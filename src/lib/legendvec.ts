@@ -6,7 +6,7 @@ type Pt = { x: number; y: number };
 /** The parts of a drawn symbol, in the symbol's own frame (origin at its anchor). */
 type Part = { k: "seg"; a: Pt; b: Pt; w: number } | { k: "arc"; a: Pt; b: Pt; w: number } | { k: "circ"; c: Pt; r: number; w: number } | { k: "text"; c: Pt; str: string; w: number } | { k: "wig"; c: Pt; w: number };
 export type VecSymbol = { anchor: { k: "circ"; r: number } | { k: "text"; str: string; h?: number } | { k: "seg" | "arc"; len: number; ang: number }; parts: Part[]; size: number; weight: number; box?: { x0: number; y0: number; x1: number; y1: number }; ink?: number; inkN?: number };
-export type Geo = { segs: Seg[]; arcs?: Seg[]; circles: Circle[] };
+export type Geo = { segs: Seg[]; arcs?: Seg[]; circles: Circle[]; fills?: Pt[][] };
 export type VecHit = { x: number; y: number; score: number; weight: number };
 
 const len = (s: Seg) => Math.hypot(s[2] - s[0], s[3] - s[1]);

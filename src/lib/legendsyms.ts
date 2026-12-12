@@ -34,9 +34,11 @@ export function parseLegend(boxes: TBox[]): LegendEntry[] {
     const side = boxes.filter((b) => b !== dh && b.x > dh.x + dh.w + 4 && Math.abs(b.y - sh.y) < 8 && /^[A-Z][A-Z .&/()-]{2,20}$/.test(b.str.trim())).map((b) => b.x);
     const right = Math.min(other.length ? Math.min(...other) - 4 : Infinity, side.length ? Math.min(...side) - 4 : Infinity);
     const left = sh.x - 28, top = sh.y + sh.h;
+    // the DESCRIPTION heading sits over its column, so words of this legend start before its right end (a drawing index to the right does not)
+    const startMax = Math.min(right, dh.x + dh.w + 10);
     // The DESCRIPTION heading is centred over the column, so the real left edge of the words is the most common start of longer text runs.
     const starts = new Map<number, number>();
-    for (const b of boxes) if (b.x > sh.x + 20 && b.x < right && b.y > top && b.str.trim().length > 6) { const k = Math.round(b.x / 2) * 2; starts.set(k, (starts.get(k) ?? 0) + 1); }
+    for (const b of boxes) if (b.x > sh.x + 20 && b.x < startMax && b.y > top && b.str.trim().length > 6) { const k = Math.round(b.x / 2) * 2; starts.set(k, (starts.get(k) ?? 0) + 1); }
     const mode = [...starts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
     const descX = (mode ? mode[0] : dh.x) - 4;
     // A heading further down (another legend section) ends this column's rows.
@@ -45,13 +47,23 @@ export function parseLegend(boxes: TBox[]): LegendEntry[] {
       ...symHeads.filter((o) => o !== sh && o.y > sh.y + 10 && Math.abs(o.x - sh.x) < 30).map((o) => o.y - 1));
     // Ratings printed inside the symbol (400AF/350AT, 60/40, 120V) are part of the drawing, not the words.
     const desc = boxes.filter((b) => b.x >= descX && b.x < right && b.y >= top - 1 && b.y < stop && b.str.trim() && !/^[\d./()-]*\d[\dA-Z./()-]*$/.test(b.str.trim()));
-    const all = linesOf(desc), hs = all.map((l) => l.h).sort((a, b) => a - b), medH = hs[hs.length >> 1] ?? 0;
+    // A line belongs to this legend when it starts under the DESCRIPTION column; it ends at a wide gap (the next table on the sheet).
+    const all = linesOf(desc).filter((l) => l.boxes[0]!.x < startMax).map((l) => {
+      let n = 1;
+      while (n < l.boxes.length && l.boxes[n]!.x - (l.boxes[n - 1]!.x + l.boxes[n - 1]!.w) < Math.max(l.h * 4, 20)) n++;
+      if (n === l.boxes.length) return l;
+      const bx = l.boxes.slice(0, n);
+      return { boxes: bx, top: Math.min(...bx.map((b) => b.y)), bottom: Math.max(...bx.map((b) => b.y + b.h)), h: Math.max(...bx.map((b) => b.h)), text: bx.map((b) => b.str.trim()).filter(Boolean).join(" ") };
+    }), hs = all.map((l) => l.h).sort((a, b) => a - b), medH = hs[hs.length >> 1] ?? 0;
     // A title in much bigger letters (RECEPTACLES above a stacked table) is not a row.
     const lines = all.filter((l) => !(l.h > medH * 1.5));
     const groups: Line[][] = [];
     for (const l of lines) {
       const g = groups[groups.length - 1], prev = g?.[g.length - 1];
-      if (g && prev && l.top - prev.bottom <= Math.max(l.h, prev.h) * 0.55) g.push(l); else groups.push([l]);
+      // a line that opens with the same words as its row's first line ("NEMA 5-20R DUPLEX…" twice) starts the next row, however close
+      const lead = (x: Line) => x.text.toUpperCase().split(/\s+/).slice(0, 3).join(" ");
+      const repeats = !!g && lead(l).length >= 8 && lead(l) === lead(g[0]!);
+      if (g && prev && !repeats && l.top - prev.bottom <= Math.max(l.h, prev.h) * 0.55) g.push(l); else groups.push([l]);
     }
     groups.forEach((g, gi) => {
       const t = g[0]!.top, b = g[g.length - 1]!.bottom, prev = groups[gi - 1], next = groups[gi + 1];
@@ -101,7 +113,10 @@ export function parseTitledLegend(boxes: TBox[]): LegendEntry[] {
     const groups: Line[][] = [];
     for (const l of lines) {
       const g = groups[groups.length - 1], prev = g?.[g.length - 1];
-      if (g && prev && l.top - prev.bottom <= Math.max(l.h, prev.h) * 0.55) g.push(l); else groups.push([l]);
+      // a line that opens with the same words as its row's first line ("NEMA 5-20R DUPLEX…" twice) starts the next row, however close
+      const lead = (x: Line) => x.text.toUpperCase().split(/\s+/).slice(0, 3).join(" ");
+      const repeats = !!g && lead(l).length >= 8 && lead(l) === lead(g[0]!);
+      if (g && prev && !repeats && l.top - prev.bottom <= Math.max(l.h, prev.h) * 0.55) g.push(l); else groups.push([l]);
     }
     if (groups.length < 3) return;
     const left = Math.min(hd.x - H, descX - 6 * H);
