@@ -603,10 +603,13 @@ const LETTER_WORDS: Record<string, RegExp> = { J: /\bjunction\b|\bj-?box\b/i, T:
  */
 export function letterKinds(kinds: SymbolKind[], boxesOf: (k: SymbolKind) => TBox[], descs: { key: number; desc: string }[]): { kind: SymbolKind; key: number; letter: string }[] {
   const out: { kind: SymbolKind; key: number; letter: string }[] = [];
+  // the plan's usual device size, by copies: a grid bubble (a column line's letter in a big circle) is far bigger
+  const rs = kinds.flatMap((k) => k.at.map(() => k.r)).sort((a, b) => a - b), usual = rs[Math.floor(rs.length / 2)] ?? 0;
   for (const k of kinds) {
+    if (usual && k.r > 2.2 * usual) continue;
     const bs = boxesOf(k), tally = new Map<string, number>();
     for (const a of k.at) {
-      const b = bs.find((t) => /^[A-Z]$/.test(t.str.trim()) && t.h < 1.8 * k.r && Math.hypot(t.x + t.w / 2 - a.x, t.y + t.h / 2 - a.y) < 0.6 * k.r);
+      const b = bs.find((t) => /^[A-Z]$/.test(t.str.trim()) && t.h < 2.6 * k.r && Math.hypot(t.x + t.w / 2 - a.x, t.y + t.h / 2 - a.y) < 0.7 * k.r);
       if (b) tally.set(b.str.trim(), (tally.get(b.str.trim()) ?? 0) + 1);
     }
     const [letter, n] = [...tally].sort((x, y) => y[1] - x[1])[0] ?? ["", 0];

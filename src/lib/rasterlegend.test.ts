@@ -91,6 +91,8 @@ describe("letterKinds", () => {
     expect(letterKinds([k], () => k.at.map((a) => tb("J", a.x + 10, a.y)), descs)).toEqual([]);
     expect(letterKinds([k], () => [tb("J", k.at[0]!.x, k.at[0]!.y)], descs)).toEqual([]);
     expect(letterKinds([k], () => k.at.map((a) => tb("T", a.x, a.y)), descs)).toEqual([]);
+    const bubble = kind(duplex, 14, 2), small = kind(duplex, 4, 20);
+    expect(letterKinds([small, bubble], (x) => x.at.map((a) => tb(x === bubble ? "J" : "", a.x, a.y)), descs)).toEqual([]);
   });
 });
 

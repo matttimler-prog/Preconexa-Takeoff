@@ -8,13 +8,14 @@ import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { extractGeometry, type OpList, type OpsTable } from "../../src/lib/pdfgeom";
 import { legendAreas, parseLegend, shortName } from "../../src/lib/legendsyms";
 import { circleKinds, legendPics, letterKinds, nameKinds, type Gray, type SymbolKind } from "../../src/lib/rasterlegend";
-import { textBoxes, type TextItem } from "../../src/lib/textboxes";
+import { sideTextBoxes, textBoxes, tiltedTextBoxes, type TextItem } from "../../src/lib/textboxes";
 const [f, lpS, pagesS] = process.argv.slice(2);
 const doc = await pdfjs.getDocument({ data: new Uint8Array(readFileSync(f!)), isEvalSupported: false, useSystemFonts: false, verbosity: 0 }).promise;
 async function load(pg: number) {
   const p = await doc.getPage(pg), vt = p.getViewport({ scale: 1 }).transform as number[];
   const geo = extractGeometry((await p.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, vt);
-  return { geo, boxes: textBoxes((await p.getTextContent()).items as TextItem[], vt) };
+  const items = (await p.getTextContent()).items as TextItem[];
+  return { geo, boxes: textBoxes(items, vt), turned: [...sideTextBoxes(items, vt), ...tiltedTextBoxes(items, vt)] };
 }
 const lp = Number(lpS), L = await load(lp), es = parseLegend(L.boxes);
 const onImage = es.filter((e) => L.geo.images.some((im) => e.symbol.x + e.symbol.w / 2 > im.x && e.symbol.x + e.symbol.w / 2 < im.x + im.w && e.symbol.y + e.symbol.h / 2 > im.y && e.symbol.y + e.symbol.h / 2 < im.y + im.h)).length;
@@ -34,7 +35,7 @@ for (const pg of (pagesS ?? String(lp)).split(",").map(Number)) {
 }
 const pageOf = new Map(kinds.map((x) => [x.k, x.page])), tot = new Map<number, number>();
 const boxesBy = new Map<number, Awaited<ReturnType<typeof load>>["boxes"]>();
-for (const pg of new Set(kinds.map((x) => x.page))) boxesBy.set(pg, (await load(pg)).boxes);
+for (const pg of new Set(kinds.map((x) => x.page))) { const P = await load(pg); boxesBy.set(pg, [...P.boxes, ...P.turned]); }
 const lettered = letterKinds(kinds.map((x) => x.k), (k) => boxesBy.get(pageOf.get(k)!) ?? [], es.map((e, key) => ({ key, desc: e.desc })));
 for (const l of lettered) { tot.set(l.key, (tot.get(l.key) ?? 0) + l.kind.at.length); if (process.env.BT_KINDS) console.log(`  p${pageOf.get(l.kind)} ${String(l.kind.at.length).padStart(3)} letter ${l.letter} → ${shortName(es[l.key]!.desc).slice(0, 40)}`); }
 const byLetter = new Set(lettered.map((l) => l.kind));

@@ -1480,7 +1480,7 @@ export function App() {
       if (pics.length) {
         // CAD repeats each symbol exactly, so the kinds are exact counts; only their names are read from the legend's pictures
         const pageOf = new Map(kindsAt.map((x) => [x.k, x.page])), boxesAt = new Map<number, TBox[]>();
-        for (const pg of new Set(kindsAt.map((x) => x.page))) boxesAt.set(pg, await pageBoxes(pg).catch(() => [] as TBox[]));
+        for (const pg of new Set(kindsAt.map((x) => x.page))) boxesAt.set(pg, [...await pageBoxes(pg).catch(() => [] as TBox[]), ...(sideCache.current.get(pg) ?? []), ...(tiltCache.current.get(pg) ?? [])]);
         // a ring with a letter written in it (J, T) is named by the letter: the legend's picture of it can't be matched by look
         const lettered = letterKinds(kindsAt.map((x) => x.k), (k) => boxesAt.get(pageOf.get(k)!) ?? [], atk.entries.map((e, key) => ({ key, desc: e.desc })));
         const byLetter = new Set(lettered.map((l) => l.kind)), named = nameKinds(kindsAt.map((x) => x.k).filter((k) => !byLetter.has(k)), pics);
