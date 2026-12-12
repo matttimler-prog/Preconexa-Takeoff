@@ -60,6 +60,7 @@ import { feederText, perFoot, readOneLine } from "./lib/oneline";
 import { breakerList, readPanelSchedules } from "./lib/panelsched";
 import { isCountable, legendAreas, parseLegend, shortName, type LegendEntry } from "./lib/legendsyms";
 import { findVecSymbol, settleOverlaps, symbolFromCell, type Geo, type VecSymbol } from "./lib/legendvec";
+import { untaggedCopies } from "./lib/tagblocks";
 import { circleKinds, legendPics, nameKinds, type LegendPic, type SymbolKind } from "./lib/rasterlegend";
 import { attachLabels, circuitSummary, panelSpots } from "./lib/devlabels";
 import { proposeRuns } from "./lib/autopipe";
@@ -1208,7 +1209,7 @@ export function App() {
       if (a === null) { setBusy(false); return; }
       const tags = [...new Set(a.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean))];
       if (!tags.length) { setBusy(false); return; }
-      const found = new Map<string, { page: number; pts: Pt[] }[]>(); let skippedSheets = 0, anyText = false; const leftOut = { listed: 0, bubbled: 0 };
+      const found = new Map<string, { page: number; pts: Pt[] }[]>(); let skippedSheets = 0, anyText = false; const leftOut = { listed: 0, bubbled: 0, bare: 0 };
       for (let pg = 1; pg <= pageCount; pg++) {
         let boxes: TBox[] = []; try { boxes = await pageBoxes(pg); } catch { continue; }
         if (boxes.length) anyText = true;
@@ -1218,7 +1219,10 @@ export function App() {
         if (!all.some((b) => want.has(b.str.trim().toUpperCase()))) continue;
         // render the sheet so tags inside keynote bubbles can be told apart from fixture tags
         let rs: { raster: Raster; s: number } | undefined; try { rs = await renderRaster(pg, true); } catch { /* count from text alone */ }
-        for (const c of countTags(all, tags, rs?.raster, rs?.s ?? 1)) {
+        const counted = countTags(all, tags, rs?.raster, rs?.s ?? 1);
+        // fixtures drawn the same as a tagged one but left without a tag of their own (one tag for a run of fixtures)
+        try { const bare = untaggedCopies((await pageVec(pg)).geo.segs, counted); for (const c of counted) { const b = bare.get(c.tag); if (b) { c.pts.push(...b); leftOut.bare += b.length; } } } catch { /* text count alone */ }
+        for (const c of counted) {
           leftOut.listed += c.listed; leftOut.bubbled += c.bubbled;
           if (c.pts.length) found.set(c.tag, [...(found.get(c.tag) ?? []), { page: pg, pts: c.pts }]);
         }
@@ -1236,7 +1240,8 @@ export function App() {
       });
       const sum = tags.map((k) => `${k} ${(found.get(k) ?? []).reduce((n, h) => n + h.pts.length, 0)}`).join(", ");
       const extra = [leftOut.bubbled ? `${leftOut.bubbled} keynote bubble${leftOut.bubbled > 1 ? "s" : ""}` : "", leftOut.listed ? `${leftOut.listed} list entr${leftOut.listed > 1 ? "ies" : "y"}` : ""].filter(Boolean).join(" and ");
-      say(`Counted from text: ${sum}. Legend and schedule sheets were skipped (${skippedSheets})${extra ? `, and ${extra} with the same names were left out` : ""}. Check the marks: a tag that is also used for something else will be counted too.`);
+      const bareNote = leftOut.bare ? ` ${leftOut.bare} fixture${leftOut.bare > 1 ? "s" : ""} drawn the same as a tagged one but with no tag of ${leftOut.bare > 1 ? "their" : "its"} own ${leftOut.bare > 1 ? "were" : "was"} counted with that tag.` : "";
+      say(`Counted from text: ${sum}. Legend and schedule sheets were skipped (${skippedSheets})${extra ? `, and ${extra} with the same names were left out` : ""}.${bareNote} Check the marks: a tag that is also used for something else will be counted too.`);
     } catch { say("Couldn't read the sheet text."); }
     setBusy(false);
   };

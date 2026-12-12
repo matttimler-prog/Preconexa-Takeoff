@@ -8,6 +8,8 @@ import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { sideTextBoxes, textBoxes, tiltedTextBoxes, type TBox, type TextItem } from "../../src/lib/textboxes";
 import { guessTags } from "../../src/lib/textauto";
 import { countTags, discoverTags, inBubble, ringInk } from "../../src/lib/tagcount";
+import { untaggedCopies } from "../../src/lib/tagblocks";
+import { extractGeometry, type OpList, type OpsTable } from "../../src/lib/pdfgeom";
 
 async function boxesOf(file: string, pg = 1) {
   const doc = await pdfjs.getDocument({ data: new Uint8Array(readFileSync(file)), isEvalSupported: false, useSystemFonts: false, verbosity: 0 }).promise;
@@ -32,6 +34,13 @@ console.log("schedule tags:", tags.join(" ") || "(none)"); console.log("discover
 if (!tags.length) tags = process.env.BT_DISC ? disc : Object.keys(truth);
 const dpi = Number(process.env.BT_DPI ?? 144), img = raster(plan!, pg, dpi);
 const r = countTags(all, tags, img, dpi / 72);
+if (!process.env.BT_NOBARE) {
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(readFileSync(plan!)), isEvalSupported: false, useSystemFonts: false, verbosity: 0 }).promise;
+  const pp = await doc.getPage(pg);
+  const geo = extractGeometry((await pp.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, pp.getViewport({ scale: 1 }).transform as number[]);
+  const bare = untaggedCopies(geo.segs, r);
+  for (const c of r) { const b = bare.get(c.tag); if (b) { console.log(`  + ${b.length} bare ${c.tag}`, b.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join(" ")); c.pts.push(...b); } }
+}
 let ok = 0, n = 0, off = 0;
 for (const c of r) {
   const got = c.pts.length, t = truth[c.tag];
