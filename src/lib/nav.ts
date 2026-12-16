@@ -46,11 +46,7 @@ export type Command =
   | "page:next" | "page:prev" | "page:first" | "page:last"
   | "zoom:in" | "zoom:out" | "zoom:fit" | "wheel:toggle"
   | "undo" | "redo" | "delete" | "finish" | "cancel" | "backspace-point" | "snap:toggle" | "duplicate" | "lock:toggle" | "array" | "palette"
-<<<<<<< HEAD
-  | "copy:pages" | "doc:extract" | "doc:delete" | "doc:rotate" | "doc:merge" | "doc:stamp" | "compare:open" | "compare:close" | "copy" | "cut" | "paste" | "select:all" | "group" | "ungroup" | "search" | "save" | "export:pdf" | "export:pdflayers" | "autotags" | "roundsyms" | "oneline" | "panels" | "idlabels" | "autotakeoff" | "resi" | "import:annots" | "export:preconexa" | "export:preconexa-file" | "ocr:page";
-=======
-  | "copy:pages" | "doc:extract" | "doc:delete" | "doc:rotate" | "doc:merge" | "doc:stamp" | "compare:open" | "compare:close" | "copy" | "cut" | "paste" | "select:all" | "group" | "ungroup" | "search" | "save" | "export:pdf" | "export:pdflayers" | "autotags" | "idlabels" | "autotakeoff" | "resi" | "import:annots" | "export:preconexa" | "export:preconexa-file" | "ocr:page" | "tab:next" | "tab:prev";
->>>>>>> 4e5fbc6 (Tabs for several open prints, drag-and-drop and picture import, colored sheet overlay)
+  | "copy:pages" | "doc:extract" | "doc:delete" | "doc:rotate" | "doc:merge" | "doc:stamp" | "compare:open" | "compare:close" | "copy" | "cut" | "paste" | "select:all" | "group" | "ungroup" | "search" | "save" | "export:pdf" | "export:pdflayers" | "autotags" | "roundsyms" | "oneline" | "panels" | "idlabels" | "autotakeoff" | "resi" | "import:annots" | "export:preconexa" | "export:preconexa-file" | "ocr:page" | "tab:next" | "tab:prev";
 
 export type KeyEvt = { key: string; code?: string; shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean };
 
