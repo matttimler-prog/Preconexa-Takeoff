@@ -44,6 +44,8 @@ describe("hotkeys", () => {
     expect(commandForKey(key("V", { shiftKey: true }))).toBe("tool:pan");
     expect(commandForKey(key("w"))).toBe("wheel:toggle");
     expect(commandForKey(key("ArrowRight", { ctrlKey: true }))).toBe("page:next");
+    expect(commandForKey(key("ArrowRight", { ctrlKey: true, altKey: true }))).toBe("tab:next");
+    expect(commandForKey(key("ArrowLeft", { ctrlKey: true, altKey: true }))).toBe("tab:prev");
     expect(commandForKey(key("ArrowLeft", { ctrlKey: true }))).toBe("page:prev");
     expect(commandForKey(key("Home"))).toBe("page:first");
     expect(commandForKey(key("z", { ctrlKey: true }))).toBe("undo");

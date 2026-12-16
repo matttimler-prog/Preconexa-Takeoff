@@ -77,6 +77,7 @@ import type { SortKey } from "./lib/markuplist";
 import { spaceReport, spacesCsv } from "./lib/spaces";
 import { legendRows, legendSize } from "./lib/legend";
 import { parsePages } from "./lib/pagesel";
+import { tintInk, tintMatrix } from "./lib/imagepdf";
 import { History, newHistory, push, redo as redoH, undo as undoH, canRedo, canUndo } from "./lib/history";
 import { Measurement, Takeoff, UNITS, MAX_LAYER_DEPTH, layerDepth, layerDescendants, layerItems, layerTree, layerVisible, nextSeq, deleteLayer, ensureLayer, costKey, extended, measureLabel, quantity, scaleFor, setScale, shapeOf, summarize, summaryCsv, toCsv } from "./lib/takeoff";
 import { ToolChest, ToolPreset, addTool, defaultChest, newId } from "./lib/toolchest";
@@ -138,6 +139,15 @@ function CostInput({ value, onCommit }: { value: number | undefined; onCommit: (
   return <input style={{ width: 62 }} inputMode="decimal" placeholder="$" value={s} onChange={(e) => setS(e.target.value)}
     onBlur={() => { const n = Number(s); onCommit(s.trim() === "" || !isFinite(n) || n < 0 ? null : n); }} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />;
 }
+
+type OverlayColor = "red" | "blue" | "green" | "orange" | "purple" | "orig";
+export const OVERLAY_RGB: Record<Exclude<OverlayColor, "orig">, [number, number, number]> = { red: [225, 29, 72], blue: [37, 99, 235], green: [22, 163, 74], orange: [234, 120, 8], purple: [124, 58, 237] };
+/** A second sheet drawn over the current one (Bluebeam's Overlay Pages): its color, how strong, how it blends, and where it sits. */
+type Overlay = { doc: pdfjs.PDFDocumentProxy; name: string; off: number; op: number; dx: number; dy: number; sc: number; color: OverlayColor; base: OverlayColor; blend: "multiply" | "normal"; vis: boolean };
+/** A print open in a tab: its document, takeoff history, and where you were on it. */
+type TabSnap = { key: string; name: string; size: number; doc: pdfjs.PDFDocumentProxy; bytes: Uint8Array | null; hist: History<Takeoff>; activeLayer: string; titleBlock: TitleBlock | null; jobLink: JobLink | null; page: number; zoom: number; hideNative: boolean; annotsImported: boolean };
+const isPdfFile = (f: File) => f.type === "application/pdf" || /\.pdf$/i.test(f.name);
+const isImageFile = (f: File) => /^image\/(png|jpe?g|webp|gif|bmp)$/.test(f.type) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name);
 
 export function App() {
   const [doc, setDoc] = useState<pdfjs.PDFDocumentProxy | null>(null);
@@ -209,7 +219,11 @@ export function App() {
   const imgAt = useRef<Pt | null>(null);
   const imgDef = useRef<ToolDef | null>(null);
   const countLabel = useRef<string | null>(null);
-  const [cmp, setCmp] = useState<{ doc: pdfjs.PDFDocumentProxy; name: string; off: number; op: number; dx: number; dy: number } | null>(null);
+  const [cmp, setCmp] = useState<Overlay | null>(null);
+  const [tabs, setTabs] = useState<{ key: string; name: string; size: number }[]>([]);
+  /** Everything about a print that is open in another tab (the active one lives in the state above). */
+  const tabStore = useRef(new Map<string, TabSnap>());
+  const [dropOn, setDropOn] = useState(false);
   const cmpCanvas = useRef<HTMLCanvasElement>(null);
   const cmpIn = useRef<HTMLInputElement>(null);
   const mergeIn = useRef<HTMLInputElement>(null);
@@ -223,6 +237,9 @@ export function App() {
 
   const t = hist.present;
   tRef.current = t;
+  /** What's on screen right now, kept fresh each render so a tab can be put away from inside an async open. */
+  const live = useRef<TabSnap | null>(null);
+  live.current = doc && fileKey ? { key: fileKey, name: fileName, size: fileSize, doc, bytes: pdfBytes.current, hist, activeLayer, titleBlock, jobLink, page, zoom, hideNative, annotsImported } : null;
   const selected = selIds.length ? selIds[selIds.length - 1] : null;
   /** Select one markup (and everything grouped with it), or clear. */
   const setSelected = (id: string | null) => {
@@ -261,11 +278,46 @@ export function App() {
     }
     await openBytes(f.name, f.size, buf, over);
   };
-  /** Open a print from its bytes. `over` replaces whatever takeoff was saved for it (a reopen from Preconexa). */
+  /** Put the print on screen into its tab (and save its takeoff now) so another one can take its place. */
+  const stashTab = () => {
+    const c = live.current; if (!c) return;
+    tabStore.current.set(c.key, c);
+    store.set(c.key, c.hist.present);
+    void saveTakeoff({ key: c.key, name: c.name, size: c.size, savedAt: new Date().toISOString(), items: itemCount(c.hist.present), titleBlock: c.titleBlock, job: c.jobLink, takeoff: c.hist.present });
+  };
+  const restoreTab = (sn: TabSnap) => {
+    pdfBytes.current = sn.bytes; boxCache.current.clear(); sideCache.current.clear(); tiltCache.current.clear(); geoCache.current.clear();
+    loaded.current = false; // putting a tab back isn't a change; the first save waits for a real edit
+    setHits([]); setSearched(""); setDetect(null); setCmp(null); setDraft([]); setSelIds([]); needFit.current = false;
+    setHist(sn.hist); setActiveLayer(sn.activeLayer); setTitleBlock(sn.titleBlock); setJobLink(sn.jobLink);
+    setHideNative(sn.hideNative); setAnnotsImported(sn.annotsImported); setFileName(sn.name); setFileSize(sn.size); setFileKey(sn.key);
+    setDoc(sn.doc); setPage(sn.page); setZoom(sn.zoom);
+  };
+  const switchTab = (key: string) => {
+    if (key === fileKey) return;
+    const sn = tabStore.current.get(key); if (!sn) return;
+    stashTab(); restoreTab(sn);
+  };
+  const closeTab = (key: string) => {
+    const list = tabs, i = list.findIndex((x) => x.key === key), rest = list.filter((x) => x.key !== key);
+    setTabs(rest);
+    if (key !== fileKey) { tabStore.current.delete(key); return; }
+    store.set(fileKey, t);
+    void saveTakeoff({ key: fileKey, name: fileName, size: fileSize, savedAt: new Date().toISOString(), items: itemCount(t), titleBlock, job: jobLink, takeoff: t });
+    tabStore.current.delete(key);
+    const next = rest[Math.min(Math.max(i, 0), rest.length - 1)], sn = next ? tabStore.current.get(next.key) : null;
+    if (sn) { restoreTab(sn); return; }
+    setDoc(null); setFileName(""); setFileKey(""); setTitleBlock(null); setJobLink(null); setCmp(null); setDraft([]); setSelIds([]);
+  };
+  /** Open a print from its bytes. `over` replaces whatever takeoff was saved for it (a reopen from Preconexa). Each print gets its own tab. */
   const openBytes = async (name: string, size: number, buf: ArrayBuffer, over: { takeoff: Takeoff; job: JobLink | null } | null = null) => {
-    pdfBytes.current = new Uint8Array(buf.slice(0)); boxCache.current.clear(); sideCache.current.clear(); tiltCache.current.clear(); setHits([]); setSearched("");
-    const d = await pdfjs.getDocument({ data: buf }).promise;
     const key = keyFor(name, size);
+    if (key === live.current?.key && !over) { say(`${name} is already open.`); return; }
+    const known = tabStore.current.get(key);
+    if (known && !over) { stashTab(); restoreTab(known); return; }
+    stashTab();
+    pdfBytes.current = new Uint8Array(buf.slice(0)); boxCache.current.clear(); sideCache.current.clear(); tiltCache.current.clear(); setHits([]); setSearched(""); setCmp(null);
+    const d = await pdfjs.getDocument({ data: buf }).promise;
     const rec = await loadSaved(key);
     const saved = over?.takeoff ?? rec?.takeoff ?? store.get<Takeoff>(key);
     loaded.current = !!over; // a reopened takeoff is saved straight away; a plain open waits for the first change
@@ -273,6 +325,35 @@ export function App() {
     setTitleBlock(rec?.titleBlock ?? null); setJobLink(over ? over.job ?? rec?.job ?? null : rec?.job ?? null);
     geoCache.current.clear(); setDetect(null);
     setHideNative(false); setAnnotsImported(false); setFileName(name); setFileSize(size); setFileKey(key); setDoc(d); setPage(1); setDraft([]); setSelected(null); needFit.current = true;
+    tabStore.current.set(key, { key, name, size, doc: d, bytes: pdfBytes.current, hist: newHistory(saved ?? empty()), activeLayer: (saved ?? empty()).layers[0]?.id ?? "l1", titleBlock: rec?.titleBlock ?? null, jobLink: over ? over.job ?? rec?.job ?? null : rec?.job ?? null, page: 1, zoom: 1, hideNative: false, annotsImported: false });
+    setTabs((l) => (l.some((x) => x.key === key) ? l : [...l, { key, name, size }]));
+  };
+  /** Open PDFs (each in its own tab), photos or screenshots of prints (made into a one-page sheet), or a saved takeoff file. */
+  const openFiles = async (files: File[]) => {
+    let n = 0;
+    for (const f of files) {
+      try {
+        if (isPdfFile(f)) { await openDoc(f); n++; }
+        else if (isImageFile(f)) {
+          const url = URL.createObjectURL(f);
+          const im = await new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("bad image")); i.src = url; });
+          URL.revokeObjectURL(url);
+          const k = Math.min(1, 6000 / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement("canvas");
+          c.width = Math.max(1, Math.round(im.naturalWidth * k)); c.height = Math.max(1, Math.round(im.naturalHeight * k));
+          const cx = c.getContext("2d")!; cx.fillStyle = "#fff"; cx.fillRect(0, 0, c.width, c.height); cx.drawImage(im, 0, 0, c.width, c.height);
+          const blob = await new Promise<Blob | null>((res) => c.toBlob(res, "image/png"));
+          if (!blob) throw new Error("no image");
+          const bytes = await (await import("./lib/imagepdf")).pdfFromImage(new Uint8Array(await blob.arrayBuffer()), "png");
+          const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+          const name = f.name.replace(/\.[^.]+$/, "") + ".pdf";
+          void savePdf(keyFor(name, bytes.length), bytes.slice()).then((ok) => { if (ok) void askToKeep(); });
+          await openBytes(name, bytes.length, ab); n++;
+          say("Opened the picture as a one-page sheet. Calibrate the scale before measuring on it.");
+        } else if (/\.json$/i.test(f.name)) { await loadTakeoff(f); }
+        else say(`${f.name}: Takeoff opens PDFs and pictures (PNG, JPG, WEBP).`);
+      } catch { say(`Couldn't open ${f.name}.`); }
+    }
+    if (n > 1) say(`Opened ${n} files, each in its own tab.`);
   };
   /** Open something from the start screen's list: from this browser if the print is saved, otherwise ask for the PDF. */
   const openSaved = async (e: SavedEntry) => {
@@ -415,7 +496,7 @@ export function App() {
     return () => { dead = true; };
   }, [doc, page, zoom, pageSize.w, pageSize.h, hideNative]);
 
-  // ---- old revision overlay (red) ----
+  // ---- second sheet overlaid on this one (colored ink, Bluebeam-style) ----
   useEffect(() => {
     if (!cmp || !doc) return;
     let dead = false;
@@ -427,14 +508,14 @@ export function App() {
       cx.fillStyle = "#fff"; cx.fillRect(0, 0, tmp.width, tmp.height);
       await p.render({ canvasContext: cx, viewport: vp }).promise;
       const c = cmpCanvas.current; if (!c || dead) return;
-      const im = cx.getImageData(0, 0, tmp.width, tmp.height), d = im.data;
-      for (let i = 0; i < d.length; i += 4) { const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; d[i] = 225; d[i + 1] = 29; d[i + 2] = 72; d[i + 3] = 255 - lum; }
+      const im = cx.getImageData(0, 0, tmp.width, tmp.height);
+      tintInk(im.data, cmp.color === "orig" ? null : OVERLAY_RGB[cmp.color]);
       c.width = tmp.width; c.height = tmp.height; c.style.width = `${base.width * zoom}px`; c.style.height = `${base.height * zoom}px`;
       c.getContext("2d")?.putImageData(im, 0, 0);
     })().catch(() => { /* page missing in the old file */ });
     return () => { dead = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cmp?.doc, cmp?.off, page, zoom, doc]);
+  }, [cmp?.doc, cmp?.off, cmp?.color, page, zoom, doc]);
 
   // keep the point under the cursor fixed while zooming
   useLayoutEffect(() => {
@@ -1096,11 +1177,16 @@ export function App() {
     catch { say("Couldn't merge those files."); }
     setBusy(false);
   };
+  const startOverlay = (d: pdfjs.PDFDocumentProxy, name: string) => {
+    setCmp({ doc: d, name, off: 0, op: 0.75, dx: 0, dy: 0, sc: 1, color: "red", base: "blue", blend: "multiply", vis: true }); setRightTab("compare");
+    say("The other sheet shows in red over the current one (blue). Where they match the ink turns dark; red or blue left alone is what changed. Use Align if they don't line up.");
+  };
+  /** Overlay a print that is already open in another tab. */
+  const overlayTab = (key: string) => { const sn = tabStore.current.get(key); if (sn) startOverlay(sn.doc, sn.name); };
   const openCompare = async (f: File) => {
     try {
       const d = await pdfjs.getDocument({ data: await f.arrayBuffer() }).promise;
-      setCmp({ doc: d, name: f.name, off: 0, op: 0.75, dx: 0, dy: 0 }); setRightTab("compare");
-      say("The older sheet shows in red over the current one. Use Align to line them up, then look for red that isn't covered.");
+      startOverlay(d, f.name);
     } catch { say("Couldn't open that PDF."); }
   };
   const importAnnots = async () => {
@@ -1639,6 +1725,7 @@ export function App() {
       case "doc:merge": mergeIn.current?.click(); break;
       case "compare:open": cmpIn.current?.click(); break;
       case "compare:close": setCmp(null); break;
+      case "tab:next": case "tab:prev": { const i = tabs.findIndex((x) => x.key === fileKey); if (tabs.length > 1 && i >= 0) switchTab(tabs[(i + (cmd === "tab:next" ? 1 : tabs.length - 1)) % tabs.length].key); break; }
       case "snap:toggle": setSnapOn(!snapOn); say(snapOn ? "Snap off. Click exactly where you want points." : "Snap on: ends, centers, midpoints and edges."); break;
       case "duplicate": duplicate(null); break;
       case "lock:toggle": toggleLock(null); break;
@@ -1790,7 +1877,7 @@ export function App() {
 
   const menus: Menu[] = [
     { label: "File", items: [
-      { label: "Open PDF…", onClick: () => fileIn.current?.click() }, { label: "Load takeoff…", onClick: () => loadIn.current?.click() }, { sep: true, label: "" },
+      { label: "Open PDFs or pictures…", onClick: () => fileIn.current?.click() }, { label: "Load takeoff…", onClick: () => loadIn.current?.click() }, { sep: true, label: "" },
       { label: "Save takeoff (JSON)", shortcut: "Ctrl+S", disabled: !doc, onClick: () => run("save") },
       { label: "Export PDF with markups…", disabled: !doc || busy, onClick: () => run("export:pdf") },
       { label: "Export PDF with switchable layers…", disabled: !doc || busy, onClick: () => run("export:pdflayers") },
@@ -1805,9 +1892,10 @@ export function App() {
       { label: "Import markups already in this PDF", disabled: !doc || busy, onClick: () => run("import:annots") },
       { label: "Send to Preconexa", disabled: !doc, onClick: () => run("export:preconexa") },
       { label: "Save Preconexa file (JSON)", disabled: !doc, onClick: () => run("export:preconexa-file") },
-      { label: "Close this print", disabled: !doc, onClick: () => { setDoc(null); setFileName(""); setFileKey(""); setTitleBlock(null); setJobLink(null); } },
+      { label: "Close this tab", disabled: !doc, onClick: () => closeTab(fileKey) },
+      { label: "Next tab", shortcut: "Ctrl+Alt+→", disabled: tabs.length < 2, onClick: () => run("tab:next") }, { label: "Previous tab", shortcut: "Ctrl+Alt+←", disabled: tabs.length < 2, onClick: () => run("tab:prev") },
       { label: "Read this scanned sheet (OCR)", disabled: !doc || busy, onClick: () => run("ocr:page") },
-      { label: "Compare with an older revision…", disabled: !doc, onClick: () => run("compare:open") }, { label: "Close comparison", disabled: !cmp, onClick: () => run("compare:close") },
+      { label: "Overlay sheets…", disabled: !doc, onClick: () => setRightTab("compare") }, { label: "Close overlay", disabled: !cmp, onClick: () => run("compare:close") },
       { label: "Export summary (CSV)", disabled: !doc, onClick: () => download("takeoff-summary.csv", summaryCsv(t)) },
       { label: "Fill starter prices", disabled: !doc, onClick: fillStarterPrices },
       { label: "Export every markup (CSV)", disabled: !doc, onClick: () => download("takeoff-detail.csv", toCsv(t)) },
@@ -1871,7 +1959,7 @@ export function App() {
     { id: "xpf", label: "Save Preconexa file (JSON)", run: () => run("export:preconexa-file") },
     { id: "ocr", label: "Read this scanned sheet (OCR)", run: () => run("ocr:page") },
     { id: "autotakeoff", label: "Auto takeoff: legend symbols, circuits, runs and specs", run: () => run("autotakeoff") }, { id: "resi", label: "Residential layout: rooms, devices, circuits, panel", run: () => run("resi") }, { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "roundsyms", label: "Count round symbols on this sheet (receptacles, J-boxes, rough-ins)", run: () => run("roundsyms") }, { id: "oneline", label: "Read the one-line: breakers, feeders and loads", run: () => run("oneline") }, { id: "panels", label: "Read panel schedules: breakers and circuits", run: () => run("panels") }, { id: "idlabels", label: "Label measured runs with IDs and lengths", run: () => run("idlabels") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
-    { id: "cp", label: "Copy selected markups to other pages (same spot)", run: () => run("copy:pages") }, { id: "cmp", label: "Compare with an older revision", run: () => run("compare:open") },
+    { id: "cp", label: "Copy selected markups to other pages (same spot)", run: () => run("copy:pages") }, { id: "cmp", label: "Overlay sheets (compare revisions)", run: () => setRightTab("compare") },
     { id: "ext", label: "Extract pages to a new PDF", run: () => run("doc:extract") }, { id: "dpg", label: "Delete pages (new PDF)", run: () => run("doc:delete") }, { id: "rot", label: "Rotate pages (new PDF)", run: () => run("doc:rotate") },
     { id: "mrg", label: "Merge another PDF", run: () => run("doc:merge") }, { id: "hdr", label: "Add header / footer / page numbers", run: () => run("doc:stamp") },
     { id: "spc", label: "Show Spaces totals", run: () => setRightTab("spaces") }, { id: "cost", label: "Enter unit costs (Measurements panel)", run: () => setRightTab("qty") },
@@ -2084,26 +2172,41 @@ export function App() {
       <p className="muted">An item belongs to the smallest space that contains its center. Long runs that cross rooms count in one room.</p>
     </>
   );
+  const colorSel = (v: OverlayColor, on: (c: OverlayColor) => void) => (
+    <select value={v} onChange={(e) => on(e.target.value as OverlayColor)}>
+      <option value="red">Red</option><option value="blue">Blue</option><option value="green">Green</option><option value="orange">Orange</option><option value="purple">Purple</option><option value="orig">Original colors</option>
+    </select>);
+  const otherTabs = tabs.filter((x) => x.key !== fileKey);
   const comparePanel = !cmp ? (
     <>
-      <p className="muted" style={{ marginTop: 0 }}>Compare two revisions: the older sheet is drawn in red over the current one, so anything that changed shows up.</p>
-      <button className="btn" disabled={!doc} onClick={() => run("compare:open")}><Icon name="compare" size={16} />Pick the older PDF…</button>
+      <p className="muted" style={{ marginTop: 0 }}>Overlay two sheets, like Bluebeam's Overlay Pages. The other sheet is drawn in a color over this one, so anything that changed stands out. Use it for old and new revisions, or architectural over electrical.</p>
+      {otherTabs.length > 0 && <>
+        <div className="muted" style={{ margin: "6px 0 4px" }}>Overlay a print that's open in another tab:</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 4, marginBottom: 8 }}>
+          {otherTabs.map((x) => <button key={x.key} className="btn" style={{ textAlign: "left", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} disabled={!doc} onClick={() => overlayTab(x.key)}><Icon name="compare" size={16} />{x.name}</button>)}
+        </div></>}
+      <button className="btn" disabled={!doc} onClick={() => run("compare:open")}><Icon name="compare" size={16} />Pick another PDF file…</button>
     </>
   ) : (
     <>
-      <p style={{ marginTop: 0 }}>Old revision: <b>{cmp.name}</b></p>
-      {field("Old page offset", <input type="number" value={cmp.off} onChange={(e) => setCmp({ ...cmp, off: Number(e.target.value) || 0 })} title="0 = same page number. +1 if the old file's page is one later." />)}
+      <p style={{ marginTop: 0 }}>Overlaying: <b>{cmp.name}</b></p>
+      {field("Overlay color", colorSel(cmp.color, (c) => setCmp({ ...cmp, color: c })))}
+      {field("This sheet's color", colorSel(cmp.base, (c) => setCmp({ ...cmp, base: c })))}
+      {field("Blend", <select value={cmp.blend} onChange={(e) => setCmp({ ...cmp, blend: e.target.value as "multiply" | "normal" })} title="Multiply keeps both sheets' ink visible. Normal puts the overlay on top."><option value="multiply">Both sheets show through</option><option value="normal">Overlay on top</option></select>)}
       {field("Strength", <input type="range" min={0.2} max={1} step={0.05} value={cmp.op} onChange={(e) => setCmp({ ...cmp, op: Number(e.target.value) })} />)}
+      {field("Other sheet's page offset", <input type="number" value={cmp.off} onChange={(e) => setCmp({ ...cmp, off: Number(e.target.value) || 0 })} title="0 = same page number. +1 if the other file's page is one later." />)}
+      {field("Size", <input type="number" step={0.01} min={0.1} max={10} value={cmp.sc} onChange={(e) => setCmp({ ...cmp, sc: Math.max(0.1, Number(e.target.value) || 1) })} title="1 = same size. Use if the other sheet was printed at a different size." />)}
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "8px 0" }}>
+        <button className="btn" onClick={() => setCmp({ ...cmp, vis: !cmp.vis })}>{cmp.vis ? "Hide overlay" : "Show overlay"}</button>
         <button className="btn" onClick={() => run("tool:overlayalign")}>Align by 2 points</button>
-        <button className="btn" onClick={() => setCmp({ ...cmp, dx: 0, dy: 0 })}>Reset alignment</button>
+        <button className="btn" onClick={() => setCmp({ ...cmp, dx: 0, dy: 0, sc: 1 })}>Reset alignment</button>
       </div>
       <div style={{ display: "flex", gap: 4, marginBottom: 8 }}>
         <button className="btn" onClick={() => setCmp({ ...cmp, dx: cmp.dx - 1 })}>◀</button><button className="btn" onClick={() => setCmp({ ...cmp, dx: cmp.dx + 1 })}>▶</button>
         <button className="btn" onClick={() => setCmp({ ...cmp, dy: cmp.dy - 1 })}>▲</button><button className="btn" onClick={() => setCmp({ ...cmp, dy: cmp.dy + 1 })}>▼</button>
       </div>
-      <button className="btn" onClick={() => setCmp(null)}>Close comparison</button>
-      <p className="muted">For Align: click a feature on the current sheet (dark), then the same feature on the red old sheet. Sheets must be the same size and scale.</p>
+      <button className="btn" onClick={() => setCmp(null)}>Close overlay</button>
+      <p className="muted">For Align: click a feature on this sheet, then the same feature on the overlay. Sheets must be the same scale (or set Size).</p>
     </>
   );
 
@@ -2348,14 +2451,24 @@ export function App() {
   };
   const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, embedded: !!parentOrigin(window, window, document.referrer), askAI, learnLabels, printedScale, applyPrintedScale, projectName: fileName.replace(/\.pdf$/i, ""), drawnSymbols });
 
-  const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Compare revisions" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : rightTab === "resi" ? "Residential layout" : "Keyboard shortcuts";
+  const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Overlay sheets" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : rightTab === "resi" ? "Residential layout" : "Keyboard shortcuts";
 
   return (
-    <div className="app">
+    <div className="app" onDragOver={(e) => { if (e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); if (!dropOn) setDropOn(true); } }}
+      onDragLeave={(e) => { if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) setDropOn(false); }}
+      onDrop={(e) => { if (!e.dataTransfer?.files?.length) return; e.preventDefault(); setDropOn(false); void openFiles(Array.from(e.dataTransfer.files)); }}>
+      {dropOn && <div className="dropveil">Drop PDFs or pictures to open them in tabs</div>}
       <MenuBar menus={menus} />
+      {tabs.length > 0 && <div className="ptabbar" role="tablist">
+        {tabs.map((x) => <div key={x.key} role="tab" aria-selected={x.key === fileKey} className={"ptab" + (x.key === fileKey ? " on" : "")} title={x.name} onClick={() => switchTab(x.key)} onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); closeTab(x.key); } }}>
+          <span className="ptab-name">{x.name.replace(/\.pdf$/i, "")}</span>
+          <button className="ptab-x" title="Close this tab" aria-label={`Close ${x.name}`} onClick={(e) => { e.stopPropagation(); closeTab(x.key); }}>×</button>
+        </div>)}
+        <button className="ptab-add" title="Open another PDF or picture in a new tab" onClick={() => fileIn.current?.click()}>＋</button>
+      </div>}
       <div className="toolbar">
         <div className="tb-group">
-          {tb("open", "Open PDF", () => fileIn.current?.click())}
+          {tb("open", "Open PDFs or pictures (each opens in its own tab)", () => fileIn.current?.click())}
           {tb("save", "Save takeoff (JSON)", () => download("takeoff.json", JSON.stringify(t, null, 1)), false, !doc)}
           {tb("undo", "Undo (Ctrl+Z)", () => run("undo"), false, !canUndo(hist))}
           {tb("redo", "Redo (Ctrl+Y)", () => run("redo"), false, !canRedo(hist))}
@@ -2390,7 +2503,7 @@ export function App() {
           {tb("snap", snapOn ? "Snap is ON: points jump to ends, centers, midpoints and edges (S to turn off)" : "Snap is OFF (S to turn on)", () => run("snap:toggle"), snapOn, false, snapOn ? "Snap" : "Snap off")}
           {tb("wheel", "Mouse wheel: " + (wheelMode === "zoom" ? "zooms" : "changes pages") + " (W to switch)", () => run("wheel:toggle"), wheelMode === "page", false, wheelMode === "zoom" ? "Zoom" : "Pages")}
         </div>
-        <input ref={fileIn} type="file" accept="application/pdf" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void openDoc(f); }} />
+        <input ref={fileIn} type="file" multiple accept="application/pdf,.pdf,image/png,image/jpeg,image/webp,image/gif,image/bmp" style={{ display: "none" }} onChange={(e) => { const fs = Array.from(e.target.files ?? []); e.target.value = ""; if (fs.length) void openFiles(fs); }} />
         <input ref={imgIn} type="file" accept="image/png,image/jpeg,image/webp,image/gif" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void placeImage(f); }} />
         <input ref={cmpIn} type="file" accept="application/pdf" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void openCompare(f); }} />
         <input ref={mergeIn} type="file" accept="application/pdf" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void mergeWith(f); }} />
@@ -2452,8 +2565,8 @@ export function App() {
               onAuxClick={(e) => e.preventDefault()} onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
               style={{ position: "absolute", inset: 0, overflow: "auto", background: "#c9d1dc", cursor: cursorStyle, touchAction: "none" }}>
               {!doc && <div style={{ padding: 32, maxWidth: 640 }}><h3 style={{ marginTop: 0 }}>Open a drawing to start</h3>
-                <button className="btn" onClick={() => fileIn.current?.click()}><Icon name="open" size={16} />Open PDF…</button>
-                <p className="muted">Scroll to zoom. Press <b>W</b> to make the wheel change pages. Press the wheel and drag (or hold Space and drag) to move the page.</p>
+                <button className="btn" onClick={() => fileIn.current?.click()}><Icon name="open" size={16} />Open PDFs or pictures…</button>
+                <p className="muted">You can pick several at once, or drag files onto this window. Each opens in its own tab. Scroll to zoom. Press <b>W</b> to make the wheel change pages. Press the wheel and drag (or hold Space and drag) to move the page.</p>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", margin: "10px 0" }}>
                   <button className="btn" onClick={() => void backupAll(false)} title="Takeoffs only, small file">Back up takeoffs</button>
                   <button className="btn" onClick={() => void backupAll(true)} title="Takeoffs and the prints saved on this device">Back up with prints</button>
@@ -2474,8 +2587,9 @@ export function App() {
                     </div>))}</div>
                 </div>}</div>}
               <div style={{ position: "relative", width: pageSize.w * zoom, height: pageSize.h * zoom, margin: 14, display: doc ? "block" : "none", boxShadow: "0 2px 10px #0005", background: "#fff" }}>
-                <canvas ref={canvas} style={{ width: pageSize.w * zoom, height: pageSize.h * zoom, display: "block" }} />
-                {cmp && <canvas ref={cmpCanvas} style={{ position: "absolute", left: 0, top: 0, pointerEvents: "none", mixBlendMode: "multiply", opacity: cmp.op, transform: `translate(${cmp.dx * zoom}px, ${cmp.dy * zoom}px)` }} />}
+                <canvas ref={canvas} style={{ width: pageSize.w * zoom, height: pageSize.h * zoom, display: "block", filter: cmp && cmp.base !== "orig" ? "url(#baseTint)" : undefined }} />
+                {cmp && cmp.base !== "orig" && <svg width={0} height={0} style={{ position: "absolute" }}><filter id="baseTint" colorInterpolationFilters="sRGB"><feColorMatrix type="matrix" values={tintMatrix(OVERLAY_RGB[cmp.base])} /></filter></svg>}
+                {cmp && <canvas ref={cmpCanvas} style={{ position: "absolute", left: 0, top: 0, pointerEvents: "none", display: cmp.vis ? "block" : "none", mixBlendMode: cmp.blend, opacity: cmp.op, transformOrigin: "0 0", transform: `translate(${cmp.dx * zoom}px, ${cmp.dy * zoom}px) scale(${cmp.sc})` }} />}
                 <svg ref={svg} width={pageSize.w * zoom} height={pageSize.h * zoom} viewBox={`0 0 ${pageSize.w} ${pageSize.h}`}
                   style={{ position: "absolute", inset: 0 }} onClick={onSvgClick} onDoubleClick={(e) => { if (tool === "select") { const h = hitTest(resolve(e, true).p); if (h && shapeOf(h.m) === "link") openLink(h.m); return; } if (tool === "polylength" || tool === "area") finish(); }} onContextMenu={openCtx}
                   onPointerMove={(e) => {
