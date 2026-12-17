@@ -1,6 +1,6 @@
 import type { Assumptions, Device, DeviceKind, Layout, Pt, Question, Room, RoomType } from "./types";
 import { isLowerLevel } from "./types";
-import { area, centroid, dist, edgeLen, edgePoint, inset, lerp, pointInPoly, wallRuns } from "./geom";
+import { area, centerOf, centroid, dist, distToRoom, edgeLen, edgePoint, inset, inwardNormal, lerp, openBoundaries, pointInPoly, wallRuns } from "./geom";
 import { autoCircuits } from "./circuits";
 import { assignUnits, unitOfRoom, unitsOf } from "./units";
 
@@ -129,8 +129,9 @@ function lightsFor(c: Ctx, r: Room) {
     return;
   }
   const cc = centroid(r.poly);
-  const fan = !!c.a.ceilingFans && FAN_ROOMS.includes(r.type) && sf >= 90 && !(c.lower && r.type !== "bedroom"); // basement ceilings are low: no fan in a rec room
-  if (fan) add(c, r, "fan-ceiling", cc, "Ceiling fan outlet on a fan-rated box, on its own switch (assumed, as most new-build plans draw them).", "314.27(C)", { assumed: true });
+  const bedFan = r.type === "bedroom" && c.a.bedroomFans !== false && sf >= 70;
+  const fan = bedFan || (!!c.a.ceilingFans && FAN_ROOMS.includes(r.type) && sf >= 90 && !(c.lower && r.type !== "bedroom")); // basement ceilings are low: no fan in a rec room
+  if (fan) add(c, r, "fan-ceiling", r.type === "bedroom" ? centerOf(r) : cc, r.type === "bedroom" ? "Fan-rated box at the center of the bedroom, on its own switch (assumed; most new builds frame every bedroom for a fan)." : "Ceiling fan outlet on a fan-rated box, on its own switch (assumed, as most new-build plans draw them).", "314.27(C)", { assumed: true });
   if (fan && sf >= 800 && r.type !== "bedroom") secondFan(c, r);
   const cans = !!c.a.canLights && CAN_ROOMS.includes(r.type) && (!!c.a.allCans || !(r.type === "bedroom" && sf < 250) && !(r.type === "office" && sf < 200));
   if (fan && !cans) return; // the fan's light kit is the room light
@@ -150,7 +151,7 @@ function lightsFor(c: Ctx, r: Room) {
   for (let i = 0; i < cols && placed < k; i++) for (let j = 0; j < rows && placed < k; j++) {
     const at = { x: x0 + ((i + 0.5) * (x1 - x0)) / cols, y: y0 + ((j + 0.5) * (y1 - y0)) / rows };
     if (fill < 0.95 && !pointInPoly(at, r.poly)) continue;
-    if (fan && Math.hypot(at.x - cc.x, at.y - cc.y) < 2) continue; // leave the middle to the fan
+    if (fan && Math.hypot(at.x - (r.type === "bedroom" ? centerOf(r).x : cc.x), at.y - (r.type === "bedroom" ? centerOf(r).y : cc.y)) < 2) continue; // leave the middle to the fan
     add(c, r, kind, at, cans ? "Recessed can, laid out about one per 45 to 60 sq ft. Change the count to suit the lighting plan." : "Room lighting, switched. Count is a starting guess from floor area; change it to suit the fixture schedule.", "210.70(A)(1)", { assumed: true });
     placed++;
   }
@@ -158,7 +159,7 @@ function lightsFor(c: Ctx, r: Room) {
 
 function switches(c: Ctx, r: Room) {
   // a door into a closet off the room is no way in: the switches go at the doors people come through (the closet door alone if that is all there is)
-  const all = r.openings.filter((o) => o.kind !== "garage-overhead"), ways = all.filter((o) => !o.toCloset), doors = ways.length ? ways : all.slice(0, 1);
+  const all = r.openings.filter((o) => o.kind !== "garage-overhead" && !o.open), ways = all.filter((o) => !o.toCloset), doors = ways.length ? ways : all.slice(0, 1);
   if (!doors.length || r.type === "closet" && r.openings.length === 0) return;
   const pos = (o: (typeof doors)[number]) => {
     const L = edgeLen(r, o.edge), d = o.offset + o.width + 0.5 <= L ? o.offset + o.width + 0.5 : Math.max(0, o.offset - 0.5);
@@ -199,7 +200,12 @@ function switches(c: Ctx, r: Room) {
     add(c, r, "switch", pos(entries[0]), "Switch for another lighting zone of the open space (assumed; kitchen, eating and living areas each on their own leg).", "Common practice", { assumed: true });
 }
 
+/** Rooms that run into each other with no wall between (kitchen into great room, great room into the stair): no receptacles on the line between them. */
+const OPEN_PLAN: RoomType[] = ["kitchen", "living", "family", "dining", "foyer", "hall", "stairs"];
+
 export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; questions: Question[]; notes: string[]; assumptions: Assumptions } {
+  const openEdges = openBoundaries(rooms, OPEN_PLAN);
+  rooms = rooms.map((r) => (openEdges.has(r.id) ? { ...r, openings: [...r.openings, ...openEdges.get(r.id)!] } : r));
   const c: Ctx = { a: { ...a }, devices: [], questions: [], notes: [], n: {}, lower: isLowerLevel(rooms) };
   const asm = c.a;
   const ext: { room: Room; edge: number; at: Pt }[] = [];
@@ -251,7 +257,10 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
         // Open kitchens of 300 sq ft or more nearly always have an island; assume one when none is marked.
         const island = (r.islandFt ?? 0) >= 2 || (r.islandFt === undefined && sf >= 300);
         if (island) {
-          const cc = centroid(r.poly);
+          // the island sits about 5.5 ft off the longest counter run, in the middle of it (not at the middle of a room that may include the great room)
+          const run = [...counters].sort((x, y) => (y.to - y.from) - (x.to - x.from))[0], mid = edgePoint(r, run.edge, (run.from + run.to) / 2), nn = inwardNormal(r, run.edge);
+          const spot = [5.5, 4.5, 3.5].map((d) => ({ x: mid.x + nn.x * d, y: mid.y + nn.y * d })).find((q) => pointInPoly(q, r.poly));
+          const cc = spot ?? centroid(r.poly);
           add(c, r, "receptacle-gfci", cc, r.islandFt ? "Island or peninsula of 12 in by 24 in or more needs at least one receptacle." : "Island receptacle (an island is assumed in a kitchen this size; delete it if there is none).", "210.52(C)(2)", { assumed: true });
           if (sf >= 300) for (const dx of [-3, 0, 3]) add(c, r, "light", { x: cc.x + dx, y: cc.y + 1.5 }, "Pendant over the island (assumed).", "210.70(A)(1)", { assumed: true, label: "Pendant" });
         }
@@ -374,11 +383,29 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
     if (entry) add(c, entry, "doorbell", centroid(entry.poly), "Doorbell chime by the front entry, with its transformer at the panel (assumed).", "725", { assumed: true });
   }
 
-  // Alarms: each sleeping room, outside sleeping areas, and CO.
+  // Alarms: inside each sleeping room within 5 ft of its door, outside the sleeping rooms within 10 ft of their doors (one in the hall can
+  // cover two doors), one on each story, and CO. Never in a kitchen.
   const bedrooms = rooms.filter((r) => r.type === "bedroom" || r.sleeping);
-  for (const r of bedrooms) add(c, r, "smoke", inset(r, centroid(r.poly), 0), "Smoke alarm in each sleeping room, interconnected with the rest.", "IRC R314.3 / NFPA 72");
+  const hx = rooms.filter((x) => !["porch", "garage"].includes(x.type)).flatMap((x) => x.poly), fx0 = Math.min(...hx.map((p) => p.x)), fx1 = Math.max(...hx.map((p) => p.x)), fy0 = Math.min(...hx.map((p) => p.y)), fy1 = Math.max(...hx.map((p) => p.y));
+  const inHouse = (p: Pt) => hx.length > 0 && p.x > fx0 + 0.5 && p.x < fx1 - 0.5 && p.y > fy0 + 0.5 && p.y < fy1 - 0.5; // not outside the house's walls
+  const doorways = (r: Room) => r.openings.filter((o) => (o.kind === "door" || o.kind === "opening") && !o.toCloset && !o.open);
+  /** The door a person walks through to reach the rest of the house: its center, and the unit vector pointing into the room. A door guess on an outside wall is passed over. */
+  const doorAt = (r: Room) => {
+    for (const o of doorways(r)) {
+      const D = edgePoint(r, o.edge, o.offset + o.width / 2), n = inwardNormal(r, o.edge), O = { x: D.x - n.x * 3, y: D.y - n.y * 3 };
+      if (inHouse(O) && !rooms.some((x) => x.id !== r.id && ["garage", "porch"].includes(x.type) && pointInPoly(O, x.poly))) return { D, n };
+    }
+    return null;
+  };
+  /** A point inside the room a few feet in from its door (within 5 ft), else the middle of the room. */
+  const nearDoor = (r: Room): Pt => {
+    const d = doorAt(r); if (!d) return inset(r, centroid(r.poly), 0);
+    for (const k of [3.5, 3, 2.5, 2, 1.5]) { const q = { x: d.D.x + d.n.x * k, y: d.D.y + d.n.y * k }; if (pointInPoly(q, r.poly)) return q; }
+    return inset(r, centroid(r.poly), 0);
+  };
+  for (const r of bedrooms) add(c, r, "smoke", nearDoor(r), "Smoke alarm in each sleeping room, within 5 ft of the door, interconnected with the rest.", "IRC R314.3 / NFPA 72");
   // an office, den or sewing room with a door can be slept in, and designers and inspectors treat it as one: it gets its alarm too
-  for (const r of rooms) if (r.type === "office" && !r.sleeping) add(c, r, "smoke", inset(r, centroid(r.poly), 0), "Smoke alarm in the office or den, which can serve as a bedroom (assumed).", "IRC R314.3 / NFPA 72", { assumed: true });
+  for (const r of rooms) if (r.type === "office" && !r.sleeping) add(c, r, "smoke", nearDoor(r), "Smoke alarm in the office or den, which can serve as a bedroom (assumed).", "IRC R314.3 / NFPA 72", { assumed: true });
   // and one on each story, basements included
   // An open basement can be read as several pieces split by its furnace or closet notes, with no wall between them: one alarm covers
   // the pieces that touch, on the biggest. Two units' basements meet only across a foundation wall, which keeps them apart.
@@ -389,26 +416,48 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
   const bBiggest = new Map<number, Room>(); bases.forEach((r, i) => { const g = bFind(i), cur = bBiggest.get(g); if (!cur || area(r.poly) > area(cur.poly)) bBiggest.set(g, r); });
   for (const r of bBiggest.values()) add(c, r, "smoke-co", centroid(r.poly), "Smoke and CO alarm in the basement: one on each story, near the stairs, interconnected.", "IRC R314.3(3), R315.2", { assumed: true });
   const alarmAt = new Set<string>();
-  const alarm = (r: Room, why: string) => { if (alarmAt.has(r.id)) return; alarmAt.add(r.id); add(c, r, "smoke-co", centroid(r.poly), why, "IRC R314.3, R315.2", { assumed: true }); };
+  const alarm = (r: Room, why: string) => { if (alarmAt.has(r.id) || r.type === "kitchen") return; alarmAt.add(r.id); add(c, r, "smoke-co", centroid(r.poly), why, "IRC R314.3, R315.2", { assumed: true }); };
+  // Outside the sleeping rooms: a spot 3 ft out from each bedroom door. Doors within reach of one spot (10 ft) share an alarm.
+  const NO_ALARM: RoomType[] = ["kitchen", "bedroom", "bath", "halfbath", "closet", "garage", "porch"];
+  const homeFor = (p: Pt): Room | undefined => {
+    const ok = rooms.filter((x) => !NO_ALARM.includes(x.type) && !x.sleeping);
+    return ok.find((x) => pointInPoly(p, x.poly)) ?? ok.sort((x, y) => distToRoom(p, x) - distToRoom(p, y))[0];
+  };
+  const doorBeds = bedrooms.filter((r) => doorAt(r));
+  const outs = doorBeds.map((r) => { const d = doorAt(r)!; return { r, D: d.D, O: { x: d.D.x - d.n.x * 3, y: d.D.y - d.n.y * 3 } }; });
+  const covered = new Set<Room>();
+  for (const first of outs) {
+    if (covered.has(first.r)) continue;
+    const mates = outs.filter((q) => !covered.has(q.r) && dist(q.O, first.O) <= 12);
+    let spot = { x: mates.reduce((t, q) => t + q.O.x, 0) / mates.length, y: mates.reduce((t, q) => t + q.O.y, 0) / mates.length }, group = mates;
+    if (!group.every((q) => dist(q.D, spot) <= 10)) { group = [first]; spot = first.O; }
+    // never in a kitchen: step back toward the door
+    const home = homeFor(spot), inKitchen = rooms.some((x) => x.type === "kitchen" && pointInPoly(spot, x.poly));
+    if (inKitchen) spot = { x: first.D.x * 0.5 + spot.x * 0.5, y: first.D.y * 0.5 + spot.y * 0.5 };
+    if (!home) { group.forEach((q) => covered.add(q.r)); continue; }
+    group.forEach((q) => covered.add(q.r)); alarmAt.add(home.id);
+    add(c, home, "smoke-co", spot, group.length > 1 ? "Smoke and CO alarm outside the bedrooms, within 10 ft of both their doors, so it covers both (assumed placement)." : "Smoke and CO alarm outside this bedroom, within 10 ft of its door (CO needed with fuel-burning appliances or an attached garage).", "IRC R314.3, R315.2", { assumed: true });
+  }
   const halls = rooms.filter((r) => r.type === "hall");
-  if (halls.length) halls.forEach((r) => alarm(r, "Smoke and CO alarm outside the sleeping areas (CO needed with fuel-burning appliances or an attached garage)."));
+  const loose = bedrooms.filter((r) => !doorAt(r)); // no door read on these: fall back to the room next to them
+  if (halls.length && !doorBeds.length) halls.forEach((r) => alarm(r, "Smoke and CO alarm outside the sleeping areas (CO needed with fuel-burning appliances or an attached garage)."));
   // Each separate sleeping area (bedrooms far apart, like a split plan or an in-law suite) gets its own alarm in the nearest hall or entry.
   const outside = rooms.filter((r) => r.type === "hall" || r.type === "foyer" || r.type === "laundry");
   const groups: Room[][] = [];
-  for (const b of bedrooms) {
+  for (const b of loose) {
     const near = groups.filter((g) => g.some((x) => dist(centroid(x.poly), centroid(b.poly)) <= 30));
     const merged = [b, ...near.flat()];
     near.forEach((g) => groups.splice(groups.indexOf(g), 1));
     groups.push(merged);
   }
-  if (groups.length > 1 || !halls.length) for (const g of groups) {
+  if (groups.length > 1 || (!halls.length && !doorBeds.length)) for (const g of groups) {
     const best = outside.map((o) => ({ o, d: Math.min(...g.map((b) => dist(centroid(o.poly), centroid(b.poly)))) })).sort((a, b) => a.d - b.d)[0];
     if (best && best.d <= 30) alarm(best.o, "Smoke and CO alarm outside this sleeping area; each separate sleeping area needs its own (assumed placement).");
   }
   if (!alarmAt.size && bedrooms.length) alarm(bedrooms[0], "Smoke and CO alarm outside the sleeping areas (CO needed with fuel-burning appliances or an attached garage).");
   // A story with no bedroom, hall or basement room read on it (a basement whose rooms are named for their use) still needs its alarm.
   if (!bedrooms.length && !bBiggest.size && !alarmAt.size) {
-    const inside = rooms.filter((r) => !["garage", "porch", "closet", "bath"].includes(r.type)).sort((a, b) => area(b.poly) - area(a.poly));
+    const inside = rooms.filter((r) => !["garage", "porch", "closet", "bath", "kitchen"].includes(r.type)).sort((a, b) => area(b.poly) - area(a.poly));
     const pick = inside.find((r) => r.type === "living") ?? inside[0];
     if (pick) alarm(pick, "Smoke and CO alarm: one on each story, interconnected; no bedroom or hall was read on this level (assumed placement).");
   }

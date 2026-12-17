@@ -47,7 +47,7 @@ describe("generate", () => {
     for (const id of ["bed1", "bed2"]) {
       expect(inRoom(id, "receptacle").length + inRoom(id, "receptacle-gfci").length).toBeGreaterThanOrEqual(3);
       expect(inRoom(id).some((d) => d.kind.startsWith("switch"))).toBe(true);
-      expect(inRoom(id).some((d) => d.kind.startsWith("light"))).toBe(true);
+      expect(inRoom(id).some((d) => d.kind.startsWith("light") || d.kind === "fan-ceiling")).toBe(true);
       expect(inRoom(id, "smoke").length).toBe(1);
     }
   });
@@ -287,5 +287,39 @@ describe("big open great room", () => {
     expect(n(big, "switch", /lighting zone/)).toBe(2);
     expect(n(small, "switch", /lighting zone/)).toBe(0);
     expect(n(small, "fan-ceiling")).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("fans, alarms and open edges", () => {
+  const pts = (id: string, g: ReturnType<typeof generate>, kind: string) => g.devices.filter((d) => d.roomId === id && d.kind === kind);
+  it("a bedroom gets a fan box at the center of the room", () => {
+    const g = generate([rect("b", "Bedroom", "bedroom", 0, 0, 12, 10, [{ edge: 0, offset: 1, width: 3, kind: "door" }])], defaultAssumptions());
+    const f = pts("b", g, "fan-ceiling");
+    expect(f.length).toBe(1);
+    expect(f[0].at).toEqual({ x: 6, y: 5 });
+  });
+  it("the bedroom alarm is within 5 ft of the door, and one hall alarm within 10 ft covers two doors", () => {
+    // two bedrooms south of a hall, doors on their north walls
+    const b1 = rect("b1", "Bedroom 1", "bedroom", 0, 4, 8, 11, [{ edge: 0, offset: 5, width: 3, kind: "door" }]);
+    const b2 = rect("b2", "Bedroom 2", "bedroom", 8, 4, 8, 11, [{ edge: 0, offset: 0, width: 3, kind: "door" }]);
+    const hall = rect("h", "Hall", "hall", 0, 0, 16, 4);
+    const g = generate([hall, b1, b2], defaultAssumptions());
+    for (const [id, o] of [["b1", b1], ["b2", b2]] as const) {
+      const a = pts(id, g, "smoke")[0], door = edgePoint(o, 0, o.openings[0].offset + 1.5);
+      expect(dist(a.at, door)).toBeLessThanOrEqual(5);
+    }
+    const out = g.devices.filter((d) => d.kind === "smoke-co" && d.roomId === "h");
+    expect(out.length).toBe(1);
+    for (const o of [b1, b2]) expect(dist(out[0].at, edgePoint(o, 0, o.openings[0].offset + 1.5))).toBeLessThanOrEqual(10);
+  });
+  it("no alarm goes in a kitchen", () => {
+    const g = generate([rect("k", "Kitchen", "kitchen", 0, 0, 14, 12, [{ edge: 3, offset: 1, width: 3, kind: "door" }]), rect("b", "Bed", "bedroom", 14, 0, 10, 12, [{ edge: 3, offset: 1, width: 3, kind: "door" }])], defaultAssumptions());
+    expect(g.devices.filter((d) => d.roomId === "k" && d.kind.startsWith("smoke")).length).toBe(0);
+  });
+  it("no receptacles go on the line where two open rooms run into each other", () => {
+    const k = rect("k", "Kitchen", "kitchen", 0, 0, 20, 12), l = rect("l", "Great Room", "living", 0, 12, 20, 14);
+    const g = generate([k, l], defaultAssumptions());
+    const onLine = g.devices.filter((d) => d.roomId === "l" && d.kind.startsWith("receptacle") && d.at.y < 13);
+    expect(onLine.length).toBe(0);
   });
 });

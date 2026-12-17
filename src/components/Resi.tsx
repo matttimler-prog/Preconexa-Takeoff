@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import type { Takeoff } from "../lib/takeoff";
 import type { Pt } from "../lib/measure";
+import { ElecSymbol, SymbolIcon } from "./ElecSymbol";
 import type { Circuit, DeviceKind, Layout, Opening, Room, RoomType } from "../lib/resi/types";
 import { defaultAssumptions } from "../lib/resi/types";
 import { newLayout } from "../lib/resi/rules";
@@ -27,13 +28,33 @@ type Mode =
   | { k: "door"; kind: Opening["kind"] } | { k: "counter" } | { k: "homerun"; circuitId: string } | { k: "tie"; circuitId: string; moving?: string };
 type Tab = "rooms" | "devices" | "circuits" | "service" | "panel" | "output" | "ask" | "setup";
 
-const GLYPH: Record<DeviceKind, [string, string]> = {
-  receptacle: ["R", "#2563eb"], "receptacle-gfci": ["G", "#2563eb"], "receptacle-240": ["240", "#7c3aed"], "receptacle-weatherproof": ["WP", "#2563eb"], "receptacle-dedicated": ["D", "#7c3aed"],
-  switch: ["S", "#16a34a"], "switch-3way": ["S3", "#16a34a"], "switch-dimmer": ["Sd", "#16a34a"],
-  light: ["L", "#d97706"], "light-recessed": ["RL", "#d97706"], "light-exterior": ["EL", "#d97706"], "fan-exhaust": ["F", "#d97706"], "fan-ceiling": ["CF", "#d97706"],
-  smoke: ["SA", "#e11d48"], "smoke-co": ["SC", "#e11d48"], co: ["CO", "#e11d48"], panel: ["P", "#0891b2"], disconnect: ["DC", "#7c3aed"], junction: ["J", "#64748b"],
-  data: ["DT", "#64748b"], tv: ["TV", "#64748b"], thermostat: ["T", "#64748b"], doorbell: ["DB", "#64748b"],
+/** A gentle curve from one device to the next. `bow` is how far it swings out, as a share of its length. */
+const arc = (a: Pt, b: Pt, k: number, bow = 0.18): string => {
+  const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, dx = b.x - a.x, dy = b.y - a.y;
+  return `M ${a.x * k} ${a.y * k} Q ${(mx - dy * bow) * k} ${(my + dx * bow) * k} ${b.x * k} ${b.y * k}`;
 };
+const LIGHTS: DeviceKind[] = ["light", "light-recessed", "light-exterior"];
+/**
+ * Switch legs for the lighting groups: in each room the light switch runs to its nearest fixture and on through the rest of the room's
+ * fixtures (nearest next), and a ceiling fan's switch runs to its fan. A drawing aid: the estimate counts devices and cable, not these.
+ */
+export function switchLegs(layout: Layout): { a: Pt; b: Pt }[] {
+  const out: { a: Pt; b: Pt }[] = [];
+  const near = (p: Pt, list: { at: Pt }[]) => list.reduce((b, x) => (!b || dist(x.at, p) < dist(b.at, p) ? x : b), null as { at: Pt } | null);
+  for (const r of layout.rooms) {
+    const inRoom = layout.devices.filter((d) => d.roomId === r.id);
+    const sw = inRoom.filter((d) => d.kind.startsWith("switch") && !d.label), lights = inRoom.filter((d) => LIGHTS.includes(d.kind)), fans = inRoom.filter((d) => d.kind === "fan-ceiling");
+    if (!sw.length) continue;
+    const lightSw = sw[0], fanSw = fans.length && sw.length > 1 ? sw[sw.length - 1] : null;
+    if (lights.length) {
+      let at = lightSw.at; const left = [...lights];
+      while (left.length) { const n = near(at, left)!; out.push({ a: at, b: n.at }); at = n.at; left.splice(left.findIndex((x) => x.at === n.at), 1); }
+    }
+    for (const f of fans) out.push({ a: (fanSw ?? lightSw).at, b: f.at });
+  }
+  return out;
+}
+
 const PALETTE: DeviceKind[] = ["receptacle", "receptacle-gfci", "receptacle-weatherproof", "receptacle-240", "receptacle-dedicated", "switch", "switch-3way", "switch-dimmer", "light", "light-recessed", "light-exterior", "fan-exhaust", "fan-ceiling", "smoke", "smoke-co", "co", "disconnect", "junction", "data", "tv", "thermostat", "doorbell", "panel"];
 const CIRCUIT_COLORS = ["#e11d48", "#2563eb", "#16a34a", "#d97706", "#7c3aed", "#0891b2", "#be185d", "#4d7c0f", "#b45309", "#1d4ed8"];
 
@@ -88,7 +109,9 @@ export function useResi(a: ResiArgs) {
   const [selDev, setSelDev] = useState<string | null>(null);
   const [selCircuit, setSelCircuit] = useState<string | null>(null);
   const [selRoom, setSelRoom] = useState<string | null>(null);
-  const [showWires, setShowWires] = useState<"selected" | "all" | "none">("selected");
+  const [showWires, setShowWires] = useState<"selected" | "all" | "none">("all");
+  const [layers, setLayers] = useState({ rooms: true, devices: true, legs: true }); // on-sheet layers: turn each on or off
+  const wiresOn = showWires !== "none";
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState<{ id: string; at: Pt; moved: boolean } | null>(null);
   const [chat, setChat] = useState<{ role: "user" | "assistant"; content: string }[]>([]);
@@ -247,7 +270,7 @@ export function useResi(a: ResiArgs) {
     const canClickDevices = mode.k === "none" || mode.k === "homerun" || mode.k === "tie";
     return (
       <g>
-        {layout.rooms.map((rm) => {
+        {layers.rooms && layout.rooms.map((rm) => {
           const c = centroidOf(rm.poly);
           return (<g key={rm.id} pointerEvents="none">
             <polygon points={rm.poly.map(pt).join(" ")} fill={rm.id === selRoom ? "#0891b233" : "#0891b210"} stroke="#0891b2" strokeWidth={1.2 / zoom} strokeDasharray={`${4 / zoom} ${3 / zoom}`} />
@@ -261,15 +284,15 @@ export function useResi(a: ResiArgs) {
         {wires.map((c, i) => {
           const ids = c.deviceIds.filter((id) => devs.has(id)); if (!ids.length) return null;
           const col = CIRCUIT_COLORS[(Number(c.id.slice(1)) || i) % CIRCUIT_COLORS.length];
-          const route: Pt[] = [panel?.at ?? devs.get(ids[0])!.at];
-          for (const id of ids) { const q = devs.get(id)!.at, p0 = route[route.length - 1]; if (p0.x !== q.x && p0.y !== q.y) route.push({ x: q.x, y: p0.y }); route.push(q); }
+          const pts: Pt[] = [panel?.at ?? devs.get(ids[0])!.at, ...ids.map((id) => devs.get(id)!.at)];
+          // curved runs between devices, the way a wiring plan draws cable; the first run (to the panel) is the home run, dashed and heavier
           return (<g key={c.id} pointerEvents="none">
-            <polyline points={route.map(pt).join(" ")} fill="none" stroke={col} strokeWidth={1.8 / zoom} strokeOpacity={0.85} />
-            <line x1={route[0].x * k} y1={route[0].y * k} x2={route[1] ? route[1].x * k : route[0].x * k} y2={route[1] ? route[1].y * k : route[0].y * k} stroke={col} strokeWidth={3.2 / zoom} strokeDasharray={`${6 / zoom} ${3 / zoom}`} />
+            {pts.slice(1).map((q, j) => <path key={j} d={arc(pts[j], q, k)} fill="none" stroke={col} strokeWidth={(j === 0 ? 2.6 : 1.6) / zoom} strokeOpacity={0.9} strokeDasharray={j === 0 ? `${6 / zoom} ${3 / zoom}` : undefined} />)}
           </g>);
         })}
-        {layout.devices.map((d) => {
-          const [txt, col] = GLYPH[d.kind], at = drag?.id === d.id ? drag.at : d.at, sel = d.id === selDev;
+        {layers.legs && wiresOn && switchLegs(layout).map((l, i) => <path key={`leg${i}`} d={arc(l.a, l.b, k, 0.28)} fill="none" stroke="#16a34a" strokeWidth={1.2 / zoom} strokeDasharray={`${3 / zoom} ${2.5 / zoom}`} strokeOpacity={0.9} pointerEvents="none" />)}
+        {layers.devices && layout.devices.map((d) => {
+          const at = drag?.id === d.id ? drag.at : d.at, sel = d.id === selDev;
           const circ = layout.circuits.find((c) => c.deviceIds.includes(d.id));
           const isHome = circ?.homeRunDeviceId === d.id;
           const live = mode.k === "homerun" || mode.k === "tie";
@@ -288,10 +311,10 @@ export function useResi(a: ResiArgs) {
                 if (mode.k === "none") { e.stopPropagation(); setSelDev(d.id); setSelCircuit(circ?.id ?? null); }
               }}>
               <title>{`${DEVICE_LABEL[d.kind]}${d.label ? ` (${d.label})` : ""}\n${d.reason}${d.cite ? `\n${d.cite}` : ""}${circ ? `\nCircuit ${circ.id}: ${circ.name}` : ""}`}</title>
-              <circle r={r} fill="#fff" stroke={target || sel ? "#111827" : col} strokeWidth={(sel || target ? 2.4 : 1.4) / zoom} strokeDasharray={d.assumed ? `${2.5 / zoom} ${2 / zoom}` : undefined} />
-              {isHome && <circle r={r * 1.45} fill="none" stroke="#e11d48" strokeWidth={1.8 / zoom} />}
+              {(sel || target) && <circle r={r * 1.7} fill="#2563eb18" stroke="#111827" strokeWidth={1.6 / zoom} />}
+              <ElecSymbol kind={d.kind} r={r} w={1.5 / zoom} dash={d.assumed} />
+              {isHome && <circle r={r * 1.55} fill="none" stroke="#e11d48" strokeWidth={1.8 / zoom} />}
               {d.edited && <circle r={r * 0.28} cx={r * 0.85} cy={-r * 0.85} fill="#111827" />}
-              <text textAnchor="middle" dy={fs * 0.36} fontSize={txt.length > 2 ? fs * 0.78 : fs} fontWeight={700} fill={col}>{txt}</text>
               {live && false}
             </g>
           );
@@ -301,13 +324,23 @@ export function useResi(a: ResiArgs) {
       </g>
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layout, fpu, zoom, mode, selDev, selCircuit, selRoom, showWires, drag, a.tool, planBox, page]);
+  }, [layout, fpu, zoom, mode, selDev, selCircuit, selRoom, showWires, layers, drag, a.tool, planBox, page]);
 
   // ---------------------------------------------------------------- panel
   const Tabs = (
     <div style={{ display: "flex", flexWrap: "wrap", gap: 3, marginBottom: 8 }}>
       {([["rooms", "Rooms"], ["devices", "Devices"], ["circuits", "Circuits"], ["service", "Service"], ["panel", "Panel"], ["output", "Estimate"], ["ask", "Ask"], ["setup", "Settings"]] as [Tab, string][]).map(([k, n]) => (
         <button key={k} className={`tbtn${tab === k ? " on" : ""}`} style={{ height: 26, padding: "0 8px" }} onClick={() => { setTab(k); setMode({ k: "none" }); }}>{n}</button>))}
+    </div>
+  );
+
+  const layerBar = (
+    <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", fontSize: 12, margin: "0 0 8px", padding: "4px 6px", background: "#f1f5f9", borderRadius: 4 }} title="Turn parts of the layout on the sheet on or off">
+      <b>Layers</b>
+      <label><input type="checkbox" checked={layers.rooms} onChange={(e) => setLayers({ ...layers, rooms: e.target.checked })} /> Rooms</label>
+      <label><input type="checkbox" checked={layers.devices} onChange={(e) => setLayers({ ...layers, devices: e.target.checked })} /> Devices</label>
+      <label><input type="checkbox" checked={wiresOn} onChange={(e) => setShowWires(e.target.checked ? "all" : "none")} /> Wiring</label>
+      <label title="Dashed green: switch to the lights and fans it controls"><input type="checkbox" checked={layers.legs} onChange={(e) => setLayers({ ...layers, legs: e.target.checked })} /> Switch legs</label>
     </div>
   );
 
@@ -366,7 +399,7 @@ export function useResi(a: ResiArgs) {
   const devicesTab = !layout ? <p className="muted">Find rooms first, then devices are placed from them.</p> : (
     <div>
       <h4 className="sec" style={{ marginTop: 0 }}>Add a device</h4>
-      <div style={{ display: "flex", gap: 3, flexWrap: "wrap" }}>{PALETTE.map((k) => <button key={k} className={`btn${mode.k === "add" && mode.kind === k ? " on" : ""}`} style={{ height: 24, padding: "0 6px" }} onClick={() => setMode({ k: "add", kind: k })} title={DEVICE_LABEL[k]}>{GLYPH[k][0]}</button>)}</div>
+      <div style={{ display: "flex", gap: 3, flexWrap: "wrap" }}>{PALETTE.map((k) => <button key={k} className={`btn${mode.k === "add" && mode.kind === k ? " on" : ""}`} style={{ height: 24, padding: "0 6px" }} onClick={() => setMode({ k: "add", kind: k })} title={DEVICE_LABEL[k]}><SymbolIcon kind={k} size={20} /></button>)}</div>
       <p className="muted">Pick a type, then click the plan. Drag any device to move it. Click one to edit.</p>
       {selDevice ? (
         <div style={{ border: "1px solid var(--line)", borderRadius: 4, padding: 6 }}>
@@ -546,7 +579,7 @@ export function useResi(a: ResiArgs) {
       {sel("generalAmps", "General circuits", String(A.generalAmps), ["15", "20"])}{sel("wire", "Cable", A.wire, ["nm", "mc"])}
       <div className="field"><label>Panel in</label><select value={A.panelRoomId ?? ""} onChange={(e) => setSet("panelRoomId", e.target.value)}><option value="">(automatic)</option>{layout.rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></div>
       {chk("hvac.condenser", "A/C condenser", A.hvac.condenser)}{chk("hvac.furnace", "Furnace", A.hvac.furnace)}{chk("hvac.heatPumpOrElectricHeat", "Heat pump or electric heat", A.hvac.heatPumpOrElectricHeat)}
-      {chk("ev", "EV charger", A.ev)}{chk("dishwasher", "Dishwasher", A.dishwasher)}{chk("disposal", "Disposal", A.disposal)}{chk("microwave", "Microwave circuit", A.microwave)}{chk("sumpPump", "Sump pump", A.sumpPump)}{chk("recessedKitchen", "Recessed kitchen lights", A.recessedKitchen)}{chk("canLights", "Recessed cans in living spaces", !!A.canLights)}{chk("allCans", "Cans in every room (bedrooms, office, closets, halls)", !!A.allCans)}{chk("ceilingFans", "Ceiling fans in bedrooms and living rooms", !!A.ceilingFans)}{chk("lowVoltage", "TV outlets and doorbell chime", !!A.lowVoltage)}
+      {chk("ev", "EV charger", A.ev)}{chk("dishwasher", "Dishwasher", A.dishwasher)}{chk("disposal", "Disposal", A.disposal)}{chk("microwave", "Microwave circuit", A.microwave)}{chk("sumpPump", "Sump pump", A.sumpPump)}{chk("recessedKitchen", "Recessed kitchen lights", A.recessedKitchen)}{chk("canLights", "Recessed cans in living spaces", !!A.canLights)}{chk("allCans", "Cans in every room (bedrooms, office, closets, halls)", !!A.allCans)}{chk("bedroomFans", "Fan box at the center of each bedroom", A.bedroomFans !== false)}{chk("ceilingFans", "Ceiling fans in living rooms too", !!A.ceilingFans)}{chk("lowVoltage", "TV outlets and doorbell chime", !!A.lowVoltage)}
       {chk("outdoorReceptacles.front", "Front outdoor receptacle", A.outdoorReceptacles.front)}{chk("outdoorReceptacles.rear", "Rear outdoor receptacle", A.outdoorReceptacles.rear)}
       {num("receptacleGapFt", "Wall between receptacles ft (12 = code)", A.receptacleGapFt ?? 12)}{num("ceilingFt", "Ceiling ft", A.ceilingFt)}{num("evAmps", "EV breaker A", A.evAmps)}{num("wasteFraction", "Waste (0.1 = 10%)", A.wasteFraction)}{num("outsideAreaFactor", "Outside area ×", A.outsideAreaFactor)}
       <h4 className="sec">Load assumptions (VA)</h4>
@@ -557,7 +590,7 @@ export function useResi(a: ResiArgs) {
 
   const panel: ReactNode = (
     <div style={{ fontSize: 12.5 }}>
-      {Tabs}{modeBar}
+      {layerBar}{Tabs}{modeBar}
       {tab === "rooms" && roomsTab}{tab === "devices" && devicesTab}{tab === "circuits" && circuitsTab}{tab === "service" && serviceTab}{tab === "panel" && panelTab}{tab === "output" && outputTab}{tab === "ask" && askTab}{tab === "setup" && setupTab}
       <p className="muted" style={{ marginTop: 10, borderTop: "1px solid var(--line)", paddingTop: 6 }}>A proposed layout for a licensed electrician to review. Code sections are paraphrased pointers. Check the adopted code edition, local amendments and the utility's rules before building from it.</p>
     </div>

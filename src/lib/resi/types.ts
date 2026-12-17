@@ -5,7 +5,7 @@ export type RoomType =
   | "garage" | "basement" | "utility" | "office" | "porch" | "stairs" | "other";
 
 /** A door or wide opening on one wall of a room. `edge` is the index of the polygon edge it sits on. */
-export type Opening = { edge: number; offset: number; width: number; kind: "door" | "opening" | "exterior" | "garage-overhead"; toCloset?: boolean }; // toCloset: the door into a closet off this room, not a way in
+export type Opening = { edge: number; offset: number; width: number; kind: "door" | "opening" | "exterior" | "garage-overhead"; toCloset?: boolean; open?: boolean }; // toCloset: the door into a closet off this room, not a way in. open: no wall here, the room runs into the next (worked out when devices are laid out, never stored)
 export type Counter = { edge: number; from: number; to: number };
 
 export type Room = {
@@ -35,6 +35,7 @@ export type Assumptions = {
   recessedKitchen: boolean;
   canLights?: boolean;              // recessed cans through the living spaces, as most new-build plans draw them
   allCans?: boolean;                // cans in every room as well: each bedroom (about 4), the office, closets and halls (an all-can spec)
+  bedroomFans?: boolean;            // a ceiling fan box at the center of each bedroom (on by default; most new builds frame for one)
   ceilingFans?: boolean;            // a ceiling fan outlet, on its own switch, in bedrooms and living rooms
   lowVoltage?: boolean;            // a TV outlet in each bedroom, living room and office, and a doorbell chime at the entry
   receptacleGapFt?: number;        // most wall between receptacles in living rooms and bedrooms; 12 is the code minimum (6 ft rule), a builder spec is often 8-10
@@ -91,7 +92,7 @@ export const isLowerLevel = (rooms: Room[]): boolean => !isEntryLevel(rooms) && 
 export const defaultAssumptions = (): Assumptions => ({
   edition: "2023", range: "electric", dryer: "electric", waterHeater: "electric",
   hvac: { condenser: true, furnace: true, heatPumpOrElectricHeat: false },
-  ev: false, dishwasher: true, disposal: true, microwave: true, sumpPump: false,
+  bedroomFans: true, ev: false, dishwasher: true, disposal: true, microwave: true, sumpPump: false,
   ceilingFt: 8, outdoorReceptacles: { front: true, rear: true }, kitchenCountersAssumed: false, recessedKitchen: false,
   generalAmps: 15, wire: "nm", wasteFraction: 0.1, outsideAreaFactor: 1.1, evAmps: 50,
   loads: { range: 12000, dryer: 5000, waterHeater: 4500, dishwasher: 1200, disposal: 900, microwave: 1500, furnaceFan: 600, acVA: 4800, heatKw: 0, sump: 600 },
