@@ -3,6 +3,7 @@ import { classify, detectRegions, inferOpenings, regionsToRooms, roomsFromPlan, 
 import { normLabel, type LabelPrefs } from "./labelmemory";
 import type { Pt, Room, RoomType } from "./types";
 import { area, centroid } from "./geom";
+import { splitTails } from "./neck";
 
 /**
  * Label-anchored room finding. A room label on the plan ("KITCHEN", "PRIMARY BEDROOM") says a room is there and roughly where, so every label
@@ -573,6 +574,28 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
       drop.add(gone);
     }
     if (drop.size) { g = { ...g, regions: g.regions.filter((r) => !drop.has(r as Region)) }; leftovers = leftovers.filter((r) => !drop.has(r)); } }
+  // An open plan lets one label grow down the hall that leads off it. A strip under about 4.5 ft wide hanging off a big room is the hall:
+  // cut it loose as its own space (named by the same rules as any unlabeled space) so the room keeps its own shape.
+  { const tailOf: Region[] = [];
+    for (const b of g.regions) {
+      const t = use[b.seed].type; if (sqft(b) < 150 || t === "garage" || t === "porch" || t === "bath" || t === "closet" || t === "hall") continue;
+      const M = px(1), x0 = Math.max(0, Math.floor(b.bbox.x0) - M), y0 = Math.max(0, Math.floor(b.bbox.y0) - M), cw = Math.min(img.w, Math.ceil(b.bbox.x1) + M) - x0, ch = Math.min(img.h, Math.ceil(b.bbox.y1) + M) - y0;
+      if (cw < 4 || ch < 4) continue;
+      const m = new Uint8Array(cw * ch);
+      for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) if (inPoly({ x: x0 + x + 0.5, y: y0 + y + 0.5 }, b.poly)) m[y * cw + x] = 1;
+      const cut = splitTails(m, cw, ch, px(2.2), Math.round(20 * pxPerSqFt), px(6));
+      if (!cut) continue;
+      const region = (mm: Uint8Array): Region | null => {
+        let a = 0; for (let i = 0; i < mm.length; i++) a += mm[i];
+        const ring = simplify(traceContour(mm, cw, ch), Math.max(1, px(0.15))); if (ring.length < 3) return null;
+        const pts = ring.map((q) => ({ x: q.x + x0, y: q.y + y0 })), xs = pts.map((q) => q.x), ys = pts.map((q) => q.y);
+        return { poly: pts, areaPx: a, bbox: { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }, radiusPx: b.radiusPx };
+      };
+      const body = region(cut.body), tails = cut.tails.map(region).filter((r): r is Region => !!r);
+      if (!body || !tails.length || sqft(body) < 0.5 * sqft(b)) continue;
+      Object.assign(b, body); tailOf.push(...tails);
+    }
+    leftovers = [...leftovers, ...tailOf]; }
   const regions: Region[] = [...g.regions, ...leftovers];
   // a big space with no label (an open great room, a hall) is still a room: it gets a plain name and a question instead of being lost
   // kitchen appliances printed inside an unlabeled space say it is the kitchen (open plans often name only the bedrooms)

@@ -8,6 +8,7 @@ import type { IconName } from "./components/Icons";
 import { useResi } from "./components/Resi";
 import { classify, eraseBoxes } from "./lib/resi/detect";
 import { roomSeeds, roomsFromSheet } from "./lib/resi/grow";
+import { applyDoors, findDoors, toFeet } from "./lib/resi/doors";
 import { nameLoneNumbers, roomLabelWords } from "./lib/resi/ocrlabels";
 import { readSheet } from "./lib/resi/sheet";
 import type { Room } from "./lib/resi/types";
@@ -2344,6 +2345,18 @@ export function App() {
     if (ok.length) saveLib(addEntries(loadLib(), ok));
     return ok.length;
   };
+  /** Door swings drawn on the sheet (a quarter-circle with its leaf) replace the guessed doors, so alarms and switches know where the doors really are. */
+  const withDrawnDoors = async (p: { getViewport: (o: { scale: number }) => { transform: unknown }; getOperatorList: (o?: any) => Promise<unknown> }, rooms: Room[], ft: number, say?: (m: string) => void): Promise<Room[]> => {
+    try {
+      const vt = p.getViewport({ scale: 1 }).transform as unknown as number[];
+      const g = extractGeometry((await p.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, vt);
+      const doors = findDoors(g.arcs, g.segs, ft).map((d) => toFeet(d, ft));
+      if (!doors.length) return rooms;
+      const out = applyDoors(rooms, doors);
+      say?.(`Read ${doors.length} doors from the drawn door swings.`);
+      return out;
+    } catch { return rooms; }
+  };
   const detectRooms = async (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => {
     // Walk the room labels first: they say where the floor plan is on a busy sheet (a detail drawing at another scale sits beside it) and
     // where each room starts. The plan area is then redrawn at a sharp scale so thin lines and heavy walls can be told apart. The same steps
@@ -2403,7 +2416,7 @@ export function App() {
     if (read) {
       if (read.tries > 1) o?.onStatus?.("A room label sat near the edge of the plan area, so I widened the area and read it again.");
       lastSheet.current = { im: { w: read.im.w, h: read.im.h, data: new Uint8ClampedArray(read.im.data) }, texts: read.texts.map((t) => ({ str: t.str, x: t.x, y: t.y, w: t.w ?? 0, h: t.h ?? 0 })), s: read.s, x0: read.area.x0, y0: read.area.y0, ft };
-      return read.rooms;
+      return await withDrawnDoors(p, read.rooms, ft, o?.onStatus);
     }
     o?.onStatus?.("No room labels found on this sheet, so the whole page is being used. For better results, use Set plan area around the floor plan and tick the drawn-labels box.");
     const { raster, s } = await renderRaster(page);
