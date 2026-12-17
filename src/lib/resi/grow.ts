@@ -437,6 +437,18 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   // a stair seed comes from the tread notes alone; if it swallowed a whole open space it was not where the stairs are, so grow again without it
   const bigStair = g.regions.filter((r) => use[r.seed].type === "stairs" && r.areaPx / pxPerSqFt > 160).map((r) => r.seed);
   if (bigStair.length) { use = use.filter((_, i) => !bigStair.includes(i)); g = run(use, g.hatched); }
+  // a bedroom label that grew over concrete, slab or garage notes is a stray number (a detail callout), not a bedroom: grow again without it
+  { const NOT_BED = /\b(garage|concrete|slab|granular)\b/i;
+    const stray = g.regions.filter((r) => use[r.seed].type === "bedroom" && texts.some((t) => NOT_BED.test(t.str) && inPoly({ x: t.x, y: t.y }, r.poly))).map((r) => r.seed);
+    if (stray.length) { use = use.filter((_, i) => !stray.includes(i)); g = run(use, g.hatched); } }
+  // two garage labels in one open space (a note about "garage walls" beside the real "2 CAR GARAGE") split it in two: keep the fuller label
+  { const gs = g.regions.filter((r) => use[r.seed].type === "garage"), drop = new Set<number>();
+    for (let i = 0; i < gs.length; i++) for (let j = i + 1; j < gs.length; j++) {
+      const a = gs[i], b = gs[j], gap = px(1);
+      if (a.bbox.x1 + gap < b.bbox.x0 || b.bbox.x1 + gap < a.bbox.x0 || a.bbox.y1 + gap < b.bbox.y0 || b.bbox.y1 + gap < a.bbox.y0) continue;
+      drop.add(use[a.seed].text.length >= use[b.seed].text.length ? b.seed : a.seed);
+    }
+    if (drop.size) { use = use.filter((_, i) => !drop.has(i)); g = run(use, g.hatched); } }
   // a patio label set outside the walls can run off along the strip between the house and its dimension lines, around or along a whole
   // row of townhomes: a band over 45 ft long and five times as long as deep, or one that fills little of its box, is no patio. Grow without it and size the patio from its label instead.
   // Another patio label along the same band takes it over once the first is gone, so look again.
