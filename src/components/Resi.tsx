@@ -170,8 +170,10 @@ export function useResi(a: ResiArgs) {
     const box0 = planBox[page];
     for (const f of order) {
       say(`${why}. Trying ${canonicalScale(f)}…`);
-      const got = await a.detectRooms({ ft: f / 72, ocr: readDrawn, area: box0 && fpu ? { x0: box0.x0 / fpu, y0: box0.y0 / fpu, x1: box0.x1 / fpu, y1: box0.y1 / fpu } : box0 ? undefined : undefined, onStatus: () => {} });
+      const got = await a.detectRooms({ ft: f / 72, ocr: readDrawn, area: box0 ? { x0: box0.x0 / (fpu ?? 1), y0: box0.y0 / (fpu ?? 1), x1: box0.x1 / (fpu ?? 1), y1: box0.y1 / (fpu ?? 1) } : undefined, onStatus: () => {} });
       if (looksLikeHouse(got)) {
+        // the plan area is kept in feet, so it moves with the scale
+        if (box0) { const k = f / 72 / (fpu ?? 1); setPlanBox((b) => ({ ...b, [page]: { x0: box0.x0 * k, y0: box0.y0 * k, x1: box0.x1 * k, y1: box0.y1 * k } })); }
         a.applyPrintedScale({ text: canonicalScale(f), feetPerPaperInch: f }); const how = await layoutFor(got, f / 72);
         say(`${why}, so I read ${got.length} rooms at ${canonicalScale(f)}, the first scale that gives a house of believable size. Check it against a known dimension and change the scale if it is wrong.${how}`);
         return true;
@@ -192,8 +194,10 @@ export function useResi(a: ResiArgs) {
       if (!rooms.length) { say("No closed rooms were found. If the walls have gaps, trace rooms by hand or draw the missing wall line."); return; }
       // A wrong scale is the commonest reason for a poor result: rooms come out tiny and almost all are dropped.
       const total = rooms.reduce((t, r) => t + area(r.poly), 0), perInch = fpu * 72;
-      const scaleOff = perInch > 0 && (perInch < 0.9 || perInch > 40 || total < 300 || rooms.length < 3);
-      if (scaleOff && replace && !retried) { if (await searchScale(`The scale (${perInch.toFixed(2)} ft per paper inch) gave only ${rooms.length} room${rooms.length === 1 ? "" : "s"}`)) return; return; }
+      // a plan area you drew around the whole floor plan is rarely under 28 ft across: smaller means the scale is set too fine (1/2" for a 1/4" plan)
+      const boxFt = box ? Math.max(box.x1 - box.x0, box.y1 - box.y0) : Infinity;
+      const scaleOff = perInch > 0 && (perInch < 0.9 || perInch > 40 || total < 300 || rooms.length < 3 || boxFt < 28);
+      if (scaleOff && replace && !retried) { if (await searchScale(`The scale (${perInch.toFixed(2)} ft per paper inch) gave ${boxFt < 28 ? "a plan area under 28 ft across" : `only ${rooms.length} room${rooms.length === 1 ? "" : "s"}`}`)) return; return; }
       if (scaleOff) say(`Only ${rooms.length} room${rooms.length === 1 ? "" : "s"} (${Math.round(total)} sq ft) found. The sheet scale may be wrong: it is set to ${perInch.toFixed(2)} ft per paper inch. A 1/4" = 1'-0" plan should read 4. Fix the scale, then Find rooms again.`);
       if (replace) {
         if (layout && layout.devices.some((d) => d.edited) && !confirm("Replace the rooms and rebuild the layout? Devices you added, moved or edited will be lost.")) return;
@@ -378,7 +382,7 @@ export function useResi(a: ResiArgs) {
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
         <button className="btn" disabled={busy} onClick={() => void findRooms(true)}>{busy ? "Working…" : layout ? "Find rooms again" : "Find rooms on this page"}</button>
         <label className="muted" style={{ display: "flex", gap: 4, alignItems: "center", width: "100%" }}><input type="checkbox" checked={readDrawn} onChange={(e) => setReadDrawn(e.target.checked)} />Also read labels drawn as lines (slower, about a minute)</label>
-        <button className={`btn${mode.k === "area" ? " on" : ""}`} disabled={!fpu} onClick={() => setMode({ k: "area" })}>{planBox[page] ? "Reset plan area" : "Set plan area"}</button>
+        <button className={`btn${mode.k === "area" ? " on" : ""}`} onClick={() => setMode({ k: "area" })}>{planBox[page] ? "Reset plan area" : "Set plan area"}</button>
         {planBox[page] && <button className="btn" onClick={() => setPlanBox((b) => { const n = { ...b }; delete n[page]; return n; })}>Clear area</button>}
         <button className={`btn${mode.k === "room" ? " on" : ""}`} disabled={!fpu} onClick={() => setMode({ k: "room" })}>Click a room</button>
         <button className="btn" disabled={!fpu} onClick={() => setMode({ k: "trace", pts: [] })}>Trace a room</button>

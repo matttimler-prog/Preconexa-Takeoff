@@ -2424,7 +2424,7 @@ export function App() {
     const clean = eraseBoxes(raster, boxes.map((b) => ({ x: b.x * s, y: b.y * s, w: b.w * s, h: b.h * s })));
     const whole = roomsFromSheet(clean, texts, ft / s, { prefs: loadPrefs() }).rooms;
     // a whole sheet with no readable labels (title block, schedules, two drawings) reads as dozens of fake rooms: no house has that many
-    if (whole.length > 40) { o?.onStatus?.(`Read ${whole.length} "rooms" from the whole sheet, which is not a house, so none were kept. Use Set plan area around the main floor plan and tick the drawn-labels box, then find rooms again.`); return []; }
+    if (whole.length > 20 || whole.some((r) => r.poly.reduce((t, p, k) => { const q = r.poly[(k + 1) % r.poly.length]; return t + p.x * q.y - q.x * p.y; }, 0) / 2 > 1500 || r.poly.reduce((t, p, k) => { const q = r.poly[(k + 1) % r.poly.length]; return t + p.x * q.y - q.x * p.y; }, 0) / 2 < -1500)) { o?.onStatus?.(`Read ${whole.length} "rooms" from the whole sheet, which is not one house, so none were kept. Use Set plan area around the main floor plan and tick the drawn-labels box, then find rooms again.`); return []; }
     return whole;
   };
   /** Device stamps the designer drew on this page, matched to the page's own symbol legend. Null when it has no stamp legend. */
