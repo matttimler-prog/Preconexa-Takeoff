@@ -78,6 +78,7 @@ import { spaceReport, spacesCsv } from "./lib/spaces";
 import { legendRows, legendSize } from "./lib/legend";
 import { parsePages } from "./lib/pagesel";
 import { tintInk, tintMatrix } from "./lib/imagepdf";
+import { printedArea } from "./lib/resi/review";
 import { History, newHistory, push, redo as redoH, undo as undoH, canRedo, canUndo } from "./lib/history";
 import { Measurement, Takeoff, UNITS, MAX_LAYER_DEPTH, layerDepth, layerDescendants, layerItems, layerTree, layerVisible, nextSeq, deleteLayer, ensureLayer, costKey, extended, measureLabel, quantity, scaleFor, setScale, shapeOf, summarize, summaryCsv, toCsv } from "./lib/takeoff";
 import { ToolChest, ToolPreset, addTool, defaultChest, newId } from "./lib/toolchest";
@@ -2321,6 +2322,7 @@ export function App() {
     const r = await runDetect(page);
     return r.plan ?? (r.cands.length === 1 && !r.nts ? { text: r.cands[0]!.text, feetPerPaperInch: r.cands[0]!.feetPerPaperInch } : null);
   };
+  const printedAreaOnSheet = async () => { try { return printedArea((await pageBoxes(page)).map((b) => b.str)); } catch { return null; } };
   const applyPrintedScale = (c: { text: string; feetPerPaperInch: number }) => apply((x) => setScale(x, [page], presetFeetPerUnit(c.feetPerPaperInch), `set to the printed scale "${c.text}"`));
   const lastSheet = useRef<{ im: { w: number; h: number; data: Uint8ClampedArray }; texts: { str: string; x: number; y: number; w: number; h: number }[]; s: number; x0: number; y0: number; ft: number } | null>(null);
   /** Save a picture of each confirmed room's label into the label library, so later plans find it without reading characters or an AI. */
@@ -2449,7 +2451,7 @@ export function App() {
     }
     return classifyStamps(stamps, rows, (b) => { const c = crops.get(b); return c ? { a: c.a, w: c.w, h: c.h } : { a: new Float32Array(0), w: 0, h: 0 }; });
   };
-  const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, embedded: !!parentOrigin(window, window, document.referrer), askAI, learnLabels, printedScale, applyPrintedScale, projectName: fileName.replace(/\.pdf$/i, ""), drawnSymbols });
+  const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, embedded: !!parentOrigin(window, window, document.referrer), askAI, learnLabels, printedScale, printedArea: printedAreaOnSheet, applyPrintedScale, projectName: fileName.replace(/\.pdf$/i, ""), drawnSymbols });
 
   const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Overlay sheets" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : rightTab === "resi" ? "Residential layout" : "Keyboard shortcuts";
 

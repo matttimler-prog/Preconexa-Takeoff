@@ -13,7 +13,7 @@ export type Op =
   | { op: "setAssumption"; key: string; value: string | number | boolean }
   | { op: "setRoomType"; roomId: string; type: RoomType }
   | { op: "addRoom"; room: Room }
-  | { op: "updateRoom"; roomId: string; patch: Partial<Pick<Room, "name" | "type" | "poly" | "openings" | "counters" | "islandFt" | "bays" | "sleeping" | "unit">> }
+  | { op: "updateRoom"; roomId: string; patch: Partial<Pick<Room, "name" | "type" | "poly" | "openings" | "counters" | "islandFt" | "bays" | "sleeping" | "unit" | "confirmed">> }
   | { op: "deleteRoom"; roomId: string }
   | { op: "regenerate" }
   | { op: "autoCircuits" }
@@ -165,7 +165,7 @@ export function applyOps(start: Layout, ops: Op[]): ApplyResult {
       case "updateRoom": {
         if (!l.rooms.some((r) => r.id === o.roomId)) { fail(`no room ${o.roomId}.`); break; }
         if (o.patch.type && !ROOM_TYPES.includes(o.patch.type)) { fail(`unknown room type "${o.patch.type}".`); break; }
-        l = { ...l, rooms: l.rooms.map((r) => (r.id === o.roomId ? { ...r, ...o.patch } : r)) }; regen = true; applied++;
+        l = { ...l, rooms: l.rooms.map((r) => (r.id === o.roomId ? { ...r, ...o.patch } : r)) }; regen = Object.keys(o.patch).some((k) => k !== "confirmed"); applied++;
         if (o.patch.unit !== undefined) reauto = true; // a room moved to another unit is fed from that unit's panel
         break;
       }

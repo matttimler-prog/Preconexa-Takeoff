@@ -17,6 +17,7 @@ export type Room = {
   islandFt?: number; // kitchen island or peninsula length
   bays?: number; // garage car bays
   sleeping?: boolean;
+  confirmed?: boolean; // a person checked this room's shape, name and type
   merged?: string[]; // detection found more than one room name inside one open space
   unit?: number; // dwelling unit (1, 2, ...) on a duplex or multi-unit plan; each unit has its own panel and meter
 };

@@ -1,8 +1,9 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import type { Takeoff } from "../lib/takeoff";
 import type { Pt } from "../lib/measure";
 import { ElecSymbol, SymbolIcon } from "./ElecSymbol";
+import { areaCheck, removeVertex, roomColor, roomFlags, splitEdge } from "../lib/resi/review";
 import type { Circuit, DeviceKind, Layout, Opening, Room, RoomType } from "../lib/resi/types";
 import { defaultAssumptions } from "../lib/resi/types";
 import { newLayout } from "../lib/resi/rules";
@@ -61,7 +62,7 @@ const CIRCUIT_COLORS = ["#e11d48", "#2563eb", "#16a34a", "#d97706", "#7c3aed", "
 export type ResiArgs = {
   t: Takeoff; apply: (f: (t: Takeoff) => Takeoff) => void; page: number; fpu: number | undefined; zoom: number;
   svgRef: RefObject<SVGSVGElement | null>; tool: string; say: (s: string) => void;
-  detectRooms: (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => Promise<Room[]>; embedded: boolean; learnLabels: (rooms: Room[]) => number; printedScale: () => Promise<{ text: string; feetPerPaperInch: number } | null>; applyPrintedScale: (c: { text: string; feetPerPaperInch: number }) => void; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
+  detectRooms: (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => Promise<Room[]>; embedded: boolean; learnLabels: (rooms: Room[]) => number; printedScale: () => Promise<{ text: string; feetPerPaperInch: number } | null>; printedArea?: () => Promise<{ sf: number; text: string } | null>; applyPrintedScale: (c: { text: string; feetPerPaperInch: number }) => void; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
   /** The devices the designer drew on this sheet as stamps, matched to its symbol legend (null when it has none). */
   drawnSymbols?: () => Promise<DrawnResult | null>;
 };
@@ -114,6 +115,11 @@ export function useResi(a: ResiArgs) {
   const wiresOn = showWires !== "none";
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState<{ id: string; at: Pt; moved: boolean } | null>(null);
+  const [vdrag, setVdrag] = useState<{ id: string; i: number; at: Pt } | null>(null); // a room corner being moved
+  const [printed, setPrinted] = useState<{ sf: number; text: string } | null>(null);
+  const roomCount = layout?.rooms.length ?? 0;
+  useEffect(() => { if (!roomCount || !a.printedArea) return; let dead = false; void a.printedArea().then((p) => { if (!dead) setPrinted(p); }); return () => { dead = true; }; // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomCount, page]);
   const [chat, setChat] = useState<{ role: "user" | "assistant"; content: string }[]>([]);
   const [draft, setDraft] = useState("");
   const [proposal, setProposal] = useState<{ ops: Op[]; preview: Preview; dropped: string[] } | null>(null);
@@ -271,14 +277,15 @@ export function useResi(a: ResiArgs) {
     return (
       <g>
         {layers.rooms && layout.rooms.map((rm) => {
-          const c = centroidOf(rm.poly);
-          return (<g key={rm.id} pointerEvents="none">
-            <polygon points={rm.poly.map(pt).join(" ")} fill={rm.id === selRoom ? "#0891b233" : "#0891b210"} stroke="#0891b2" strokeWidth={1.2 / zoom} strokeDasharray={`${4 / zoom} ${3 / zoom}`} />
-            <text x={c.x * k} y={c.y * k} fontSize={fs * 1.3} textAnchor="middle" fill="#0e7490" style={{ paintOrder: "stroke" }} stroke="#fff" strokeWidth={2 / zoom}>{rm.name}</text>
-            {rm.openings.map((o, i) => { const A = rm.poly[o.edge], B = rm.poly[(o.edge + 1) % rm.poly.length], L = dist(A, B) || 1, ux = (B.x - A.x) / L, uy = (B.y - A.y) / L;
+          const poly = vdrag?.id === rm.id ? rm.poly.map((p, i) => (i === vdrag.i ? vdrag.at : p)) : rm.poly, c = centroidOf(poly), col = roomColor(layout.rooms, rm.id), on = rm.id === selRoom;
+          return (<g key={rm.id}>
+            <polygon pointerEvents="none" points={poly.map(pt).join(" ")} fill={col} fillOpacity={on ? 0.42 : 0.24} stroke={col} strokeWidth={(on ? 2.4 : 1.4) / zoom} strokeDasharray={rm.confirmed ? undefined : `${5 / zoom} ${3 / zoom}`} />
+            <text x={c.x * k} y={c.y * k} fontSize={fs * 1.3} textAnchor="middle" fill="#111827" fontWeight={on ? 700 : 600} style={{ paintOrder: "stroke", cursor: mode.k === "none" ? "pointer" : "default" }} stroke="#fff" strokeWidth={2.4 / zoom} pointerEvents={mode.k === "none" && a.tool === "select" ? "all" : "none"} onClick={(e) => { e.stopPropagation(); setSelRoom(rm.id); }}>{rm.confirmed ? "✓ " : ""}{rm.name}</text>
+            <text x={c.x * k} y={c.y * k + fs * 1.5} fontSize={fs * 0.95} textAnchor="middle" fill="#334155" pointerEvents="none" style={{ paintOrder: "stroke" }} stroke="#fff" strokeWidth={2 / zoom}>{Math.round(area(poly))} sq ft</text>
+            <g pointerEvents="none">{rm.openings.map((o, i) => { const A = rm.poly[o.edge], B = rm.poly[(o.edge + 1) % rm.poly.length], L = dist(A, B) || 1, ux = (B.x - A.x) / L, uy = (B.y - A.y) / L;
               const p0 = { x: A.x + ux * o.offset, y: A.y + uy * o.offset }, p1 = { x: A.x + ux * (o.offset + o.width), y: A.y + uy * (o.offset + o.width) };
               return <line key={i} x1={p0.x * k} y1={p0.y * k} x2={p1.x * k} y2={p1.y * k} stroke={o.kind === "exterior" ? "#dc2626" : o.kind === "garage-overhead" ? "#6b7280" : "#92400e"} strokeWidth={3 / zoom} />; })}
-            {rm.counters?.map((cn, i) => { const A = rm.poly[cn.edge], B = rm.poly[(cn.edge + 1) % rm.poly.length]; return <line key={`c${i}`} x1={A.x * k} y1={A.y * k} x2={B.x * k} y2={B.y * k} stroke="#7c3aed" strokeWidth={4 / zoom} strokeOpacity={0.5} />; })}
+            {rm.counters?.map((cn, i) => { const A = rm.poly[cn.edge], B = rm.poly[(cn.edge + 1) % rm.poly.length]; return <line key={`c${i}`} x1={A.x * k} y1={A.y * k} x2={B.x * k} y2={B.y * k} stroke="#7c3aed" strokeWidth={4 / zoom} strokeOpacity={0.5} />; })}</g>
           </g>);
         })}
         {wires.map((c, i) => {
@@ -319,12 +326,25 @@ export function useResi(a: ResiArgs) {
             </g>
           );
         })}
+        {layers.rooms && selRoom && mode.k === "none" && (() => {
+          const rm = layout.rooms.find((x) => x.id === selRoom); if (!rm) return null;
+          const poly = vdrag?.id === rm.id ? rm.poly.map((p, i) => (i === vdrag.i ? vdrag.at : p)) : rm.poly, hr = 5 / zoom;
+          return (<g>
+            {poly.map((p, i) => { const q = poly[(i + 1) % poly.length]; return <circle key={`m${i}`} cx={((p.x + q.x) / 2) * k} cy={((p.y + q.y) / 2) * k} r={hr * 0.7} fill="#fff" stroke="#111827" strokeWidth={1 / zoom} style={{ cursor: "copy" }} pointerEvents="all"
+              onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); const n = splitEdge(rm, i); run([{ op: "updateRoom", roomId: rm.id, patch: { poly: n.poly, openings: n.openings, counters: n.counters } }]); say("Added a corner. Drag any square to reshape the room."); }}><title>Add a corner here</title></circle>; })}
+            {poly.map((p, i) => <rect key={`v${i}`} x={p.x * k - hr} y={p.y * k - hr} width={hr * 2} height={hr * 2} fill="#111827" stroke="#fff" strokeWidth={1 / zoom} style={{ cursor: "move" }} pointerEvents="all"
+              onPointerDown={(e) => { e.stopPropagation(); (e.currentTarget as Element).setPointerCapture(e.pointerId); setVdrag({ id: rm.id, i, at: rm.poly[i] }); }}
+              onPointerMove={(e) => { if (vdrag?.id !== rm.id || vdrag.i !== i) return; const f = toFt(e); if (f) setVdrag({ id: rm.id, i, at: f }); }}
+              onPointerUp={() => { if (vdrag?.id !== rm.id || vdrag.i !== i) return; const to = vdrag.at; setVdrag(null); if (dist(to, rm.poly[i]) > tolFt(2)) run([{ op: "updateRoom", roomId: rm.id, patch: { poly: rm.poly.map((q, j) => (j === i ? to : q)), confirmed: false } }]); }}
+              onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); if (rm.poly.length <= 3) { say("A room needs at least three corners."); return; } const n = removeVertex(rm, i); run([{ op: "updateRoom", roomId: rm.id, patch: { poly: n.poly, openings: n.openings, counters: n.counters } }]); }}><title>Drag to move this corner. Right-click to remove it.</title></rect>)}
+          </g>);
+        })()}
         {boxEl}
         {mode.k === "trace" && mode.pts.length > 0 && <g pointerEvents="none"><polyline points={mode.pts.map(pt).join(" ")} fill="none" stroke="#0891b2" strokeWidth={2 / zoom} />{mode.pts.map((q, i) => <circle key={i} cx={q.x * k} cy={q.y * k} r={(i === 0 ? 5 : 3) / zoom} fill="#0891b2" />)}</g>}
       </g>
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layout, fpu, zoom, mode, selDev, selCircuit, selRoom, showWires, layers, drag, a.tool, planBox, page]);
+  }, [layout, fpu, zoom, mode, selDev, selCircuit, selRoom, showWires, layers, drag, vdrag, a.tool, planBox, page]);
 
   // ---------------------------------------------------------------- panel
   const Tabs = (
@@ -372,8 +392,27 @@ export function useResi(a: ResiArgs) {
         <button className="btn" style={{ height: 22 }} disabled={!libN} onClick={() => { if (confirm("Forget every saved label?")) { saveLib([]); setLibN(0); } }}>Forget</button></div>
       <p className="muted" style={{ margin: "6px 0" }}>Rooms are found where walls close, named from the plan's own text. On a sheet with several drawings or no readable labels, use Set plan area (two corners around the floor plan) first. Doors, exterior doors and counters are guesses until you check them.</p>
       {layout && layout.questions.length > 0 && <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: 4, padding: 6, margin: "6px 0" }}><b>Check these</b>{layout.questions.map((q) => <div key={q.id} style={{ marginTop: 3 }}>• {q.text}</div>)}</div>}
+      {layout && layout.rooms.length > 0 && (() => {
+        const flagged = layout.rooms.filter((r) => !r.confirmed && roomFlags(r).length), done = layout.rooms.filter((r) => r.confirmed).length, chk = printed ? areaCheck(layout.rooms, printed.sf, layout.assumptions.outsideAreaFactor) : null;
+        return (<div style={{ border: "1px solid #cbd5e1", borderRadius: 4, padding: 6, margin: "6px 0", background: "#f8fafc" }}>
+          <div><b>{layout.rooms.length} rooms</b> · <span style={{ color: "#15803d" }}>{done} confirmed</span> · <span style={{ color: flagged.length ? "#b45309" : "#64748b" }}>{flagged.length} to check</span></div>
+          {chk ? <div style={{ marginTop: 3, color: chk.ok ? "#15803d" : "#b45309" }}>{chk.ok ? "✓ " : "⚠ "}Rooms total about {Math.round(chk.outside).toLocaleString()} sq ft outside ({Math.round(chk.found).toLocaleString()} inside) against {printed!.sf.toLocaleString()} printed on the sheet: {chk.pct >= 0 ? "+" : ""}{chk.pct.toFixed(0)}%.{!chk.ok && (chk.pct < 0 ? " A room may be missing or cut short." : " Rooms may overlap or run past the walls.")}</div>
+            : <div className="muted" style={{ marginTop: 3 }}>No printed floor area was found in this sheet's text (it may be drawn as lines). Type the area the sheet shows to check against it: <input type="number" min={100} max={20000} placeholder="sq ft" style={{ width: 70 }} onChange={(e) => { const v = Number(e.target.value); setPrinted(v >= 100 ? { sf: v, text: "typed" } : null); }} /></div>}
+          <div style={{ display: "flex", gap: 6, marginTop: 5 }}>
+            <button className="btn" onClick={() => { const ok = layout.rooms.filter((r) => !r.confirmed && !roomFlags(r).length); ok.forEach((r) => run([{ op: "updateRoom", roomId: r.id, patch: { confirmed: true } }])); say(`Confirmed ${ok.length} rooms that looked right. ${flagged.length ? `${flagged.length} still need a look.` : "Every room is confirmed."}`); }}>Confirm rooms that look right</button>
+            {flagged[0] && <button className="btn" onClick={() => setSelRoom(flagged[0].id)}>Go to first to check</button>}
+          </div>
+          <div className="muted" style={{ marginTop: 4 }}>Colors on the sheet match the list. Dashed outline = not confirmed. Click a room's name on the sheet or in the list, then drag its black squares to fix the boundary; click a white dot to add a corner, right-click a square to remove one.</div>
+        </div>);
+      })()}
       {layout?.rooms.map((r) => (
-        <div key={r.id} className={`row${selRoom === r.id ? " on" : ""}`} style={{ display: "block", cursor: "pointer" }} onClick={() => setSelRoom(r.id)}>
+        <div key={r.id} className={`row${selRoom === r.id ? " on" : ""}`} style={{ display: "block", cursor: "pointer", borderLeft: `6px solid ${roomColor(layout.rooms, r.id)}` }} onClick={() => setSelRoom(r.id)}>
+          <div style={{ display: "flex", gap: 4, marginBottom: 3, alignItems: "center" }}>
+            {r.confirmed ? <span style={{ color: "#15803d", fontWeight: 600 }}>✓ Confirmed</span> : roomFlags(r).length ? <span style={{ color: "#b45309", fontWeight: 600 }}>⚠ Check</span> : <span className="muted">Looks right</span>}
+            <span className="grow" />
+            <button className="btn" style={{ height: 22 }} onClick={(e) => { e.stopPropagation(); run([{ op: "updateRoom", roomId: r.id, patch: { confirmed: !r.confirmed } }]); }}>{r.confirmed ? "Unconfirm" : "Confirm"}</button>
+          </div>
+          {!r.confirmed && roomFlags(r).map((w, i) => <div key={i} style={{ color: "#b45309", fontSize: 12 }}>• {w}</div>)}
           <div style={{ display: "flex", gap: 4 }}>
             <input style={{ flex: 1, minWidth: 0 }} value={r.name} onChange={(e) => run([{ op: "updateRoom", roomId: r.id, patch: { name: e.target.value } }])} />
             <select value={r.type} onChange={(e) => { const type = e.target.value as RoomType; if (r.src) { savePrefs(learnType(loadPrefs(), r.src, type)); setTaught((n) => n + 1); } run([{ op: "setRoomType", roomId: r.id, type }]); }}>{ROOM_TYPES.map((x) => <option key={x}>{x}</option>)}</select>
