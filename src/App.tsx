@@ -2418,7 +2418,7 @@ export function App() {
     try {
       const vt = p.getViewport({ scale: 1 }).transform as unknown as number[];
       const g = extractGeometry((await p.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, vt);
-      const leaders = findLeaders(g.segs, 10, 160, 14);
+      const leaders = findLeaders(g.segs, 10, 160, 14, g.arcs);
       if (leaders.length) anchor = (c, hw, hh, push) => tipFor(leaders, c, hw, hh, push);
     } catch { /* no vector lines to read: names stay where they are */ }
     const read = await readSheet({ boxes, hints: sideCache.current.get(page), page: { w: base.width, h: base.height }, ft, area: o?.area, prefs: loadPrefs(), render, extra, locate, anchor });

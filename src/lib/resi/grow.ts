@@ -426,7 +426,7 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   const seeds = roomSeeds(texts, opts.prefs);
   // a name set outside its room with a leader arrow: the room is where the arrow points
   if (opts.anchor) { const hs = texts.map((t) => t.h ?? 0).filter((v) => v > 0).sort((a, b) => a - b), lineH = hs[Math.floor(hs.length / 2)] ?? 12;
-    for (const sd of seeds) { const t = opts.anchor({ x: sd.x, y: sd.y }, Math.max(2, sd.text.length * lineH * 0.3), lineH, lineH * 0.8); if (t) { sd.x = t.x; sd.y = t.y; } } }
+    for (const sd of seeds) { const t = opts.anchor({ x: sd.x, y: sd.y }, Math.max(2, sd.text.length * lineH * 0.5), lineH, lineH * 0.8); if (t) { sd.x = t.x; sd.y = t.y; } } }
   const shift = (rooms: Room[]) => (origin.x || origin.y ? rooms.map((r) => ({ ...r, poly: r.poly.map((p) => ({ x: p.x + origin.x, y: p.y + origin.y })) })) : rooms);
   // one label is too little to trust growth from, except a foundation plan's lone basement, which is the one space the sheet draws
   if (seeds.length < 2 && !(seeds.length === 1 && seeds[0].type === "basement")) return { rooms: shift(roomsFromPlan(img, texts, feetPerPx, opts).rooms), labelled: 0, missed: [] };
