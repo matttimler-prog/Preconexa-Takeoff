@@ -19,26 +19,25 @@ export function ElecSymbol({ kind, r, w, ring, dash }: { kind: DeviceKind; r: nu
   const line = (x1: number, y1: number, x2: number, y2: number, k = 1) => <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={col} strokeWidth={sw * k} strokeLinecap="round" />;
   const tag = (t: string, dx: number, dy: number, size = 0.75) => <text x={dx} y={dy} fontSize={r * size} fontWeight={700} fill={col} textAnchor="middle" dominantBaseline="middle" style={{ fontFamily: "Arial, sans-serif" }}>{t}</text>;
   const x = r * 0.7;
+  const stems = (n: 1 | 2) => <><circle r={r} {...base} />{(n === 1 ? [0] : [-r * 0.3, r * 0.3]).map((dx) => <line key={dx} x1={dx} y1={-r * 0.75} x2={dx} y2={r * 1.7} stroke={col} strokeWidth={sw} strokeLinecap="round" />)}</>;
+  const dollar = (sub: string) => <g><text x={-r * 0.15} y={0} fontSize={r * 2.1} fontWeight={400} fill={col} textAnchor="middle" dominantBaseline="central" style={{ fontFamily: "Arial, sans-serif" }}>$</text>{sub && <text x={r * 0.55} y={r * 0.55} fontSize={r * 0.95} fill={col} textAnchor="start" dominantBaseline="central" style={{ fontFamily: "Arial, sans-serif" }}>{sub}</text>}</g>;
   switch (kind) {
-    case "receptacle": // duplex: a circle with the blades through it
-      return <g><circle r={r} {...base} />{line(-r * 1.25, 0, r * 1.25, 0)}</g>;
-    case "receptacle-gfci":
-      return <g><circle r={r} {...base} />{line(-r * 1.25, 0, r * 1.25, 0)}{tag("GFI", r * 2.1, -r * 0.1, 0.8)}</g>;
-    case "receptacle-weatherproof":
-      return <g><circle r={r} {...base} />{line(-r * 1.25, 0, r * 1.25, 0)}{tag("WP", r * 2.0, -r * 0.1, 0.8)}</g>;
-    case "receptacle-240": // a 240 V outlet: circle with a triangle-ish blade set and the voltage
-      return <g><circle r={r} {...base} />{line(-r * 1.25, 0, r * 1.25, 0)}{line(0, -r * 0.85, 0, r * 0.85)}{tag("240", r * 2.1, -r * 0.1, 0.75)}</g>;
-    case "receptacle-dedicated": // single receptacle: a filled-half circle
-      return <g><circle r={r} {...base} /><path d={`M ${-r} 0 A ${r} ${r} 0 0 1 ${r} 0 Z`} fill={col} stroke={col} strokeWidth={sw} />{line(-r * 1.25, 0, r * 1.25, 0)}</g>;
-    case "switch": return <g>{tag("S", 0, 0, 1.6)}</g>;
-    case "switch-3way": return <g>{tag("S", 0, 0, 1.6)}{tag("3", r * 0.95, r * 0.55, 0.8)}</g>;
-    case "switch-dimmer": return <g>{tag("S", 0, 0, 1.6)}{tag("D", r * 0.95, r * 0.55, 0.8)}</g>;
+    // receptacles and switches follow the commercial legend: a circle with the blade lines through it and a tail below (one line single, two duplex);
+    // a switch is a "$" with its suffix as a subscript
+    case "receptacle": return <g>{stems(2)}</g>; // duplex NEMA 5-20R
+    case "receptacle-gfci": return <g>{stems(2)}{tag("GFCI", r * 2.5, -r * 0.1, 0.7)}</g>;
+    case "receptacle-weatherproof": return <g>{stems(2)}{tag("WP", r * 2.0, -r * 0.1, 0.75)}</g>;
+    case "receptacle-240": return <g>{stems(1)}{tag("240", r * 2.1, -r * 0.1, 0.75)}</g>;
+    case "receptacle-dedicated": return <g>{stems(1)}</g>; // single NEMA 5-20R
+    case "switch": return <g>{dollar("")}</g>;
+    case "switch-3way": return <g>{dollar("3")}</g>;
+    case "switch-dimmer": return <g>{dollar("D")}</g>;
     case "light": // ceiling outlet: a circle with an X
       return <g><circle r={r} {...base} />{line(-x, -x, x, x)}{line(-x, x, x, -x)}</g>;
     case "light-recessed": // recessed fixture: dashed outer circle around the X
       return <g><circle r={r} {...base} strokeDasharray={`${r * 0.4} ${r * 0.3}`} />{line(-x, -x, x, x)}{line(-x, x, x, -x)}<circle r={r * 0.4} stroke={col} strokeWidth={sw} fill="none" /></g>;
-    case "light-exterior": // wall-mounted fixture: the X circle with a short bar on the wall side
-      return <g><circle r={r} {...base} />{line(-x, -x, x, x)}{line(-x, x, x, -x)}{line(-r * 1.25, -r * 1.25, r * 1.25, -r * 1.25, 1.4)}</g>;
+    case "light-exterior": // wall-mounted fixture (sconce, exterior or vanity light): the legend's box on a stem and base bar
+      return <g><rect x={-r * 1.1} y={-r * 1.1} width={r * 2.2} height={r * 1.15} {...base} />{line(0, 0.05 * r, 0, r * 0.75)}{line(-r * 0.75, r * 0.75, r * 0.75, r * 0.75, 1.6)}</g>;
     case "fan-exhaust": // exhaust fan: a square with a circle in it
       return <g><rect x={-r} y={-r} width={r * 2} height={r * 2} {...base} /><circle r={r * 0.62} stroke={col} strokeWidth={sw} fill="none" />{line(-r * 0.62, 0, r * 0.62, 0)}</g>;
     case "fan-ceiling": // ceiling fan: a circle with four blades

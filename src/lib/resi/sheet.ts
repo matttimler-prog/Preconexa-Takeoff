@@ -46,6 +46,8 @@ export async function readSheet(o: {
   /** Add labels found another way (saved label pictures, reading drawn lettering). Push onto texts and rects. */
   extra?: (im: Raster, texts: TextBit[], rects: Rect[], s: number) => Promise<void>;
   maxTries?: number;
+  /** Where a label's leader arrow points, in page units (label centre, half width, half height, push past the tip), or null. */
+  anchor?: (c: { x: number; y: number }, hw: number, hh: number, push: number) => { x: number; y: number } | null;
   /** Room labels read off the whole page another way (OCR), in page units: asked for only when the page's own text names no rooms,
    *  as on a sheet whose notes are real text but whose room names are drawn as lines. Used to find the plan area. */
   locate?: () => Promise<PageText[]>;
@@ -68,7 +70,7 @@ export async function readSheet(o: {
     const clean = eraseBoxes(im, rects);
     const hints: TextBit[] = (o.hints ?? []).filter((b) => b.x + b.w > x0 && b.x < x1 && b.y + b.h > y0 && b.y < y1)
       .map((b) => ({ str: b.str, x: (b.x + b.w / 2 - x0) * s, y: (b.y + b.h / 2 - y0) * s, w: b.w * s, h: b.h * s }));
-    const r = roomsFromSheet(clean, texts, ft / s, { origin: { x: x0 * ft, y: y0 * ft }, prefs: o.prefs, hints, paperPx: 72 * s });
+    const r = roomsFromSheet(clean, texts, ft / s, { origin: { x: x0 * ft, y: y0 * ft }, prefs: o.prefs, hints, paperPx: 72 * s, anchor: o.anchor ? (c, hw, hh, push) => { const t = o.anchor!({ x: c.x / s + x0, y: c.y / s + y0 }, hw / s, hh / s, push / s); return t ? { x: (t.x - x0) * s, y: (t.y - y0) * s } : null; } : undefined });
     const read: SheetRead = { rooms: r.rooms, labelled: r.labelled, area: box, s, im, texts, tries: t };
     // a room that runs into the edge of the area was cut off there (a deep garage at the side of the plan). A flood that leaked out of the
     // house runs into the edge too, so only rooms of a believable size count, and a wider read wins a tie only if it cuts fewer rooms.

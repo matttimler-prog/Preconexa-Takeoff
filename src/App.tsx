@@ -9,6 +9,7 @@ import { useResi } from "./components/Resi";
 import { classify, eraseBoxes } from "./lib/resi/detect";
 import { roomSeeds, roomsFromSheet } from "./lib/resi/grow";
 import { applyDoors, findDoors, toFeet } from "./lib/resi/doors";
+import { findLeaders, tipFor } from "./lib/resi/leaders";
 import { nameLoneNumbers, roomLabelWords } from "./lib/resi/ocrlabels";
 import { readSheet } from "./lib/resi/sheet";
 import type { Room } from "./lib/resi/types";
@@ -2412,7 +2413,15 @@ export function App() {
       try { return roomLabelWords(await ocrCanvas(c)).map((w) => ({ str: w.text.trim(), x: w.x0 / s, y: w.y0 / s, w: (w.x1 - w.x0) / s, h: (w.y1 - w.y0) / s })); }
       catch { return []; }
     } : undefined;
-    const read = await readSheet({ boxes, hints: sideCache.current.get(page), page: { w: base.width, h: base.height }, ft, area: o?.area, prefs: loadPrefs(), render, extra, locate });
+    // leader arrows from the sheet's drawn lines: a room name set outside its room points at it
+    let anchor: ((c: { x: number; y: number }, hw: number, hh: number, push: number) => { x: number; y: number } | null) | undefined;
+    try {
+      const vt = p.getViewport({ scale: 1 }).transform as unknown as number[];
+      const g = extractGeometry((await p.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, vt);
+      const leaders = findLeaders(g.segs, 10, 160, 14);
+      if (leaders.length) anchor = (c, hw, hh, push) => tipFor(leaders, c, hw, hh, push);
+    } catch { /* no vector lines to read: names stay where they are */ }
+    const read = await readSheet({ boxes, hints: sideCache.current.get(page), page: { w: base.width, h: base.height }, ft, area: o?.area, prefs: loadPrefs(), render, extra, locate, anchor });
     if (read) {
       if (read.tries > 1) o?.onStatus?.("A room label sat near the edge of the plan area, so I widened the area and read it again.");
       lastSheet.current = { im: { w: read.im.w, h: read.im.h, data: new Uint8ClampedArray(read.im.data) }, texts: read.texts.map((t) => ({ str: t.str, x: t.x, y: t.y, w: t.w ?? 0, h: t.h ?? 0 })), s: read.s, x0: read.area.x0, y0: read.area.y0, ft };
