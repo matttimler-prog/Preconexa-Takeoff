@@ -323,3 +323,21 @@ describe("fans, alarms and open edges", () => {
     expect(onLine.length).toBe(0);
   });
 });
+
+describe("outdoor receptacles without a marked exterior door", () => {
+  it("still places one front and one rear GFCI weatherproof receptacle", () => {
+    const rooms = house().map((r) => ({ ...r, openings: r.openings.filter((o) => o.kind !== "exterior") }));
+    const wp = generate(rooms, defaultAssumptions()).devices.filter((d) => d.kind === "receptacle-weatherproof");
+    expect(wp.length).toBe(2);
+    expect(wp.map((d) => d.label).sort()).toEqual(["Front", "Rear"]);
+    expect(wp.every((d) => d.assumed)).toBe(true);
+  });
+});
+
+describe("kitchen appliance circuits", () => {
+  it("gives the microwave its own receptacle and the range its 240 V outlet", () => {
+    const k = generate(house(), defaultAssumptions()).devices.filter((d) => d.roomId === "kit");
+    expect(k.some((d) => d.label === "Microwave" && d.kind === "receptacle-dedicated")).toBe(true);
+    expect(k.some((d) => d.kind === "receptacle-240")).toBe(true);
+  });
+});

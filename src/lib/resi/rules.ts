@@ -279,6 +279,7 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
         if (asm.disposal) add(c, r, "switch", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.38), 0.5), "Disposal switch at the counter beside the sink (assumed).", "422.31(B)", { assumed: true, label: "Disposal" });
         if (asm.disposal) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.35), 0.8), "Disposal (assumed), under the sink.", "422.10", { amps: 20, volts: 120, assumed: true, label: "Disposal" });
         if (asm.microwave) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.6), 0.8), "Microwave or hood (assumed) on its own circuit.", "422.10", { amps: 20, volts: 120, assumed: true, label: "Microwave" });
+        add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.68), 0.8), "Microwave receptacle on its own 20 A circuit (assumed; a built-in or over-range microwave is usually 1,000 to 1,500 W). Move it to the microwave.", "210.11(C)(1), 210.52(B)(1)", { amps: 20, volts: 120, assumed: true, label: "Microwave" });
         add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.9), 0.8), "Refrigerator receptacle (assumed), common practice on its own circuit.", "210.52(B)(1) ex. 2", { amps: 20, volts: 120, assumed: true, label: "Fridge" });
         }
         break;
@@ -367,6 +368,21 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
     for (const d of [o.offset - 1, o.offset + o.width + 1]) add(c, r, "light-exterior", lerp(edgePoint(r, o.edge, Math.max(0, Math.min(edgeLen(r, o.edge), d))), centroid(r.poly), -0.04), "Coach light beside the overhead garage door (assumed; common practice, not required).", "210.70(A)(2)", { assumed: true });
     if (k === 0) add(c, r, "switch", inset(r, edgePoint(r, o.edge, Math.max(0, o.offset - 2)), 0.4), "Switch for the garage door lights, one for all the doors (assumed).", "210.70(A)(2)", { assumed: true });
   }
+  // Two outdoor GFCI receptacles are always wanted, one front and one rear (210.52(E)). When no exterior door was marked, find the outside walls
+  // from the plan: the front is the entry, foyer or porch side, the rear the outside wall farthest from it.
+  const outer: { room: Room; edge: number; at: Pt; out: Pt }[] = [];
+  for (const r of rooms) for (let e = 0; e < r.poly.length; e++) {
+    const L = edgeLen(r, e); if (L < 3 || /garage|basement|closet|bath|laundry/.test(r.type)) continue;
+    const mid = edgePoint(r, e, L / 2), n = inwardNormal(r, e), out = { x: mid.x - n.x * 1.2, y: mid.y - n.y * 1.2 };
+    if (rooms.some((o) => pointInPoly(out, o.poly))) continue; // another room is there: not an outside wall
+    outer.push({ room: r, edge: e, at: mid, out });
+  }
+  const frontOf = () => ext[0] ?? outer.filter((x) => /foyer|entry|porch/.test(x.room.type)).sort((a, b) => edgeLen(b.room, b.edge) - edgeLen(a.room, a.edge))[0] ?? outer.filter((x) => x.room.type !== "garage")[0];
+  const rearOf = (front: { at: Pt } | undefined) => ext[1] ?? (front ? outer.filter((x) => /living|great|family|dining|kitchen|bedroom|porch|patio/.test(x.room.type) && dist(x.at, front.at) > 12).sort((a, b) => dist(b.at, front.at) - dist(a.at, front.at))[0] : undefined);
+  const frontX = frontOf(), rearX = rearOf(frontX);
+  const outdoorAt = (x: { room: Room; at: Pt }) => lerp(x.at, centroid(x.room.poly), -0.15);
+  if (!ext.length && asm.outdoorReceptacles.front && frontX) add(c, frontX.room, "receptacle-weatherproof", outdoorAt(frontX), "Front outdoor receptacle, GFCI and weatherproof, readily accessible at grade. No exterior door was marked, so the front wall is assumed from the entry or porch.", "210.52(E)(1), 210.8(A)(3)", { assumed: true, label: "Front" });
+  if (!ext.length && asm.outdoorReceptacles.rear && rearX && rearX !== frontX) add(c, rearX.room, "receptacle-weatherproof", outdoorAt(rearX), "Rear outdoor receptacle, GFCI and weatherproof, on the outside wall opposite the front. Assumed from the plan; move it to the patio or rear door.", "210.52(E)(1), 210.8(A)(3)", { assumed: true, label: "Rear" });
   if (asm.outdoorReceptacles.front) { const x = ext[0]; if (x) add(c, x.room, "receptacle-weatherproof", lerp(x.at, centroid(x.room.poly), -0.15), "Front outdoor receptacle, GFCI and weatherproof, readily accessible at grade. Which door is the front is assumed.", "210.52(E)(1), 210.8(A)(3)", { assumed: true, label: "Front" }); else c.questions.push({ id: "ext-front", text: "No exterior doors are marked, so no outdoor receptacles were placed. Mark the exterior doors." }); }
   if (asm.outdoorReceptacles.rear) { const x = ext[1] ?? ext[0]; if (x) add(c, x.room, "receptacle-weatherproof", lerp(x.at, centroid(x.room.poly), -0.15), "Rear outdoor receptacle, GFCI and weatherproof.", "210.52(E)(1), 210.8(A)(3)", { assumed: true, label: "Rear" }); }
 
