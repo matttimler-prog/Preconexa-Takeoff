@@ -1,5 +1,5 @@
 import type { Pt, Room, RoomType } from "./types";
-import { area, dist, edgeLen } from "./geom";
+import { area, dist, edgeLen, pointInPoly } from "./geom";
 
 /** A distinct, soft color for each room on the sheet. Stable by position in the list so a room keeps its color while you edit. */
 export const ROOM_COLORS = ["#ef4444", "#3b82f6", "#22c55e", "#f59e0b", "#a855f7", "#14b8a6", "#ec4899", "#84cc16", "#f97316", "#6366f1", "#06b6d4", "#d946ef"];
@@ -7,13 +7,13 @@ export const roomColor = (rooms: Room[], id: string): string => ROOM_COLORS[Math
 
 /** Typical size limits (sq ft, inside) by room type. Outside them a room is probably merged with its neighbor or cut short, so it is flagged for a look. */
 const LIMITS: Partial<Record<RoomType, [number, number]>> = {
-  bedroom: [60, 450], bath: [18, 220], halfbath: [10, 60], kitchen: [60, 600], laundry: [20, 160], closet: [3, 120], hall: [8, 200], foyer: [15, 250],
+  bedroom: [60, 450], bath: [18, 220], halfbath: [10, 60], kitchen: [60, 600], laundry: [20, 160], closet: [3, 120], hall: [8, 200], foyer: [15, 160],
   garage: [150, 1000], office: [50, 300], dining: [60, 400], living: [100, 900], family: [100, 900], utility: [10, 200],
 };
 
 export type RoomFlag = { room: string; why: string };
 /** Why a room needs a person's eye, or an empty list. */
-export function roomFlags(r: Room): string[] {
+export function roomFlags(r: Room, all: Room[] = []): string[] {
   const out: string[] = [], sf = area(r.poly), lim = LIMITS[r.type];
   if (lim && sf < lim[0]) out.push(`only ${Math.round(sf)} sq ft for ${/^[aeiou]/i.test(r.type) ? "an" : "a"} ${r.type}: cut short?`);
   if (lim && sf > lim[1]) out.push(`${Math.round(sf)} sq ft is large for ${/^[aeiou]/i.test(r.type) ? "an" : "a"} ${r.type}: merged with a neighbor?`);
@@ -22,6 +22,9 @@ export function roomFlags(r: Room): string[] {
   const xs = r.poly.map((p) => p.x), ys = r.poly.map((p) => p.y), w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
   if (Math.min(w, h) > 0 && Math.max(w, h) / Math.min(w, h) > 5 && !["hall", "closet", "stairs"].includes(r.type)) out.push("a long thin shape: a strip of another room?");
   if (r.type === "bedroom" && r.openings.filter((o) => !o.toCloset).length === 0) out.push("no door read");
+  if (r.poly.length >= 5 && !["hall", "stairs", "closet"].includes(r.type)) { const hull = hullArea(r.poly); if (hull > 0 && sf / hull < 0.72) out.push(`ragged shape (fills ${Math.round((100 * sf) / hull)}% of its outline): leaked into a neighbor?`); }
+  const over = all.filter((o) => o.id !== r.id).map((o) => ({ o, f: overlapShare(r, o) })).filter((x) => x.f >= 0.2).sort((a, b) => b.f - a.f)[0];
+  if (over) out.push(`${Math.round(over.f * 100)}% of it overlaps ${over.o.name}: the shapes cross`);
   return out;
 }
 
@@ -82,4 +85,22 @@ export function removeVertex(r: Room, v: number): Room {
     openings: r.openings.map((o) => { const x = map(o.edge, o.offset); return { ...o, edge: x.edge, offset: x.off }; }),
     counters: r.counters?.map((c) => { const f = map(c.edge, c.from), t = map(c.edge, c.to); return { edge: f.edge, from: f.off, to: t.off }; }),
   };
+}
+
+/** The share of room a that lies inside room b, by sampling a on a 1 ft grid (rooms are in feet). */
+export function overlapShare(a: Room, b: Room): number {
+  const ax = a.poly.map((p) => p.x), ay = a.poly.map((p) => p.y), bx = b.poly.map((p) => p.x), by = b.poly.map((p) => p.y);
+  if (Math.max(...ax) < Math.min(...bx) || Math.min(...ax) > Math.max(...bx) || Math.max(...ay) < Math.min(...by) || Math.min(...ay) > Math.max(...by)) return 0;
+  let n = 0, k = 0;
+  for (let x = Math.min(...ax) + 0.5; x < Math.max(...ax); x += 1) for (let y = Math.min(...ay) + 0.5; y < Math.max(...ay); y += 1) {
+    const p = { x, y }; if (!pointInPoly(p, a.poly)) continue; n++; if (pointInPoly(p, b.poly)) k++;
+  }
+  return n ? k / n : 0;
+}
+
+/** Area of the convex hull of a polygon's corners. */
+export function hullArea(poly: Pt[]): number {
+  const pts = [...poly].sort((a, b) => a.x - b.x || a.y - b.y), cr = (o: Pt, a: Pt, b: Pt) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const half = (list: Pt[]) => { const h: Pt[] = []; for (const p of list) { while (h.length >= 2 && cr(h[h.length - 2], h[h.length - 1], p) <= 0) h.pop(); h.push(p); } h.pop(); return h; };
+  return area([...half(pts), ...half([...pts].reverse())]);
 }

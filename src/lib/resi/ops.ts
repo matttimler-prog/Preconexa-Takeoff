@@ -35,6 +35,7 @@ const ASSUMPTION_KEYS: Record<string, Rule> = {
   "hvac.condenser": { t: "bool" }, "hvac.furnace": { t: "bool" }, "hvac.heatPumpOrElectricHeat": { t: "bool" },
   ev: { t: "bool" }, dishwasher: { t: "bool" }, disposal: { t: "bool" }, microwave: { t: "bool" }, sumpPump: { t: "bool" }, recessedKitchen: { t: "bool" }, canLights: { t: "bool" }, allCans: { t: "bool" }, ceilingFans: { t: "bool" }, bedroomFans: { t: "bool" }, lowVoltage: { t: "bool" },
   ceilingFt: { t: "num", min: 7, max: 20 }, receptacleGapFt: { t: "num", min: 4, max: 12 }, "outdoorReceptacles.front": { t: "bool" }, "outdoorReceptacles.rear": { t: "bool" },
+  lightingPerCircuit: { t: "num", min: 4, max: 20 }, lightingBedroomsSeparate: { t: "bool" }, onlyCheckedRooms: { t: "bool" },
   generalAmps: { t: "enum", v: ["15", "20"] }, wire: { t: "enum", v: ["nm", "mc"] }, wasteFraction: { t: "num", min: 0, max: 0.5 },
   outsideAreaFactor: { t: "num", min: 1, max: 1.3 }, dropAllowanceFt: { t: "num", min: 0, max: 20 }, evAmps: { t: "num", min: 30, max: 100 },
   "loads.range": { t: "num", min: 0, max: 30000 }, "loads.dryer": { t: "num", min: 0, max: 10000 }, "loads.waterHeater": { t: "num", min: 0, max: 12000 },
@@ -88,7 +89,7 @@ export function regenerate(l: Layout): Layout {
   const mine = l.devices.filter((d) => d.id.startsWith("m-") || d.edited);
   const mineIds = new Set(mine.map((d) => d.id));
   const roomIds = new Set(l.rooms.map((r) => r.id));
-  const held = l.assumptions.onlyCheckedRooms === false ? new Set<string>() : new Set(l.rooms.filter((r) => !r.confirmed && roomFlags(r).length).map((r) => r.id));
+  const held = l.assumptions.onlyCheckedRooms === false ? new Set<string>() : new Set(l.rooms.filter((r) => !r.confirmed && roomFlags(r, l.rooms).length).map((r) => r.id));
   const fresh = g.devices.filter((d) => !suppressed.has(d.id) && !mineIds.has(d.id) && !held.has(d.roomId));
   const devices = [...fresh, ...mine].filter((d) => roomIds.has(d.roomId));
   const assumptions = { ...l.assumptions, kitchenCountersAssumed: g.assumptions.kitchenCountersAssumed };

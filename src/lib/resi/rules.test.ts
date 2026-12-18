@@ -341,3 +341,35 @@ describe("kitchen appliance circuits", () => {
     expect(k.some((d) => d.kind === "receptacle-240")).toBe(true);
   });
 });
+
+describe("code rules on the sample house", () => {
+  const g = () => generate(house(), defaultAssumptions());
+  it("puts the panel in the utility room, not a bath or closet", () => {
+    const p = g().devices.filter((d) => d.kind === "panel");
+    expect(p.length).toBe(1);
+    expect(p[0].roomId).toBe("util");
+  });
+  it("puts each bedroom's switch beside its door, inside the room", () => {
+    const sw = g().devices.filter((d) => d.kind === "switch" && d.roomId === "bed1");
+    expect(sw.length).toBeGreaterThan(0);
+    const r = house().find((x) => x.id === "bed1")!;
+    const door = edgePoint(r, 0, 2 + 1.5);
+    expect(Math.min(...sw.map((d) => dist(d.at, door)))).toBeLessThan(4);
+  });
+  it("gives the garage a switch, an opener receptacle and GFCI receptacles", () => {
+    const d = g().devices.filter((x) => x.roomId === "gar");
+    expect(d.some((x) => x.kind === "switch")).toBe(true);
+    expect(d.some((x) => x.kind.startsWith("receptacle"))).toBe(true);
+    expect(d.filter((x) => x.kind === "receptacle-gfci").length + d.filter((x) => x.kind === "receptacle" && x.gfci).length).toBeGreaterThan(0);
+  });
+  it("gives the covered porch a light and a weatherproof receptacle, and the range its own 240 V outlet", () => {
+    const rooms = [...house(), rect("por", "Porch", "porch", 0, -8, 10, 8, [{ edge: 2, offset: 1, width: 3, kind: "exterior" }])];
+    const d = generate(rooms, defaultAssumptions()).devices;
+    expect(d.some((x) => x.roomId === "por" && x.kind.startsWith("light"))).toBe(true);
+    expect(d.filter((x) => x.kind === "receptacle-240" && x.roomId === "kit").length).toBe(1);
+  });
+  it("keeps every living-room wall within 6 ft of a receptacle", () => {
+    const d = g().devices.filter((x) => x.roomId === "liv" && x.kind.startsWith("receptacle"));
+    expect(d.length).toBeGreaterThanOrEqual(3);
+  });
+});

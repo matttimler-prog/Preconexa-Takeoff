@@ -43,6 +43,8 @@ export type Assumptions = {
   generalAmps: 15 | 20;            // branch circuits for general receptacles
   wire: "nm" | "mc";               // cable type for costing
   wasteFraction: number;           // added to every cable length
+  lightingPerCircuit?: number;     // most lights and fans on one lighting circuit; this changes from job to job (default 12)
+  lightingBedroomsSeparate?: boolean; // bedroom lighting on its own circuit(s), apart from the living areas
   onlyCheckedRooms?: boolean;      // leave devices out of rooms that carry a warning flag and are not yet confirmed (default on)
   outsideAreaFactor: number;       // rooms are drawn to inside dimensions; this scales to outside area for the load calc
   dropAllowanceFt?: number;        // cable allowance per device for vertical runs; default is half the ceiling height plus 1 ft

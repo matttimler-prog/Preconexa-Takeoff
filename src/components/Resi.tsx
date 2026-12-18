@@ -3,6 +3,7 @@ import type { ReactNode, RefObject } from "react";
 import type { Takeoff } from "../lib/takeoff";
 import type { Pt } from "../lib/measure";
 import { ElecSymbol, SymbolIcon } from "./ElecSymbol";
+import { scoreRooms } from "../lib/resi/scorecard";
 import { areaCheck, removeVertex, roomColor, roomFlags, splitEdge } from "../lib/resi/review";
 import type { Circuit, DeviceKind, Layout, Opening, Room, RoomType } from "../lib/resi/types";
 import { defaultAssumptions } from "../lib/resi/types";
@@ -146,7 +147,8 @@ export function useResi(a: ResiArgs) {
   const ftToPage = (p: Pt): Pt => ({ x: p.x / (fpu ?? 1), y: p.y / (fpu ?? 1) });
   const tolFt = (px: number) => (px / zoom) * (fpu ?? 1);
 
-  const makeLayout = (rooms: Room[]) => setLayout(newLayout(rooms, layout?.assumptions ?? defaultAssumptions()));
+  const [firstRead, setFirstRead] = useState<Room[] | null>(null);
+  const makeLayout = (rooms: Room[]) => { setFirstRead(rooms); setLayout(newLayout(rooms, layout?.assumptions ?? defaultAssumptions())); };
   /**
    * Lays out the rooms. When the sheet already has the designer's devices drawn as stamps with a symbol legend, those
    * are the takeoff; the rules only add what the legend doesn't cover. Returns a sentence saying which was used.
@@ -156,7 +158,7 @@ export function useResi(a: ResiArgs) {
     try { dr = (await a.drawnSymbols?.()) ?? null; } catch { dr = null; }
     const matched = dr?.symbols.filter((x) => x.kind).length ?? 0, odd = dr ? dr.symbols.length - matched : 0;
     if (dr && dr.samples.length >= 3 && matched >= 10) {
-      setLayout(layoutFromDrawn(rooms, dr, ftPerUnit, layout?.assumptions ?? defaultAssumptions()));
+      setFirstRead(rooms); setLayout(layoutFromDrawn(rooms, dr, ftPerUnit, layout?.assumptions ?? defaultAssumptions()));
       return ` Devices come from the ${matched} symbols drawn on this sheet, matched to its legend${odd ? `; ${odd} drawn symbol${odd === 1 ? " doesn't" : "s don't"} match it and ${odd === 1 ? "is" : "are"} left out` : ""}. Exhaust fans and appliance circuits the legend doesn't show are added by the rules.`;
     }
     makeLayout(rooms);
@@ -397,13 +399,14 @@ export function useResi(a: ResiArgs) {
       <p className="muted" style={{ margin: "6px 0" }}>Rooms are found where walls close, named from the plan's own text. On a sheet with several drawings or no readable labels, use Set plan area (two corners around the floor plan) first. Doors, exterior doors and counters are guesses until you check them.</p>
       {layout && layout.questions.length > 0 && <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: 4, padding: 6, margin: "6px 0" }}><b>Check these</b>{layout.questions.map((q) => <div key={q.id} style={{ marginTop: 3 }}>• {q.text}</div>)}</div>}
       {layout && layout.rooms.length > 0 && (() => {
-        const flagged = layout.rooms.filter((r) => !r.confirmed && roomFlags(r).length), done = layout.rooms.filter((r) => r.confirmed).length, chk = printed ? areaCheck(layout.rooms, printed.sf, layout.assumptions.outsideAreaFactor) : null;
+        const flagged = layout.rooms.filter((r) => !r.confirmed && roomFlags(r, layout.rooms).length), done = layout.rooms.filter((r) => r.confirmed).length, chk = printed ? areaCheck(layout.rooms, printed.sf, layout.assumptions.outsideAreaFactor) : null;
         return (<div style={{ border: "1px solid #cbd5e1", borderRadius: 4, padding: 6, margin: "6px 0", background: "#f8fafc" }}>
           <div><b>{layout.rooms.length} rooms</b> · <span style={{ color: "#15803d" }}>{done} confirmed</span> · <span style={{ color: flagged.length ? "#b45309" : "#64748b" }}>{flagged.length} to check</span></div>
+          {firstRead && done > 0 && (() => { const sc = scoreRooms(firstRead, layout.rooms.filter((r) => r.confirmed)); return <div className="muted" style={{ marginTop: 3 }}>Reading accuracy against your {done} confirmed rooms: {Math.round(sc.recall * 100)}% found, {Math.round(sc.typeAccuracy * 100)}% named right, shapes {Math.round(sc.meanIou * 100)}% match, area off {sc.areaErrPct}%.</div>; })()}
           {chk ? <div style={{ marginTop: 3, color: chk.ok ? "#15803d" : "#b45309" }}>{chk.ok ? "✓ " : "⚠ "}Rooms total about {Math.round(chk.outside).toLocaleString()} sq ft outside ({Math.round(chk.found).toLocaleString()} inside) against {printed!.sf.toLocaleString()} printed on the sheet: {chk.pct >= 0 ? "+" : ""}{chk.pct.toFixed(0)}%.{!chk.ok && (chk.pct < 0 ? " A room may be missing or cut short." : " Rooms may overlap or run past the walls.")}</div>
             : <div className="muted" style={{ marginTop: 3 }}>No printed floor area was found in this sheet's text (it may be drawn as lines). Type the area the sheet shows to check against it: <input type="number" min={100} max={20000} placeholder="sq ft" style={{ width: 70 }} onChange={(e) => { const v = Number(e.target.value); setPrinted(v >= 100 ? { sf: v, text: "typed" } : null); }} /></div>}
           <div style={{ display: "flex", gap: 6, marginTop: 5 }}>
-            <button className="btn" onClick={() => { const ok = layout.rooms.filter((r) => !r.confirmed && !roomFlags(r).length); ok.forEach((r) => run([{ op: "updateRoom", roomId: r.id, patch: { confirmed: true } }])); say(`Confirmed ${ok.length} rooms that looked right. ${flagged.length ? `${flagged.length} still need a look.` : "Every room is confirmed."}`); }}>Confirm rooms that look right</button>
+            <button className="btn" onClick={() => { const ok = layout.rooms.filter((r) => !r.confirmed && !roomFlags(r, layout.rooms).length); ok.forEach((r) => run([{ op: "updateRoom", roomId: r.id, patch: { confirmed: true } }])); say(`Confirmed ${ok.length} rooms that looked right. ${flagged.length ? `${flagged.length} still need a look.` : "Every room is confirmed."}`); }}>Confirm rooms that look right</button>
             {flagged[0] && <button className="btn" onClick={() => setSelRoom(flagged[0].id)}>Go to first to check</button>}
           </div>
           <div className="muted" style={{ marginTop: 4 }}>Colors on the sheet match the list. Dashed outline = not confirmed. Click a room's name on the sheet or in the list, then drag its black squares to fix the boundary; click a white dot to add a corner, right-click a square to remove one.</div>
@@ -412,11 +415,11 @@ export function useResi(a: ResiArgs) {
       {layout?.rooms.map((r) => (
         <div key={r.id} className={`row${selRoom === r.id ? " on" : ""}`} style={{ display: "block", cursor: "pointer", borderLeft: `6px solid ${roomColor(layout.rooms, r.id)}` }} onClick={() => setSelRoom(r.id)}>
           <div style={{ display: "flex", gap: 4, marginBottom: 3, alignItems: "center" }}>
-            {r.confirmed ? <span style={{ color: "#15803d", fontWeight: 600 }}>✓ Confirmed</span> : roomFlags(r).length ? <span style={{ color: "#b45309", fontWeight: 600 }}>⚠ Check</span> : <span className="muted">Looks right</span>}
+            {r.confirmed ? <span style={{ color: "#15803d", fontWeight: 600 }}>✓ Confirmed</span> : roomFlags(r, layout.rooms).length ? <span style={{ color: "#b45309", fontWeight: 600 }}>⚠ Check</span> : <span className="muted">Looks right</span>}
             <span className="grow" />
             <button className="btn" style={{ height: 22 }} onClick={(e) => { e.stopPropagation(); run([{ op: "updateRoom", roomId: r.id, patch: { confirmed: !r.confirmed } }]); }}>{r.confirmed ? "Unconfirm" : "Confirm"}</button>
           </div>
-          {!r.confirmed && roomFlags(r).map((w, i) => <div key={i} style={{ color: "#b45309", fontSize: 12 }}>• {w}</div>)}
+          {!r.confirmed && roomFlags(r, layout.rooms).map((w, i) => <div key={i} style={{ color: "#b45309", fontSize: 12 }}>• {w}</div>)}
           <div style={{ display: "flex", gap: 4 }}>
             <input style={{ flex: 1, minWidth: 0 }} value={r.name} onChange={(e) => run([{ op: "updateRoom", roomId: r.id, patch: { name: e.target.value } }])} />
             <select value={r.type} onChange={(e) => { const type = e.target.value as RoomType; if (r.src) { savePrefs(learnType(loadPrefs(), r.src, type)); setTaught((n) => n + 1); } run([{ op: "setRoomType", roomId: r.id, type }]); }}>{ROOM_TYPES.map((x) => <option key={x}>{x}</option>)}</select>
@@ -622,7 +625,7 @@ export function useResi(a: ResiArgs) {
       {sel("generalAmps", "General circuits", String(A.generalAmps), ["15", "20"])}{sel("wire", "Cable", A.wire, ["nm", "mc"])}
       <div className="field"><label>Panel in</label><select value={A.panelRoomId ?? ""} onChange={(e) => setSet("panelRoomId", e.target.value)}><option value="">(automatic)</option>{layout.rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></div>
       {chk("hvac.condenser", "A/C condenser", A.hvac.condenser)}{chk("hvac.furnace", "Furnace", A.hvac.furnace)}{chk("hvac.heatPumpOrElectricHeat", "Heat pump or electric heat", A.hvac.heatPumpOrElectricHeat)}
-      {chk("ev", "EV charger", A.ev)}{chk("dishwasher", "Dishwasher", A.dishwasher)}{chk("disposal", "Disposal", A.disposal)}{chk("microwave", "Microwave circuit", A.microwave)}{chk("sumpPump", "Sump pump", A.sumpPump)}{chk("recessedKitchen", "Recessed kitchen lights", A.recessedKitchen)}{chk("canLights", "Recessed cans in living spaces", !!A.canLights)}{chk("allCans", "Cans in every room (bedrooms, office, closets, halls)", !!A.allCans)}{chk("bedroomFans", "Fan box at the center of each bedroom", A.bedroomFans !== false)}{chk("ceilingFans", "Ceiling fans in living rooms too", !!A.ceilingFans)}{chk("lowVoltage", "TV outlets and doorbell chime", !!A.lowVoltage)}
+      {chk("ev", "EV charger", A.ev)}{chk("dishwasher", "Dishwasher", A.dishwasher)}{chk("disposal", "Disposal", A.disposal)}{chk("microwave", "Microwave circuit", A.microwave)}{chk("sumpPump", "Sump pump", A.sumpPump)}{chk("recessedKitchen", "Recessed kitchen lights", A.recessedKitchen)}{chk("canLights", "Recessed cans in living spaces", !!A.canLights)}{chk("allCans", "Cans in every room (bedrooms, office, closets, halls)", !!A.allCans)}{chk("bedroomFans", "Fan box at the center of each bedroom", A.bedroomFans !== false)}{chk("ceilingFans", "Ceiling fans in living rooms too", !!A.ceilingFans)}{chk("lowVoltage", "TV outlets and doorbell chime", A.lowVoltage !== false)}{chk("lightingBedroomsSeparate", "Bedroom lights on their own circuit", !!A.lightingBedroomsSeparate)}{num("lightingPerCircuit", "Lights per lighting circuit", A.lightingPerCircuit ?? 12)}
       {chk("outdoorReceptacles.front", "Front outdoor receptacle", A.outdoorReceptacles.front)}{chk("outdoorReceptacles.rear", "Rear outdoor receptacle", A.outdoorReceptacles.rear)}
       {num("receptacleGapFt", "Wall between receptacles ft (12 = code)", A.receptacleGapFt ?? 12)}{num("ceilingFt", "Ceiling ft", A.ceilingFt)}{num("evAmps", "EV breaker A", A.evAmps)}{num("wasteFraction", "Waste (0.1 = 10%)", A.wasteFraction)}{num("outsideAreaFactor", "Outside area ×", A.outsideAreaFactor)}
       <h4 className="sec">Load assumptions (VA)</h4>

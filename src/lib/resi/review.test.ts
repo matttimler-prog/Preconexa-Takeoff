@@ -45,3 +45,23 @@ describe("corner editing", () => {
     expect(removeVertex(tri, 0).poly.length).toBe(3);
   });
 });
+
+describe("overlap flag", () => {
+  const door = [{ edge: 0, offset: 1, width: 3, kind: "door" as const }];
+  const at = (r: Room, dx: number): Room => ({ ...r, id: r.id + dx, poly: r.poly.map((p) => ({ x: p.x + dx, y: p.y })) });
+  it("flags rooms whose shapes cross and passes rooms that only touch", () => {
+    const a = rect("A", "bedroom", 12, 12, { openings: door });
+    expect(roomFlags(a, [a, at(a, 6)]).join()).toMatch(/overlaps/);
+    expect(roomFlags(a, [a, at(a, 12)])).toEqual([]);
+  });
+});
+
+describe("ragged shape flag", () => {
+  it("flags a room that is mostly notch and passes an L-shaped room", () => {
+    const P = (pts: [number, number][]): Room => ({ id: "r", name: "Great Room", type: "living", poly: pts.map(([x, y]) => ({ x, y })), openings: [] });
+    const spiky = P([[0, 0], [20, 0], [20, 3], [3, 3], [3, 12], [20, 12], [20, 15], [0, 15]]);
+    const ell = P([[0, 0], [20, 0], [20, 10], [12, 10], [12, 18], [0, 18]]);
+    expect(roomFlags(spiky).join()).toMatch(/ragged/);
+    expect(roomFlags(ell).join()).not.toMatch(/ragged/);
+  });
+});

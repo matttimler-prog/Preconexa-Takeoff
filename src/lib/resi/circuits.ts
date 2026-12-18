@@ -72,8 +72,8 @@ export function categoryOf(d: Device, rooms: Room[], a: Assumptions): Cat | null
   return null;
 }
 
-export const maxDevices = (c: Pick<Circuit, "kind" | "amps">): number =>
-  c.kind === "lighting" ? 12 : c.kind === "general" ? (c.amps >= 20 ? 10 : 8) : c.kind === "sabc" ? 99 : c.kind === "dedicated" ? 1 : 99;
+export const maxDevices = (c: Pick<Circuit, "kind" | "amps">, a?: { lightingPerCircuit?: number }): number =>
+  c.kind === "lighting" ? (a?.lightingPerCircuit && a.lightingPerCircuit > 0 ? a.lightingPerCircuit : 12) : c.kind === "general" ? (c.amps >= 20 ? 10 : 8) : c.kind === "sabc" ? 99 : c.kind === "dedicated" ? 1 : 99;
 
 const sumLoadsOnly = (ids: string[], devs: Map<string, Device>) => ids.filter((i) => { const k = devs.get(i)?.kind ?? ""; return !SWITCHES.has(k); }).length;
 
@@ -125,7 +125,7 @@ export function refreshCircuit(c: Circuit, l: Pick<Layout, "devices" | "rooms" |
   next.lengthFt = Math.round(circuitLength(next, devs, panel, l.assumptions) * 10) / 10;
   const w: string[] = [];
   const loads = sumLoadsOnly(deviceIds, devs);
-  if (c.kind !== "dedicated" && c.kind !== "sabc" && loads > maxDevices(c)) w.push(`${loads} outlets is more than the ${maxDevices(c)} this tool uses on a ${c.amps} A circuit.`);
+  if (c.kind !== "dedicated" && c.kind !== "sabc" && loads > maxDevices(c, l.assumptions)) w.push(`${loads} outlets is more than the ${maxDevices(c, l.assumptions)} this tool uses on a ${c.amps} A circuit.`);
   if (c.kind === "sabc" && l.devices.length && deviceIds.length === 0) w.push("No devices.");
   // Voltage drop depends on the distance to the farthest device, not the whole cable. Advisory only.
   let far = 0, cum = deviceIds.length ? manhattan(panel, devs.get(deviceIds[0])!.at) + l.assumptions.ceilingFt : 0; far = cum;
@@ -197,13 +197,18 @@ export function autoCircuits(l: Pick<Layout, "devices" | "rooms" | "assumptions"
       continue;
     }
     // general and lighting pools: group by room walk, then chunk
-    const byRoom = [...ids].sort((x, y) => rank(x) - rank(y));
-    const cap = maxDevices({ kind: cat.kind, amps: cat.amps });
+    const bedFirst = (id: string) => (cat.kind === "lighting" && l.assumptions.lightingBedroomsSeparate && l.rooms.find((r) => r.id === devs.get(id)!.roomId)?.type === "bedroom" ? 1 : 0);
+    const byRoom = [...ids].sort((x, y) => bedFirst(x) - bedFirst(y) || rank(x) - rank(y));
+    const cap = maxDevices({ kind: cat.kind, amps: cat.amps }, l.assumptions);
+    const sleepRoom = (id: string) => !!l.rooms.find((r) => r.id === devs.get(id)!.roomId)?.sleeping || l.rooms.find((r) => r.id === devs.get(id)!.roomId)?.type === "bedroom";
+    const split = cat.kind === "lighting" && !!l.assumptions.lightingBedroomsSeparate;
+    let lastSleep: boolean | undefined;
     let cur: string[] = [], load = 0;
     const flush = () => { if (cur.length) { out.push(mk(cat, cur, cat.kind === "lighting" ? "Lighting" : "Receptacles")); cur = []; load = 0; } };
     let lastRoom = "";
     for (const id of byRoom) {
       const d = devs.get(id)!; const w = SWITCHES.has(d.kind) ? 0 : 1;
+      if (split) { const sl = sleepRoom(id); if (lastSleep !== undefined && sl !== lastSleep) flush(); lastSleep = sl; }
       // start a new circuit at a room boundary when this room would not fit in what is left
       if (d.roomId !== lastRoom) {
         const roomLoad = byRoom.filter((x) => devs.get(x)!.roomId === d.roomId && !SWITCHES.has(devs.get(x)!.kind)).length;
@@ -253,7 +258,7 @@ export function attachDevice(l: Pick<Layout, "devices" | "rooms" | "assumptions"
   const same = l.circuits.filter((c) => c.kind === cat.kind && c.kind !== "dedicated" && (!unit || circuitUnit(c, l) === unit) && (cat.kind !== "bath" || c.name.replace(/^Unit \d+ /, "").startsWith(room?.name ?? "\u0000")));
   let best: Circuit | undefined, bd = Infinity;
   for (const c of same) {
-    if (sumLoadsOnly(c.deviceIds, devs) + (SWITCHES.has(d.kind) ? 0 : 1) > maxDevices(c)) continue;
+    if (sumLoadsOnly(c.deviceIds, devs) + (SWITCHES.has(d.kind) ? 0 : 1) > maxDevices(c, l.assumptions)) continue;
     const near = Math.min(...c.deviceIds.map((i) => (devs.get(i) ? manhattan(devs.get(i)!.at, d.at) : Infinity)), Infinity);
     if (near < bd) { bd = near; best = c; }
   }
