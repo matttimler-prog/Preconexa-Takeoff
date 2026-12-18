@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Raster } from "../rasterfill";
 import { area } from "./geom";
-import { dropBorderLines, dropDimLines, dropFrame, fillHatch, growRooms, guessLaundry, siblingNames, isAreaList, labelClusters, planArea, roomSeeds, roomsFromSheet } from "./grow";
+import { dropBorderLines, dropDimLines, dropFrame, fillHatch, growRooms, guessLaundry, inferRooms, siblingNames, isAreaList, labelClusters, planArea, roomSeeds, roomsFromSheet } from "./grow";
 import type { Room } from "./types";
 import type { TextBit } from "./detect";
 
@@ -325,5 +325,21 @@ describe("siblingNames", () => {
   it("leaves a single dwelling alone", () => {
     const rooms = [R("k1", "kitchen", "Kitchen", 0, 0, 14, 12, "KITCHEN"), R("c", "closet", "Closet", 8, 13, 15, 18)];
     expect(siblingNames(rooms)).toBe(rooms);
+  });
+});
+
+describe("inferRooms", () => {
+  const box = (id: string, name: string, type: Room["type"], x: number, y: number, w: number, h: number): Room =>
+    ({ id, name, type, poly: [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }], openings: [] });
+  it("names an unnamed space by its neighbors", () => {
+    const rooms = [box("l", "Laundry", "laundry", 0, 0, 8, 6), box("g", "Room 1", "other", 8, 0, 22, 22),
+      box("b", "Bedroom", "bedroom", 0, 30, 14, 14), box("x", "Room 2", "other", 14, 30, 7, 8)];
+    const out = inferRooms(rooms);
+    expect(out.find((r) => r.id === "g")).toMatchObject({ type: "garage", bays: 2 });
+    expect(out.find((r) => r.id === "x")).toMatchObject({ type: "bath" });
+  });
+  it("leaves a labeled room alone", () => {
+    const rooms = [box("l", "Laundry", "laundry", 0, 0, 8, 6), { ...box("g", "Room 1", "other", 8, 0, 22, 22), src: "STUDY" }];
+    expect(inferRooms(rooms)).toEqual(rooms);
   });
 });

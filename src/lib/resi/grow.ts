@@ -668,7 +668,7 @@ export function roomsFromSheet(img: Raster, texts: TextBit[], feetPerPx: number,
   // An unfinished basement's future rooms are drawn with dashed lines that do not close, so the furnace or linen closet note grows over the
   // open basement around it. A closet or furnace space bigger than any real one is that basement.
   if (use.some((sd) => sd.type === "basement")) rooms = rooms.map((r) => ((r.type === "utility" || r.type === "closet") && area(r.poly) > 150 ? { ...r, type: "basement" as RoomType, name: "Basement" } : r));
-  rooms = guessLaundry(siblingNames(rooms));
+  rooms = inferRooms(guessLaundry(siblingNames(rooms)));
   return { rooms: inferOpenings(rooms), labelled: g.regions.length, missed };
 }
 
@@ -728,4 +728,24 @@ export function guessLaundry(rooms: Room[]): Room[] {
     const i = out.indexOf(pick.r); out[i] = { ...pick.r, type: "laundry", name: "Laundry (assumed)" };
   }
   return out;
+}
+
+/**
+ * Unnamed spaces are typed from what they sit beside, as a plan reader would: a big unnamed space on the laundry, mudroom or entry that no
+ * bedroom touches is the garage; a small unnamed space against a bedroom is its bath; a room against the kitchen big enough to eat in is
+ * the dining room. Only spaces with no label of their own ("Room 3") change, and each is named "(assumed)" so it shows for a check.
+ */
+export function inferRooms(rooms: Room[]): Room[] {
+  const unnamed = (r: Room) => !r.src && r.type === "other" && /^(room|open area|space)\b/i.test(r.name);
+  const touch = (a: Room, b: Room) => polyGap(a.poly, b.poly) < 1.2;
+  const hasGarage = rooms.some((r) => r.type === "garage"), hasKitchen = rooms.some((r) => r.type === "kitchen");
+  return rooms.map((u) => {
+    if (!unnamed(u)) return u;
+    const a = area(u.poly), nb = rooms.filter((r) => r !== u && touch(u, r));
+    const near = (...t: Room["type"][]) => nb.some((r) => t.includes(r.type));
+    if (!hasGarage && a >= 300 && a <= 900 && near("laundry", "foyer", "utility") && !near("bedroom")) return { ...u, type: "garage", name: "Garage (assumed)", bays: a > 420 ? 2 : 1 };
+    if (a >= 30 && a <= 100 && near("bedroom") && !near("kitchen", "living", "dining")) return { ...u, type: "bath", name: "Bath (assumed)" };
+    if (hasKitchen && a >= 90 && a <= 260 && near("kitchen")) return { ...u, type: "dining", name: "Dining (assumed)" };
+    return u;
+  });
 }

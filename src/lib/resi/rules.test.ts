@@ -234,7 +234,7 @@ describe("utility and alarm placement", () => {
 
 describe("low voltage", () => {
   it("adds a TV outlet in each bedroom and living room and one doorbell, only when asked", () => {
-    expect(generate(house(), defaultAssumptions()).devices.some((d) => d.kind === "tv" || d.kind === "doorbell")).toBe(false);
+    expect(generate(house(), { ...defaultAssumptions(), lowVoltage: false }).devices.some((d) => d.kind === "tv" || d.kind === "doorbell")).toBe(false);
     const g = generate(house(), { ...defaultAssumptions(), lowVoltage: true });
     expect(g.devices.filter((d) => d.kind === "tv").map((d) => d.roomId).sort()).toEqual(["bed1", "bed2", "liv"]);
     expect(g.devices.filter((d) => d.kind === "doorbell").length).toBe(1);
@@ -337,7 +337,7 @@ describe("outdoor receptacles without a marked exterior door", () => {
 describe("kitchen appliance circuits", () => {
   it("gives the microwave its own receptacle and the range its 240 V outlet", () => {
     const k = generate(house(), defaultAssumptions()).devices.filter((d) => d.roomId === "kit");
-    expect(k.some((d) => d.label === "Microwave" && d.kind === "receptacle-dedicated")).toBe(true);
+    expect(k.some((d) => /microwave/i.test(d.reason ?? "") && d.kind === "receptacle-dedicated")).toBe(true);
     expect(k.some((d) => d.kind === "receptacle-240")).toBe(true);
   });
 });

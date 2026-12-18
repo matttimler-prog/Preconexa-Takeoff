@@ -279,7 +279,6 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
         if (asm.disposal) add(c, r, "switch", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.38), 0.5), "Disposal switch at the counter beside the sink (assumed).", "422.31(B)", { assumed: true, label: "Disposal" });
         if (asm.disposal) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.35), 0.8), "Disposal (assumed), under the sink.", "422.10", { amps: 20, volts: 120, assumed: true, label: "Disposal" });
         if (asm.microwave) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.6), 0.8), "Microwave or hood (assumed) on its own circuit.", "422.10", { amps: 20, volts: 120, assumed: true, label: "Microwave" });
-        add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.68), 0.8), "Microwave receptacle on its own 20 A circuit (assumed; a built-in or over-range microwave is usually 1,000 to 1,500 W). Move it to the microwave.", "210.11(C)(1), 210.52(B)(1)", { amps: 20, volts: 120, assumed: true, label: "Microwave" });
         add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.9), 0.8), "Refrigerator receptacle (assumed), common practice on its own circuit.", "210.52(B)(1) ex. 2", { amps: 20, volts: 120, assumed: true, label: "Fridge" });
         }
         break;

@@ -1,5 +1,6 @@
 import type { Assumptions, Circuit, Device, DeviceKind, Layout, Pt, Room, RoomType } from "./types";
 import { defaultAssumptions } from "./types";
+import { roomFlags } from "./review";
 import { GFCI_ROOMS, NO_AFCI, generateAll } from "./rules";
 import { attachDevice, autoCircuits, categoryOf, nextCircuitId, reconcileCircuits, refreshCircuit } from "./circuits";
 import { area, centroid } from "./geom";
@@ -87,11 +88,13 @@ export function regenerate(l: Layout): Layout {
   const mine = l.devices.filter((d) => d.id.startsWith("m-") || d.edited);
   const mineIds = new Set(mine.map((d) => d.id));
   const roomIds = new Set(l.rooms.map((r) => r.id));
-  const fresh = g.devices.filter((d) => !suppressed.has(d.id) && !mineIds.has(d.id));
+  const held = l.assumptions.onlyCheckedRooms === false ? new Set<string>() : new Set(l.rooms.filter((r) => !r.confirmed && roomFlags(r).length).map((r) => r.id));
+  const fresh = g.devices.filter((d) => !suppressed.has(d.id) && !mineIds.has(d.id) && !held.has(d.roomId));
   const devices = [...fresh, ...mine].filter((d) => roomIds.has(d.roomId));
   const assumptions = { ...l.assumptions, kitchenCountersAssumed: g.assumptions.kitchenCountersAssumed };
   const circuits = l.circuits.map((c) => (c.kind === "general" ? { ...c, amps: assumptions.generalAmps } : c));
-  return attachAll({ ...l, devices, assumptions, questions: g.questions, notes: g.notes, circuits: reconcileCircuits({ ...l, devices, assumptions, circuits }) });
+  const notes = held.size ? [...g.notes, `${held.size} room${held.size > 1 ? "s" : ""} with a warning (${l.rooms.filter((r) => held.has(r.id)).map((r) => r.name).join(", ")}) got no devices. Check or confirm them, then rebuild.`] : g.notes;
+  return attachAll({ ...l, devices, assumptions, questions: g.questions, notes, circuits: reconcileCircuits({ ...l, devices, assumptions, circuits }) });
 }
 
 export function unassigned(l: Pick<Layout, "devices" | "rooms" | "assumptions" | "circuits">): Device[] {

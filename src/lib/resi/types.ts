@@ -43,6 +43,7 @@ export type Assumptions = {
   generalAmps: 15 | 20;            // branch circuits for general receptacles
   wire: "nm" | "mc";               // cable type for costing
   wasteFraction: number;           // added to every cable length
+  onlyCheckedRooms?: boolean;      // leave devices out of rooms that carry a warning flag and are not yet confirmed (default on)
   outsideAreaFactor: number;       // rooms are drawn to inside dimensions; this scales to outside area for the load calc
   dropAllowanceFt?: number;        // cable allowance per device for vertical runs; default is half the ceiling height plus 1 ft
   evAmps: number;                  // EV circuit breaker size when ev is on
@@ -93,7 +94,7 @@ export const isLowerLevel = (rooms: Room[]): boolean => !isEntryLevel(rooms) && 
 export const defaultAssumptions = (): Assumptions => ({
   edition: "2023", range: "electric", dryer: "electric", waterHeater: "electric",
   hvac: { condenser: true, furnace: true, heatPumpOrElectricHeat: false },
-  bedroomFans: true, ev: false, dishwasher: true, disposal: true, microwave: true, sumpPump: false,
+  bedroomFans: true, ev: false, dishwasher: true, disposal: true, microwave: true, sumpPump: false, lowVoltage: true,
   ceilingFt: 8, outdoorReceptacles: { front: true, rear: true }, kitchenCountersAssumed: false, recessedKitchen: false,
   generalAmps: 15, wire: "nm", wasteFraction: 0.1, outsideAreaFactor: 1.1, evAmps: 50,
   loads: { range: 12000, dryer: 5000, waterHeater: 4500, dishwasher: 1200, disposal: 900, microwave: 1500, furnaceFan: 600, acVA: 4800, heatKw: 0, sump: 600 },

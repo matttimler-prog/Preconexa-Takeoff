@@ -431,7 +431,7 @@ export function useResi(a: ResiArgs) {
               <button className="tbtn" onClick={() => run([{ op: "updateRoom", roomId: r.id, patch: { openings: r.openings.filter((_, j) => j !== i) } }])}>✕</button>
             </div>))}
         </div>))}
-      {layout && <div style={{ marginTop: 8 }}><button className="btn" onClick={() => run([{ op: "regenerate" }])}>Rebuild devices from the rooms</button></div>}
+      {layout && <div style={{ marginTop: 8 }}><button className="btn" onClick={() => run([{ op: "regenerate" }])}>Rebuild devices from the rooms</button> <label style={{ fontSize: 12, marginLeft: 8 }}><input type="checkbox" checked={layout.assumptions.onlyCheckedRooms !== false} onChange={(e) => run([{ op: "setAssumption", key: "onlyCheckedRooms", value: e.target.checked }, { op: "regenerate" }])} /> Only place devices in rooms that are confirmed or have no warning</label></div>}
       {(() => { void taught; const n = prefCount(loadPrefs()); return n > 0 ? <div className="muted" style={{ marginTop: 6 }}>Remembered from your corrections: {n} {n === 1 ? "label" : "labels"}. They apply the next time you find rooms. <button className="tbtn" onClick={() => { savePrefs(emptyPrefs()); setTaught((x) => x + 1); }}>Forget them</button></div> : null; })()}
     </div>
   );
