@@ -29,6 +29,7 @@ import type { CtxItem } from "./components/ContextMenu";
 import { DEFAULT_SNAP, SnapIndex } from "./lib/snapindex";
 import type { Seg, SnapHit, SnapOpts } from "./lib/snapindex";
 import { extractGeometry } from "./lib/pdfgeom";
+import { findDrawings } from "./lib/resi/drawings";
 import type { OpList, OpsTable } from "./lib/pdfgeom";
 import { canonicalScale, detectScales, parseScaleText, planScale, sheetInfo } from "./lib/scaledetect";
 import type { ScaleCandidate } from "./lib/scaledetect";
@@ -2358,6 +2359,12 @@ export function App() {
       return out;
     } catch { return rooms; }
   };
+  // The separate drawings on this sheet, largest first, as boxes in page units: where to look when no plan area was set.
+  const pageDrawings = async () => {
+    const p = await doc!.getPage(page), vp = p.getViewport({ scale: 1 });
+    const g = extractGeometry((await p.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, vp.transform as number[]);
+    return findDrawings(g.segs as [number, number, number, number][], vp.width, vp.height);
+  };
   const detectRooms = async (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => {
     // Walk the room labels first: they say where the floor plan is on a busy sheet (a detail drawing at another scale sits beside it) and
     // where each room starts. The plan area is then redrawn at a sharp scale so thin lines and heavy walls can be told apart. The same steps
@@ -2476,7 +2483,7 @@ export function App() {
     }
     return classifyStamps(stamps, rows, (b) => { const c = crops.get(b); return c ? { a: c.a, w: c.w, h: c.h } : { a: new Float32Array(0), w: 0, h: 0 }; });
   };
-  const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, embedded: !!parentOrigin(window, window, document.referrer), askAI, learnLabels, printedScale, printedArea: printedAreaOnSheet, applyPrintedScale, projectName: fileName.replace(/\.pdf$/i, ""), drawnSymbols });
+  const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, drawings: pageDrawings, embedded: !!parentOrigin(window, window, document.referrer), askAI, learnLabels, printedScale, printedArea: printedAreaOnSheet, applyPrintedScale, projectName: fileName.replace(/\.pdf$/i, ""), drawnSymbols });
 
   const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Overlay sheets" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : rightTab === "resi" ? "Residential layout" : "Keyboard shortcuts";
 

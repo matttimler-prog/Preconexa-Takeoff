@@ -63,7 +63,7 @@ const CIRCUIT_COLORS = ["#e11d48", "#2563eb", "#16a34a", "#d97706", "#7c3aed", "
 export type ResiArgs = {
   t: Takeoff; apply: (f: (t: Takeoff) => Takeoff) => void; page: number; fpu: number | undefined; zoom: number;
   svgRef: RefObject<SVGSVGElement | null>; tool: string; say: (s: string) => void;
-  detectRooms: (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => Promise<Room[]>; embedded: boolean; learnLabels: (rooms: Room[]) => number; printedScale: () => Promise<{ text: string; feetPerPaperInch: number } | null>; printedArea?: () => Promise<{ sf: number; text: string } | null>; applyPrintedScale: (c: { text: string; feetPerPaperInch: number }) => void; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
+  detectRooms: (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => Promise<Room[]>; drawings?: () => Promise<{ x0: number; y0: number; x1: number; y1: number }[]>; embedded: boolean; learnLabels: (rooms: Room[]) => number; printedScale: () => Promise<{ text: string; feetPerPaperInch: number } | null>; printedArea?: () => Promise<{ sf: number; text: string } | null>; applyPrintedScale: (c: { text: string; feetPerPaperInch: number }) => void; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
   /** The devices the designer drew on this sheet as stamps, matched to its symbol legend (null when it has none). */
   drawnSymbols?: () => Promise<DrawnResult | null>;
 };
@@ -170,16 +170,29 @@ export function useResi(a: ResiArgs) {
     const ps = await a.printedScale();
     const order = [ps?.feetPerPaperInch, 4, 16 / 3, 8, 8 / 3, 2].filter((v, i, l): v is number => v != null && l.indexOf(v) === i);
     const box0 = planBox[page];
-    for (const f of order) {
-      say(`${why}. Trying ${canonicalScale(f)}…`);
-      const got = await a.detectRooms({ ft: f / 72, ocr: readDrawn, area: box0 ? { x0: box0.x0 / (fpu ?? 1), y0: box0.y0 / (fpu ?? 1), x1: box0.x1 / (fpu ?? 1), y1: box0.y1 / (fpu ?? 1) } : undefined, onStatus: () => {} });
-      if (looksLikeHouse(got)) {
-        // the plan area is kept in feet, so it moves with the scale
-        if (box0) { const k = f / 72 / (fpu ?? 1); setPlanBox((b) => ({ ...b, [page]: { x0: box0.x0 * k, y0: box0.y0 * k, x1: box0.x1 * k, y1: box0.y1 * k } })); }
-        a.applyPrintedScale({ text: canonicalScale(f), feetPerPaperInch: f }); const how = await layoutFor(got, f / 72);
-        say(`${why}, so I read ${got.length} rooms at ${canonicalScale(f)}, the first scale that gives a house of believable size. Check it against a known dimension and change the scale if it is wrong.${how}`);
-        return true;
+    // With no plan area set, find the drawings on the sheet and try each: the scale and the floor plan are found together.
+    let cands: ({ x0: number; y0: number; x1: number; y1: number } | undefined)[] = [undefined];
+    if (!box0 && a.drawings) { try { const d = (await a.drawings()).slice(0, 3); if (d.length) cands = d; } catch { /* use the whole sheet */ } }
+    let best = null as { got: Room[]; f: number; c?: { x0: number; y0: number; x1: number; y1: number }; score: number } | null;
+    for (const c of cands) {
+      for (const f of order) {
+        say(`${why}. Trying ${canonicalScale(f)}${cands.length > 1 ? ` on drawing ${cands.indexOf(c) + 1} of ${cands.length}` : ""}…`);
+        const got = await a.detectRooms({ ft: f / 72, ocr: false, area: c ?? (box0 ? { x0: box0.x0 / (fpu ?? 1), y0: box0.y0 / (fpu ?? 1), x1: box0.x1 / (fpu ?? 1), y1: box0.y1 / (fpu ?? 1) } : undefined), onStatus: () => {} });
+        if (!looksLikeHouse(got)) continue;
+        best = { got, f, c, score: got.length };
+        break;
       }
+      if (best) break; // the largest drawing that reads as a house is the floor plan
+    }
+    if (best) {
+      const { f, c } = best; let { got } = best;
+      if (readDrawn) { say("Found the floor plan. Reading the drawn labels, which takes a minute…"); got = await a.detectRooms({ ft: f / 72, ocr: true, area: c ?? (box0 ? { x0: box0.x0 / (fpu ?? 1), y0: box0.y0 / (fpu ?? 1), x1: box0.x1 / (fpu ?? 1), y1: box0.y1 / (fpu ?? 1) } : undefined), onStatus: say }); }
+      // the plan area is kept in feet, so it moves with the scale
+      if (box0) { const k = f / 72 / (fpu ?? 1); setPlanBox((b) => ({ ...b, [page]: { x0: box0.x0 * k, y0: box0.y0 * k, x1: box0.x1 * k, y1: box0.y1 * k } })); }
+      else if (c) { const k = f / 72; setPlanBox((b) => ({ ...b, [page]: { x0: c.x0 * k, y0: c.y0 * k, x1: c.x1 * k, y1: c.y1 * k } })); }
+      a.applyPrintedScale({ text: canonicalScale(f), feetPerPaperInch: f }); const how = await layoutFor(got, f / 72);
+      say(`${why}. I picked the floor plan on the sheet myself (the dashed box) and read ${got.length} rooms at ${canonicalScale(f)}, the first scale that gives a house of believable size. Check it against a known dimension; if it picked the wrong drawing, use Set plan area.${how}`);
+      return true;
     }
     say(`${why} and none of the usual house scales gave believable rooms. Set the scale from the toolbar, or use Set plan area around the floor plan, then try again.`);
     return false;
@@ -193,6 +206,7 @@ export function useResi(a: ResiArgs) {
       const box = planBox[page]; const key = `${page}#${fpu}#${readDrawn}#${JSON.stringify(box ?? null)}#${JSON.stringify(loadPrefs())}`;
       const rooms = detected.current?.key === key ? detected.current.rooms : await a.detectRooms({ ocr: readDrawn, area: box && fpu ? { x0: box.x0 / fpu, y0: box.y0 / fpu, x1: box.x1 / fpu, y1: box.y1 / fpu } : undefined, onStatus: say });
       detected.current = { key, rooms };
+      if (!rooms.length && !box && a.drawings && !retried && replace) { if (await searchScale("The whole sheet gave no usable rooms, so I looked for the floor plan")) return; return; }
       if (!rooms.length) { say("No closed rooms were found. If the walls have gaps, trace rooms by hand or draw the missing wall line."); return; }
       // A wrong scale is the commonest reason for a poor result: rooms come out tiny and almost all are dropped.
       const total = rooms.reduce((t, r) => t + area(r.poly), 0), perInch = fpu * 72;
