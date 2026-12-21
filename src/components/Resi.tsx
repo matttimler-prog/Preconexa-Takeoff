@@ -10,7 +10,7 @@ import { defaultAssumptions } from "../lib/resi/types";
 import { newLayout } from "../lib/resi/rules";
 import { hintRooms } from "../lib/resi/hints";
 import { transferRooms } from "../lib/resi/transfer";
-import { layoutFromCounts, layoutFromDrawn, type DrawnResult } from "../lib/resi/drawn";
+import { kindOfDesc, layoutFromCounts, layoutFromDrawn, type DrawnResult } from "../lib/resi/drawn";
 import { applyOps, ASSUMPTION_PATHS, DEVICE_KINDS, ROOM_TYPES, unassigned, type Op } from "../lib/resi/ops";
 import { loadCalc } from "../lib/resi/loadcalc";
 import { emptyPrefs, learnIgnore, learnType, loadPrefs, prefCount, savePrefs } from "../lib/resi/labelmemory";
@@ -65,7 +65,7 @@ const CIRCUIT_COLORS = ["#e11d48", "#2563eb", "#16a34a", "#d97706", "#7c3aed", "
 export type ResiArgs = {
   t: Takeoff; apply: (f: (t: Takeoff) => Takeoff) => void; page: number; fpu: number | undefined; zoom: number;
   svgRef: RefObject<SVGSVGElement | null>; tool: string; say: (s: string) => void;
-  detectRooms: (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => Promise<Room[]>; drawings?: () => Promise<{ x0: number; y0: number; x1: number; y1: number }[]>; embedded: boolean; learnLabels: (rooms: Room[]) => number; printedScale: () => Promise<{ text: string; feetPerPaperInch: number } | null>; printedArea?: () => Promise<{ sf: number; text: string } | null>; applyPrintedScale: (c: { text: string; feetPerPaperInch: number }) => void; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
+  detectRooms: (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => Promise<Room[]>; legendCount?: () => Promise<{ rows: { desc: string; legendCount: number | null; hits: { x: number; y: number; score: number }[] }[]; table: { x: number; y: number; w: number; h: number } } | null>; drawings?: () => Promise<{ x0: number; y0: number; x1: number; y1: number }[]>; embedded: boolean; learnLabels: (rooms: Room[]) => number; printedScale: () => Promise<{ text: string; feetPerPaperInch: number } | null>; printedArea?: () => Promise<{ sf: number; text: string } | null>; applyPrintedScale: (c: { text: string; feetPerPaperInch: number }) => void; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
   /** The devices the designer drew on this sheet as stamps, matched to its symbol legend (null when it has none). */
   drawnSymbols?: () => Promise<DrawnResult | null>;
 };
@@ -468,7 +468,28 @@ export function useResi(a: ResiArgs) {
           if (!counts.length) { a.say("There are no count markers on this page. Count the plan's symbols with the Count tool (or click one symbol and auto-match the rest), name each count for what it is, such as Duplex receptacle or Ceiling fan, then press this again."); return; }
           const r = layoutFromCounts(layout.rooms, counts, fpu ?? 1, layout.assumptions);
           setLayout(r.layout); a.say(`Built the layout from ${r.used} counted devices on this page.${r.unnamed.length ? ` Left out, not a device type I know: ${r.unnamed.join(", ")}.` : ""} Circuits, the panel directory and home runs come from those devices alone.`);
-        }}>Build from my counts of the plan</button> <label style={{ fontSize: 12, marginLeft: 8 }}><input type="checkbox" checked={layout.assumptions.onlyCheckedRooms !== false} onChange={(e) => run([{ op: "setAssumption", key: "onlyCheckedRooms", value: e.target.checked }, { op: "regenerate" }])} /> Only place devices in rooms that are confirmed or have no warning</label></div>}
+        }}>Build from my counts of the plan</button> <button className="btn" disabled={!a.legendCount} title="Reads this sheet's electrical legend (the words and counts, with OCR), finds every copy of each legend symbol on the plan, and builds the layout from them with nothing generated on top." onClick={async () => {
+          a.say("Looking for the electrical legend on this page…");
+          const rd = await a.legendCount!();
+          if (!rd) { a.say("I couldn't find a ruled legend table (rows with a description, a count and a symbol) on this page."); return; }
+          const f = fpu ?? 1, xs = layout.rooms.flatMap((r) => r.poly.map((p) => p.x)), ys = layout.rooms.flatMap((r) => r.poly.map((p) => p.y));
+          const counts: { label: string; at: { x: number; y: number } }[] = [], lines: string[] = [], skipped: string[] = [];
+          for (const row of rd.rows) {
+            const kind = kindOfDesc(row.desc);
+            if (!kind) { skipped.push(row.desc); continue; }
+            let hits = [...row.hits].sort((p, q) => q.score - p.score), note = "";
+            if (row.legendCount != null && hits.length > row.legendCount) { hits = hits.slice(0, row.legendCount); note = `, trimmed to the legend's count of ${row.legendCount}`; }
+            else if (row.legendCount != null && hits.length < row.legendCount) note = `, the legend says ${row.legendCount}`;
+            lines.push(`${row.desc}: ${hits.length}${note}`);
+            for (const h of hits) counts.push({ label: row.desc, at: { x: h.x, y: h.y } });
+          }
+          if (!counts.length) { a.say("I read the legend but found none of its symbols on the plan."); return; }
+          const inside = counts.filter((c) => c.at.x * f >= Math.min(...xs) - 3 && c.at.x * f <= Math.max(...xs) + 3 && c.at.y * f >= Math.min(...ys) - 3 && c.at.y * f <= Math.max(...ys) + 3).length;
+          if (inside < counts.length * 0.6) { a.say(`Found ${counts.length} symbols, but most are outside the rooms now in the layout. Set the plan area around the electrical plan, press Find rooms, then press this again.`); return; }
+          const r = layoutFromCounts(layout.rooms, counts, f, layout.assumptions);
+          r.layout.notes.unshift(`Counted from this sheet's own legend: ${lines.join("; ")}.${skipped.length ? ` Not a device type I know, left out: ${skipped.join(", ")}.` : ""}`);
+          setLayout(r.layout); a.say(`Built the layout from the legend: ${r.used} devices. ${lines.join("; ")}.`);
+        }}>Count the legend symbols (OCR)</button> <label style={{ fontSize: 12, marginLeft: 8 }}><input type="checkbox" checked={layout.assumptions.onlyCheckedRooms !== false} onChange={(e) => run([{ op: "setAssumption", key: "onlyCheckedRooms", value: e.target.checked }, { op: "regenerate" }])} /> Only place devices in rooms that are confirmed or have no warning</label></div>}
       {(() => { void taught; const n = prefCount(loadPrefs()); return n > 0 ? <div className="muted" style={{ marginTop: 6 }}>Remembered from your corrections: {n} {n === 1 ? "label" : "labels"}. They apply the next time you find rooms. <button className="tbtn" onClick={() => { savePrefs(emptyPrefs()); setTaught((x) => x + 1); }}>Forget them</button></div> : null; })()}
     </div>
   );

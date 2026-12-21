@@ -54,7 +54,8 @@ import { askToKeep, hasPdf, itemCount, keyFor, listSaved, loadPdf, loadTakeoff a
 import type { JobLink, SavedEntry } from "./lib/library";
 import { isEmptyTitleBlock, mergeTitleBlocks, readTitleBlock } from "./lib/titleblock";
 import type { TitleBlock } from "./lib/titleblock";
-import { ocrCanvas, wordsToBoxes } from "./lib/ocr";
+import { ocrCanvas, ocrLines, wordsToBoxes } from "./lib/ocr";
+import { findLegendTable } from "./lib/resi/legendtable";
 import { DEFAULT_PIPE, pipeCsv, projectPipe, type PipeSettings } from "./lib/pipe";
 import { guessTags, looksLikeScheduleSheet } from "./lib/textauto";
 import { countTags, tagFrequencies } from "./lib/tagcount";
@@ -2365,6 +2366,40 @@ export function App() {
     const g = extractGeometry((await p.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, vp.transform as number[]);
     return findDrawings(g.segs as [number, number, number, number][], vp.width, vp.height);
   };
+  // Reads the sheet's own electrical legend (a ruled table of description, count and symbol), OCRs the words and counts, then finds every copy
+  // of each legend symbol on the plan. Returns one entry per legend row: the words, the count the legend states, and where the symbol was found.
+  const legendCount = async (): Promise<{ rows: { desc: string; legendCount: number | null; hits: { x: number; y: number; score: number }[] }[]; table: { x: number; y: number; w: number; h: number } } | null> => {
+    const p = await doc!.getPage(page), vp = p.getViewport({ scale: 1 });
+    const g = extractGeometry((await p.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, vp.transform as number[]);
+    const tab = findLegendTable(g.segs as [number, number, number, number][]);
+    if (!tab) return null;
+    const S = 400 / 72, c = document.createElement("canvas"), bx = tab.box;
+    c.width = Math.ceil((bx.w + 6) * S); c.height = Math.ceil((bx.h + 6) * S);
+    const cx = c.getContext("2d", { willReadFrequently: true })!; cx.fillStyle = "#fff"; cx.fillRect(0, 0, c.width, c.height);
+    await p.render({ canvasContext: cx, viewport: p.getViewport({ scale: S }), transform: [1, 0, 0, 1, -(bx.x - 3) * S, -(bx.y - 3) * S], annotationMode: pdfjs.AnnotationMode.DISABLE }).promise;
+    const cols = tab.cols, descCol = [cols[0], cols[1]], cntCol = cols.length >= 4 ? [cols[1], cols[2]] : null, symCol = [cols[cols.length - 2], cols[cols.length - 1]];
+    const crop = (x0: number, x1: number, y0: number, y1: number) => {
+      const w = Math.max(8, Math.round((x1 - x0 - 7.6) * S)), h = Math.max(8, Math.round((y1 - y0 - 3) * S)), o = document.createElement("canvas");
+      const pad = 30; o.width = w + pad * 2; o.height = Math.min(h, Math.round(14 * S)) + pad * 2; // the first line of the cell only
+      const ox = o.getContext("2d")!; ox.fillStyle = "#fff"; ox.fillRect(0, 0, o.width, o.height);
+      ox.drawImage(c, Math.round((x0 + 3.8 - (bx.x - 3)) * S), Math.round((y0 + 1.5 - (bx.y - 3)) * S), w, Math.min(h, Math.round(14 * S)), pad, pad, w, Math.min(h, Math.round(14 * S)));
+      return o;
+    };
+    const jobs: { canvas: HTMLCanvasElement; digits: boolean }[] = [];
+    for (const r of tab.rows) { jobs.push({ canvas: crop(descCol[0], descCol[1], r.y0, r.y1), digits: false }); if (cntCol) jobs.push({ canvas: crop(cntCol[0], cntCol[1], r.y0, r.y1), digits: true }); }
+    const read = await ocrLines(jobs, (d) => say(`Reading the legend: ${d} of ${jobs.length}…`));
+    const geo: Geo = { segs: g.segs as [number, number, number, number][], arcs: g.arcs as [number, number, number, number][], circles: g.circles };
+    const skip = [{ x: bx.x - 6, y: bx.y - 6, w: bx.w + 12, h: bx.h + 12 }];
+    const rows: { desc: string; legendCount: number | null; hits: { x: number; y: number; score: number }[] }[] = [];
+    tab.rows.forEach((r, i) => {
+      const desc = read[i * (cntCol ? 2 : 1)] ?? "", n = cntCol ? parseInt(read[i * 2 + 1] ?? "", 10) : NaN;
+      if (!desc) return;
+      const sym = symbolFromCell({ x: symCol[0], y: r.y0, w: symCol[1] - symCol[0], h: r.y1 - r.y0 }, geo, []);
+      const hits = sym ? findVecSymbol(sym, geo, [], { skip }).map((h) => ({ x: h.x, y: h.y, score: h.score })) : [];
+      rows.push({ desc, legendCount: Number.isFinite(n) ? n : null, hits });
+    });
+    return { rows, table: bx };
+  };
   const detectRooms = async (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => {
     // Walk the room labels first: they say where the floor plan is on a busy sheet (a detail drawing at another scale sits beside it) and
     // where each room starts. The plan area is then redrawn at a sharp scale so thin lines and heavy walls can be told apart. The same steps
@@ -2483,7 +2518,7 @@ export function App() {
     }
     return classifyStamps(stamps, rows, (b) => { const c = crops.get(b); return c ? { a: c.a, w: c.w, h: c.h } : { a: new Float32Array(0), w: 0, h: 0 }; });
   };
-  const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, drawings: pageDrawings, embedded: !!parentOrigin(window, window, document.referrer), askAI, learnLabels, printedScale, printedArea: printedAreaOnSheet, applyPrintedScale, projectName: fileName.replace(/\.pdf$/i, ""), drawnSymbols });
+  const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, drawings: pageDrawings, legendCount, embedded: !!parentOrigin(window, window, document.referrer), askAI, learnLabels, printedScale, printedArea: printedAreaOnSheet, applyPrintedScale, projectName: fileName.replace(/\.pdf$/i, ""), drawnSymbols });
 
   const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Overlay sheets" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : rightTab === "resi" ? "Residential layout" : "Keyboard shortcuts";
 

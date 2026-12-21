@@ -89,3 +89,35 @@ export async function ocrCanvas(canvas: HTMLCanvasElement, onProgress?: (p: numb
     try { await worker.terminate(); } catch { /* already closed */ }
   }
 }
+
+/**
+ * Reads a list of single-line crops (a legend's description and count cells). One worker is shared; each crop says whether it holds digits only.
+ * The crops should be dark text on white with the table rules already cropped away.
+ */
+export async function ocrLines(crops: { canvas: HTMLCanvasElement; digits: boolean }[], onProgress?: (done: number) => void): Promise<string[]> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const T: any = await import("tesseract.js");
+  const base = new URL("./ocr/", document.baseURI).href;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const worker: any = await T.createWorker("eng", 1, { workerPath: base + "worker.min.js", corePath: base, langPath: base, gzip: true });
+  const out: string[] = [];
+  try {
+    for (const [i, c] of crops.entries()) {
+      // the digit whitelist has to be cleared again for text, or the letters come back empty
+      await worker.setParameters({ tessedit_pageseg_mode: "7", tessedit_char_whitelist: c.digits ? "0123456789" : "" });
+      // digits are read at three sizes and the answer most of them agree on is kept, because one size can drop a digit ("11" read as "1")
+      const sizes = c.digits ? [1, 1.6, 2.4] : [1];
+      const reads: string[] = [];
+      for (const k of sizes) {
+        let cv = c.canvas;
+        if (k !== 1) { cv = document.createElement("canvas"); cv.width = Math.round(c.canvas.width * k); cv.height = Math.round(c.canvas.height * k); const x = cv.getContext("2d")!; x.imageSmoothingQuality = "high"; x.drawImage(c.canvas, 0, 0, cv.width, cv.height); }
+        reads.push(((await worker.recognize(cv))?.data?.text ?? "").trim().replace(/\s+/g, " "));
+      }
+      const tally = new Map<string, number>(); for (const r of reads) if (r) tally.set(r, (tally.get(r) ?? 0) + 1);
+      const top = [...tally.entries()].sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)[0];
+      out.push(c.digits && top && top[1] < 2 ? "" : top ? top[0] : "");
+      onProgress?.(i + 1);
+    }
+  } finally { try { await worker.terminate(); } catch { /* already closed */ } }
+  return out;
+}

@@ -41,8 +41,20 @@ const KINDS: [RegExp, DeviceKind][] = [
   [/\b(exterior|outdoor|flood|coach|soffit)\b.*\blight/i, "light-exterior"],
   [/\b(light|lamp|fixture|luminaire|pendant|sconce|chandelier|strip)\b/i, "light"],
 ];
+/** Plan-legend wording that the general rules would get wrong: a TV outlet is not a plain outlet, a garage-door outlet is dedicated. */
+const FIRST: [RegExp, DeviceKind][] = [
+  [/\b(tv|television|cable|coax)\b/i, "tv"],
+  [/\bgarage\s+door\b|\bdisposal\b|\bdish\s*washer\b|\bmicrowave\b|\bfridge\b|\brefrigerator\b/i, "receptacle-dedicated"],
+  [/^\s*(bath\s+)?fan\s*$/i, "fan-exhaust"],
+  [/\bceiling\s+(classic|light|fixture)\b/i, "light"],
+  [/\bfan\b.*\bblad/i, "fan-ceiling"],
+  [/^\W*fan\W*$/i, "fan-exhaust"],
+  [/\boutlet\s+(gf|of|gfi|gfci)\b/i, "receptacle-gfci"],
+];
 export function kindOfDesc(desc: string): DeviceKind | null {
+  for (const [re, k] of FIRST) if (re.test(desc)) return k;
   for (const [re, k] of KINDS) if (re.test(desc)) return k;
+  if (/detector/i.test(desc)) return "smoke"; // a garbled "smoke" with the word detector intact
   return null;
 }
 
