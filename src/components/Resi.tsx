@@ -110,6 +110,7 @@ export function useResi(a: ResiArgs) {
   const [libN, setLibN] = useState(() => loadLib().length); // saved label pictures
   type LegendRow = { desc: string; legendCount: number | null; hits: { x: number; y: number; score: number }[]; want: string; kind: string | null };
   const [legendRows, setLegendRows] = useState<LegendRow[] | null>(null); // the sheet's legend as read, each with a blank for the user's own count
+  const [legendSel, setLegendSel] = useState<number | "all" | null>(null); // which legend row's matches are drawn on the plan
   const [taught, setTaught] = useState(0); // bumps when a correction is remembered, so the count below redraws
   const [tab, setTab] = useState<Tab>("rooms");
   const [selDev, setSelDev] = useState<string | null>(null);
@@ -378,10 +379,11 @@ export function useResi(a: ResiArgs) {
         })()}
         {boxEl}
         {mode.k === "trace" && mode.pts.length > 0 && <g pointerEvents="none"><polyline points={mode.pts.map(pt).join(" ")} fill="none" stroke="#0891b2" strokeWidth={2 / zoom} />{mode.pts.map((q, i) => <circle key={i} cx={q.x * k} cy={q.y * k} r={(i === 0 ? 5 : 3) / zoom} fill="#0891b2" />)}</g>}
+        {legendRows && <g pointerEvents="none">{legendRows.map((row, i) => (legendSel === "all" || legendSel === i) ? row.hits.map((h, j) => <g key={`${i}-${j}`}><circle cx={h.x} cy={h.y} r={9 / zoom} fill="none" stroke={`hsl(${(i * 47) % 360} 90% 40%)`} strokeWidth={2.2 / zoom} /><circle cx={h.x} cy={h.y} r={1.6 / zoom} fill={`hsl(${(i * 47) % 360} 90% 40%)`} /></g>) : null)}</g>}
       </g>
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layout, fpu, zoom, mode, selDev, selCircuit, selRoom, showWires, layers, drag, vdrag, a.tool, planBox, page]);
+  }, [layout, fpu, zoom, mode, selDev, selCircuit, selRoom, showWires, layers, drag, vdrag, a.tool, planBox, page, legendRows, legendSel]);
 
   // ---------------------------------------------------------------- panel
   const Tabs = (
@@ -478,12 +480,13 @@ export function useResi(a: ResiArgs) {
           a.say("Read the legend. Type the right count in the blank beside any row that is wrong (0 leaves a row out), then press Build from these counts.");
         }}>Count the legend symbols (OCR)</button> <label style={{ fontSize: 12, marginLeft: 8 }}><input type="checkbox" checked={layout.assumptions.onlyCheckedRooms !== false} onChange={(e) => run([{ op: "setAssumption", key: "onlyCheckedRooms", value: e.target.checked }, { op: "regenerate" }])} /> Only place devices in rooms that are confirmed or have no warning</label>
         {legendRows && <div style={{ marginTop: 8, fontSize: 12 }}>
+          <div style={{ marginBottom: 4 }}>Click a row to circle all of its matches on the plan, exactly as found (nothing trimmed). <button className="tbtn" onClick={() => setLegendSel(legendSel === "all" ? null : "all")}>{legendSel === "all" ? "Hide all" : "Show all"}</button></div>
           <table style={{ width: "100%", borderCollapse: "collapse" }}><thead><tr style={{ textAlign: "left" }}><th>Legend row</th><th title="The count printed in the legend">Legend says</th><th title="Copies of the symbol I found on the plan">I found</th><th title="Your count. Blank uses the legend's count when I found more than it says.">Your count</th></tr></thead><tbody>
-            {legendRows.map((row, i) => <tr key={i} style={{ borderTop: "1px solid #ddd", opacity: row.kind ? 1 : 0.5 }}>
-              <td>{row.desc || "(unread)"}{!row.kind && <span className="muted"> · not a device I know</span>}</td>
+            {legendRows.map((row, i) => <tr key={i} onClick={() => setLegendSel(legendSel === i ? null : i)} title="Click to circle every match for this row on the plan" style={{ borderTop: "1px solid #ddd", opacity: row.kind ? 1 : 0.5, cursor: "pointer", background: legendSel === i ? "#fef9c3" : undefined }}>
+              <td><span style={{ color: `hsl(${(i * 47) % 360} 90% 40%)` }}>●</span> {row.desc || "(unread)"}{!row.kind && <span className="muted"> · not a device I know</span>}</td>
               <td>{row.legendCount ?? "?"}</td>
               <td>{row.hits.length}</td>
-              <td><input type="number" min={0} style={{ width: 56 }} value={row.want} placeholder={row.legendCount != null ? String(Math.min(row.legendCount, row.hits.length)) : String(row.hits.length)} onChange={(e) => setLegendRows((rs) => rs && rs.map((r, j) => j === i ? { ...r, want: e.target.value } : r))} /></td>
+              <td><input type="number" min={0} onClick={(e) => e.stopPropagation()} style={{ width: 56 }} value={row.want} placeholder={row.legendCount != null ? String(Math.min(row.legendCount, row.hits.length)) : String(row.hits.length)} onChange={(e) => setLegendRows((rs) => rs && rs.map((r, j) => j === i ? { ...r, want: e.target.value } : r))} /></td>
             </tr>)}
           </tbody></table>
           <button className="btn" style={{ marginTop: 6 }} onClick={() => {
@@ -503,7 +506,7 @@ export function useResi(a: ResiArgs) {
             const r = layoutFromCounts(layout.rooms, counts, f, layout.assumptions);
             r.layout.notes.unshift(`Counted from this sheet's own legend: ${lines.join("; ")}.${skipped.length ? ` Not a device type I know, left out: ${skipped.join(", ")}.` : ""}`);
             setLayout(r.layout); a.say(`Built the layout from the legend counts: ${r.used} devices. Circuits, panel directory and home runs come from those devices alone.`);
-          }}>Build from these counts</button> <button className="tbtn" onClick={() => setLegendRows(null)}>Close</button>
+          }}>Build from these counts</button> <button className="tbtn" onClick={() => { setLegendRows(null); setLegendSel(null); }}>Close</button>
         </div>}
       </div>}
       {(() => { void taught; const n = prefCount(loadPrefs()); return n > 0 ? <div className="muted" style={{ marginTop: 6 }}>Remembered from your corrections: {n} {n === 1 ? "label" : "labels"}. They apply the next time you find rooms. <button className="tbtn" onClick={() => { savePrefs(emptyPrefs()); setTaught((x) => x + 1); }}>Forget them</button></div> : null; })()}
