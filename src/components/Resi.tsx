@@ -8,6 +8,8 @@ import { areaCheck, removeVertex, roomColor, roomFlags, splitEdge } from "../lib
 import type { Circuit, DeviceKind, Layout, Opening, Room, RoomType } from "../lib/resi/types";
 import { defaultAssumptions } from "../lib/resi/types";
 import { newLayout } from "../lib/resi/rules";
+import { hintRooms } from "../lib/resi/hints";
+import { transferRooms } from "../lib/resi/transfer";
 import { layoutFromDrawn, type DrawnResult } from "../lib/resi/drawn";
 import { applyOps, ASSUMPTION_PATHS, DEVICE_KINDS, ROOM_TYPES, unassigned, type Op } from "../lib/resi/ops";
 import { loadCalc } from "../lib/resi/loadcalc";
@@ -148,21 +150,34 @@ export function useResi(a: ResiArgs) {
   const tolFt = (px: number) => (px / zoom) * (fpu ?? 1);
 
   const [firstRead, setFirstRead] = useState<Room[] | null>(null);
+  const roomMemory = useRef<Record<string, Room[]>>({});
+  const layoutPage = useRef("");
+  // one key per drawing: the page, and where on the sheet its rooms start (a page can hold the floor plan and the electrical plan)
+  const drawingKey = (rs: Room[]) => `${page}:${Math.round(Math.min(...rs.flatMap((r) => r.poly.map((p) => p.x))) / 50)},${Math.round(Math.min(...rs.flatMap((r) => r.poly.map((p) => p.y))) / 50)}`;
+  useEffect(() => { if (layout) roomMemory.current[layoutPage.current] = layout.rooms; }, [layout]);
   const makeLayout = (rooms: Room[]) => { setFirstRead(rooms); setLayout(newLayout(rooms, layout?.assumptions ?? defaultAssumptions())); };
   /**
    * Lays out the rooms. When the sheet already has the designer's devices drawn as stamps with a symbol legend, those
    * are the takeoff; the rules only add what the legend doesn't cover. Returns a sentence saying which was used.
    */
-  const layoutFor = async (rooms: Room[], ftPerUnit: number): Promise<string> => {
+  const layoutFor = async (rooms0: Room[], ftPerUnit: number): Promise<string> => {
     let dr: DrawnResult | null = null;
     try { dr = (await a.drawnSymbols?.()) ?? null; } catch { dr = null; }
+    let rooms = rooms0; const notes: string[] = [];
+    // What the drawn symbols say about unnamed rooms, then what another page of this house already settled.
+    const syms = (dr?.symbols ?? []).filter((x) => x.kind).map((x) => ({ kind: x.kind!, at: { x: x.at.x * ftPerUnit, y: x.at.y * ftPerUnit } }));
+    if (syms.length) { const h = hintRooms(rooms, syms); rooms = h.rooms; if (h.named) notes.push(`${h.named} unnamed room${h.named > 1 ? "s were" : " was"} named from the symbols drawn in ${h.named > 1 ? "them" : "it"}`); }
+    const other = Object.entries(roomMemory.current).filter(([p]) => p !== drawingKey(rooms0)).map(([, r]) => r).sort((x, y) => y.filter((r) => r.confirmed || r.src).length - x.filter((r) => r.confirmed || r.src).length)[0];
+    if (other) { const t = transferRooms(other, rooms); rooms = t.rooms; if (t.matched) notes.push(`${t.matched} rooms lined up with the other page: ${t.named} named and ${t.confirmed} confirmed from it`); }
+    layoutPage.current = drawingKey(rooms0);
+    const tail = notes.length ? ` ${notes.join("; ")}.` : "";
     const matched = dr?.symbols.filter((x) => x.kind).length ?? 0, odd = dr ? dr.symbols.length - matched : 0;
     if (dr && dr.samples.length >= 3 && matched >= 10) {
       setFirstRead(rooms); setLayout(layoutFromDrawn(rooms, dr, ftPerUnit, layout?.assumptions ?? defaultAssumptions()));
-      return ` Devices come from the ${matched} symbols drawn on this sheet, matched to its legend${odd ? `; ${odd} drawn symbol${odd === 1 ? " doesn't" : "s don't"} match it and ${odd === 1 ? "is" : "are"} left out` : ""}. Exhaust fans and appliance circuits the legend doesn't show are added by the rules.`;
+      return ` Devices come from the ${matched} symbols drawn on this sheet, matched to its legend${odd ? `; ${odd} drawn symbol${odd === 1 ? " doesn't" : "s don't"} match it and ${odd === 1 ? "is" : "are"} left out` : ""}. Exhaust fans and appliance circuits the legend doesn't show are added by the rules.` + tail;
     }
     makeLayout(rooms);
-    return "";
+    return tail;
   };
 
   /** Read the printed scale, then try the usual house scales until the rooms look like a house. Applies the first that does. */
