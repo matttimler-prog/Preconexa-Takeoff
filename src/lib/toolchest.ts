@@ -2,6 +2,7 @@ import type { Kind } from "./takeoff";
 import { KINDS as ALL_KINDS } from "./takeoff";
 import type { Shape } from "./shapes";
 import { CLOSED } from "./shapes";
+import { CHEST_SETS, RUN_SET } from "./chestdata";
 
 export type SymbolShape = "circle" | "square" | "triangle" | "diamond" | "cross" | "image" | "ring";
 export type SymbolDef = { shape: SymbolShape; text?: string; image?: string; size: number };
@@ -10,7 +11,8 @@ export type ToolPreset = {
   label: string; layerName?: string; symbol?: SymbolDef; shape?: Shape; depth?: number; text?: string;
 };
 export type ToolSet = { id: string; name: string; tools: ToolPreset[] };
-export type ToolChest = { version: 1; sets: ToolSet[] };
+/** `seeded` lists the built-in tool names already offered to this chest, so an upgrade adds new ones once and never brings back one the user removed. */
+export type ToolChest = { version: 1; sets: ToolSet[]; seeded?: string[] };
 
 let n = 0;
 export const newId = (p = "id") => `${p}_${Date.now().toString(36)}${(n++).toString(36)}${Math.random().toString(36).slice(2, 5)}`;
@@ -19,32 +21,48 @@ const sym = (shape: SymbolShape, text: string, size = 14): SymbolDef => ({ shape
 const tool = (name: string, kind: Kind, color: string, extra: Partial<ToolPreset> = {}): ToolPreset =>
   ({ id: newId("tool"), name, kind, color, lineWidth: 2, label: name, ...extra });
 
+const builtSet = (d: (typeof CHEST_SETS)[number]): ToolSet => ({ id: newId("set"), name: d.name, tools: d.rows.map(([name, color, layer, shape, text, size]) =>
+  tool(name, d.kind, color, { layerName: layer, symbol: shape === "cross" || !text ? { shape, size: size ?? 14 } : sym(shape, text, size ?? 14) })) });
+const builtRuns = (): ToolSet => ({ id: newId("set"), name: RUN_SET.name, tools: RUN_SET.rows.map(([name, color, w]) => tool(name, "length", color, { layerName: name.includes("cable") || name.includes("Cable") ? "Cable" : name === "Feeder" ? "Feeders" : "Conduit", lineWidth: w })) });
+const seedKey = (set: string, name: string) => `${set}::${name}`;
+
 export function defaultChest(): ToolChest {
-  return {
-    version: 1,
-    sets: [
-      { id: newId("set"), name: "Electrical – Devices", tools: [
-        tool("Duplex receptacle", "count", "#2563eb", { layerName: "Power", symbol: sym("circle", "R") }),
-        tool("GFCI receptacle", "count", "#2563eb", { layerName: "Power", symbol: sym("circle", "G") }),
-        tool("Switch", "count", "#16a34a", { layerName: "Lighting", symbol: sym("square", "S") }),
-        tool("Recessed light", "count", "#d97706", { layerName: "Lighting", symbol: sym("circle", "C") }),
-        tool("2x4 troffer", "count", "#d97706", { layerName: "Lighting", symbol: sym("square", "L") }),
-        tool("Data outlet", "count", "#7c3aed", { layerName: "Low voltage", symbol: sym("diamond", "D") }),
-        tool("Fire alarm device", "count", "#e11d48", { layerName: "Fire alarm", symbol: sym("triangle", "F") }),
-        tool("Panel", "count", "#0891b2", { layerName: "Power", symbol: sym("square", "P", 20) }),
-      ] },
-      { id: newId("set"), name: "Electrical – Runs", tools: [
-        tool("3/4 EMT", "length", "#2563eb", { layerName: "Conduit" }),
-        tool("1 EMT", "length", "#7c3aed", { layerName: "Conduit" }),
-        tool("Feeder", "length", "#e11d48", { layerName: "Feeders", lineWidth: 3 }),
-        tool("Cable tray", "length", "#0891b2", { layerName: "Tray", lineWidth: 4 }),
-      ] },
-      { id: newId("set"), name: "Areas", tools: [
-        tool("Room / floor area", "area", "#16a34a", { layerName: "Areas" }),
-      ] },
-      { id: newId("set"), name: "My Symbols", tools: [] },
-    ],
-  };
+  const sets: ToolSet[] = [
+    ...CHEST_SETS.map(builtSet),
+    builtRuns(),
+    { id: newId("set"), name: "Areas", tools: [tool("Room / floor area", "area", "#16a34a", { layerName: "Areas" })] },
+    { id: newId("set"), name: "My Symbols", tools: [] },
+  ];
+  return { version: 1, sets, seeded: sets.flatMap((s) => s.tools.map((t) => seedKey(s.name, t.name))) };
+}
+
+/**
+ * Bring a saved chest up to date with the built-in library. Sets and tools it has not been offered yet are added
+ * (a new set goes where it sits in the built-in order, so "Most used" lands at the top); anything the user already
+ * has, renamed or deleted is left alone. Safe to run on every load.
+ */
+export function upgradeChest(c: ToolChest): ToolChest {
+  const def = defaultChest(), seen = new Set(c.seeded ?? []);
+  // a chest from before the library already had the original tools offered, so one the user deleted is not brought back
+  if (!c.seeded) for (const n of ["Duplex receptacle", "GFCI receptacle", "Switch", "Recessed light", "2x4 troffer", "Data outlet", "Fire alarm device", "Panel"]) seen.add(seedKey("Electrical – Devices", n));
+  if (!c.seeded) for (const n of ["3/4 EMT", "1 EMT", "Feeder", "Cable tray"]) seen.add(seedKey("Electrical – Runs", n));
+  if (!c.seeded) seen.add(seedKey("Areas", "Room / floor area"));
+  const sets = c.sets.map((s) => ({ ...s, tools: [...s.tools] }));
+  for (const [di, ds] of def.sets.entries()) {
+    const have = sets.find((s) => s.name === ds.name);
+    if (!have) {
+      if (ds.name === "My Symbols" || ds.name === "Areas") continue;
+      const prev = def.sets.slice(0, di).reverse().map((p) => sets.findIndex((s) => s.name === p.name)).find((i) => i >= 0);
+      sets.splice(prev === undefined ? 0 : prev + 1, 0, ds);
+      continue;
+    }
+    for (const t of ds.tools) {
+      const key = seedKey(ds.name, t.name);
+      if (seen.has(key) || have.tools.some((x) => x.name === t.name)) continue;
+      have.tools.push(t);
+    }
+  }
+  return { ...c, sets, seeded: def.seeded };
 }
 
 const upd = (c: ToolChest, setId: string, f: (s: ToolSet) => ToolSet): ToolChest => ({ ...c, sets: c.sets.map((s) => (s.id === setId ? f(s) : s)) });

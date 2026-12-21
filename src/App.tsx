@@ -85,7 +85,7 @@ import { tintInk, tintMatrix } from "./lib/imagepdf";
 import { printedArea } from "./lib/resi/review";
 import { History, newHistory, push, redo as redoH, undo as undoH, canRedo, canUndo } from "./lib/history";
 import { Measurement, Takeoff, UNITS, MAX_LAYER_DEPTH, layerDepth, layerDescendants, layerItems, layerTree, layerVisible, nextSeq, deleteLayer, ensureLayer, costKey, extended, measureLabel, quantity, scaleFor, setScale, shapeOf, summarize, summaryCsv, toCsv } from "./lib/takeoff";
-import { ToolChest, ToolPreset, addTool, defaultChest, newId } from "./lib/toolchest";
+import { ToolChest, ToolPreset, addTool, defaultChest, newId, upgradeChest } from "./lib/toolchest";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -168,7 +168,7 @@ export function App() {
   const [hist, setHist] = useState<History<Takeoff>>(() => newHistory(empty()));
   const [activeLayer, setActiveLayer] = useState("l1");
   const [selIds, setSelIds] = useState<string[]>([]);
-  const [chest, setChestState] = useState<ToolChest>(() => store.get<ToolChest>(CHEST_KEY) ?? defaultChest());
+  const [chest, setChestState] = useState<ToolChest>(() => { const saved = store.get<ToolChest>(CHEST_KEY); const c = saved ? upgradeChest(saved) : defaultChest(); if (saved) store.set(CHEST_KEY, c); return c; });
   const [leftTab, setLeftTab] = useState<"pages" | "chest" | "layers" | "search" | "bookmarks" | null>("pages");
   const [rightTab, setRightTab] = useState<"props" | "qty" | "markups" | "keys" | "counts" | "spaces" | "compare" | "pipe" | "autotk" | "resi" | null>("props");
   const fileIn = useRef<HTMLInputElement>(null);
