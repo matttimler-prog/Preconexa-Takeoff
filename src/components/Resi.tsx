@@ -10,7 +10,7 @@ import { defaultAssumptions } from "../lib/resi/types";
 import { newLayout } from "../lib/resi/rules";
 import { hintRooms } from "../lib/resi/hints";
 import { transferRooms } from "../lib/resi/transfer";
-import { layoutFromDrawn, type DrawnResult } from "../lib/resi/drawn";
+import { layoutFromCounts, layoutFromDrawn, type DrawnResult } from "../lib/resi/drawn";
 import { applyOps, ASSUMPTION_PATHS, DEVICE_KINDS, ROOM_TYPES, unassigned, type Op } from "../lib/resi/ops";
 import { loadCalc } from "../lib/resi/loadcalc";
 import { emptyPrefs, learnIgnore, learnType, loadPrefs, prefCount, savePrefs } from "../lib/resi/labelmemory";
@@ -463,7 +463,12 @@ export function useResi(a: ResiArgs) {
               <button className="tbtn" onClick={() => run([{ op: "updateRoom", roomId: r.id, patch: { openings: r.openings.filter((_, j) => j !== i) } }])}>✕</button>
             </div>))}
         </div>))}
-      {layout && <div style={{ marginTop: 8 }}><button className="btn" onClick={() => run([{ op: "regenerate" }])}>Rebuild devices from the rooms</button> <label style={{ fontSize: 12, marginLeft: 8 }}><input type="checkbox" checked={layout.assumptions.onlyCheckedRooms !== false} onChange={(e) => run([{ op: "setAssumption", key: "onlyCheckedRooms", value: e.target.checked }, { op: "regenerate" }])} /> Only place devices in rooms that are confirmed or have no warning</label></div>}
+      {layout && <div style={{ marginTop: 8 }}><button className="btn" onClick={() => run([{ op: "regenerate" }])}>Rebuild devices from the rooms</button> <button className="btn" title="Use the count markers on this page (named with the device type) as the devices, with nothing generated on top, then build the circuits, panel directory and home runs from them." onClick={() => {
+          const counts = t.measurements.filter((m) => m.kind === "count" && m.page === page && !isResi(m)).flatMap((m) => m.pts.map((p) => ({ label: m.label, at: p })));
+          if (!counts.length) { a.say("There are no count markers on this page. Count the plan's symbols with the Count tool (or click one symbol and auto-match the rest), name each count for what it is, such as Duplex receptacle or Ceiling fan, then press this again."); return; }
+          const r = layoutFromCounts(layout.rooms, counts, fpu ?? 1, layout.assumptions);
+          setLayout(r.layout); a.say(`Built the layout from ${r.used} counted devices on this page.${r.unnamed.length ? ` Left out, not a device type I know: ${r.unnamed.join(", ")}.` : ""} Circuits, the panel directory and home runs come from those devices alone.`);
+        }}>Build from my counts of the plan</button> <label style={{ fontSize: 12, marginLeft: 8 }}><input type="checkbox" checked={layout.assumptions.onlyCheckedRooms !== false} onChange={(e) => run([{ op: "setAssumption", key: "onlyCheckedRooms", value: e.target.checked }, { op: "regenerate" }])} /> Only place devices in rooms that are confirmed or have no warning</label></div>}
       {(() => { void taught; const n = prefCount(loadPrefs()); return n > 0 ? <div className="muted" style={{ marginTop: 6 }}>Remembered from your corrections: {n} {n === 1 ? "label" : "labels"}. They apply the next time you find rooms. <button className="tbtn" onClick={() => { savePrefs(emptyPrefs()); setTaught((x) => x + 1); }}>Forget them</button></div> : null; })()}
     </div>
   );

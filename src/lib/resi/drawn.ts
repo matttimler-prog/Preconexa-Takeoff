@@ -232,3 +232,23 @@ export function layoutFromDrawn(rooms: Room[], drawn: DrawnResult, ft: number, a
   if (plainWet) notes.push(`${plainWet} receptacle${plainWet === 1 ? " is" : "s are"} drawn as plain outlets in rooms that need GFCI protection. Price GFCI breakers or devices for them.`);
   return { rooms, devices, circuits: autoCircuits({ devices, rooms, assumptions: g.assumptions }), assumptions: g.assumptions, questions: g.questions, notes, suppressed: [] };
 }
+
+/**
+ * A layout that is only the designer's plan, counted: each count marker whose name says what it is (the person named it, or the auto
+ * matcher took the name from the legend) becomes a device in the room it sits in. Nothing is generated on top. Circuits, the panel
+ * directory and home runs are then built from those devices alone. `counts` are in page units; `ft` is feet per page unit.
+ */
+export function layoutFromCounts(rooms: Room[], counts: { label: string; at: Pt }[], ft: number, a: Assumptions): { layout: Layout; used: number; unnamed: string[] } {
+  const symbols: DrawnSymbol[] = [], unnamed = new Set<string>();
+  for (const c of counts) {
+    const kind = kindOfDesc(c.label);
+    if (!kind) { unnamed.add(c.label); continue; }
+    symbols.push({ box: { x: c.at.x, y: c.at.y, w: 0, h: 0 }, at: c.at, kind, desc: c.label, score: 1 });
+  }
+  const devices = drawnDevices(symbols, rooms, ft);
+  const asm = { ...a };
+  const notes = [`Counted from the designer's plan: ${devices.length} devices. Nothing was added by the code rules, so this is the plan's own count.`];
+  if (unnamed.size) notes.push(`These count names are not a device type I know, so they are left out: ${[...unnamed].join(", ")}.`);
+  const layout: Layout = { rooms, devices, circuits: autoCircuits({ devices, rooms, assumptions: asm }), assumptions: asm, questions: [], notes, suppressed: [] };
+  return { layout, used: devices.length, unnamed: [...unnamed] };
+}

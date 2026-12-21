@@ -89,3 +89,19 @@ describe("drawn stamps", () => {
     expect(roomAt({ x: 10.4, y: 5 }, rooms)?.id).toBe("a");
   });
 });
+
+describe("layoutFromCounts", () => {
+  it("makes devices only from named counts, in the rooms they sit in, with circuits and nothing generated", async () => {
+    const { layoutFromCounts } = await import("./drawn");
+    const { defaultAssumptions } = await import("./types");
+    const room = { id: "r1", name: "Bedroom", type: "bedroom" as const, poly: [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 12 }, { x: 0, y: 12 }], openings: [] };
+    const r = layoutFromCounts([room], [
+      { label: "Duplex receptacle", at: { x: 1, y: 1 } }, { label: "Duplex receptacle", at: { x: 5, y: 1 } }, { label: "Ceiling fan", at: { x: 6, y: 6 } }, { label: "Mystery", at: { x: 3, y: 3 } },
+    ], 1, defaultAssumptions());
+    expect(r.used).toBe(3);
+    expect(r.layout.devices.filter((d) => d.kind === "receptacle").length).toBe(2);
+    expect(r.layout.devices.length).toBe(3);
+    expect(r.unnamed).toEqual(["Mystery"]);
+    expect(r.layout.circuits.length).toBeGreaterThan(0);
+  });
+});
