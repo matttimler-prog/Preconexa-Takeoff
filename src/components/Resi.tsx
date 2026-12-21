@@ -108,6 +108,8 @@ export function useResi(a: ResiArgs) {
   const [readDrawn, setReadDrawn] = useState(false); // also read lettering that is drawn as lines (slower)
   const [planBox, setPlanBox] = useState<Record<number, { x0: number; y0: number; x1: number; y1: number }>>({}); // plan area picked by hand, in feet, per page
   const [libN, setLibN] = useState(() => loadLib().length); // saved label pictures
+  type LegendRow = { desc: string; legendCount: number | null; hits: { x: number; y: number; score: number }[]; want: string; kind: string | null };
+  const [legendRows, setLegendRows] = useState<LegendRow[] | null>(null); // the sheet's legend as read, each with a blank for the user's own count
   const [taught, setTaught] = useState(0); // bumps when a correction is remembered, so the count below redraws
   const [tab, setTab] = useState<Tab>("rooms");
   const [selDev, setSelDev] = useState<string | null>(null);
@@ -472,24 +474,38 @@ export function useResi(a: ResiArgs) {
           a.say("Looking for the electrical legend on this page…");
           const rd = await a.legendCount!();
           if (!rd) { a.say("I couldn't find a ruled legend table (rows with a description, a count and a symbol) on this page."); return; }
-          const f = fpu ?? 1, xs = layout.rooms.flatMap((r) => r.poly.map((p) => p.x)), ys = layout.rooms.flatMap((r) => r.poly.map((p) => p.y));
-          const counts: { label: string; at: { x: number; y: number } }[] = [], lines: string[] = [], skipped: string[] = [];
-          for (const row of rd.rows) {
-            const kind = kindOfDesc(row.desc);
-            if (!kind) { skipped.push(row.desc); continue; }
-            let hits = [...row.hits].sort((p, q) => q.score - p.score), note = "";
-            if (row.legendCount != null && hits.length > row.legendCount) { hits = hits.slice(0, row.legendCount); note = `, trimmed to the legend's count of ${row.legendCount}`; }
-            else if (row.legendCount != null && hits.length < row.legendCount) note = `, the legend says ${row.legendCount}`;
-            lines.push(`${row.desc}: ${hits.length}${note}`);
-            for (const h of hits) counts.push({ label: row.desc, at: { x: h.x, y: h.y } });
-          }
-          if (!counts.length) { a.say("I read the legend but found none of its symbols on the plan."); return; }
-          const inside = counts.filter((c) => c.at.x * f >= Math.min(...xs) - 3 && c.at.x * f <= Math.max(...xs) + 3 && c.at.y * f >= Math.min(...ys) - 3 && c.at.y * f <= Math.max(...ys) + 3).length;
-          if (inside < counts.length * 0.6) { a.say(`Found ${counts.length} symbols, but most are outside the rooms now in the layout. Set the plan area around the electrical plan, press Find rooms, then press this again.`); return; }
-          const r = layoutFromCounts(layout.rooms, counts, f, layout.assumptions);
-          r.layout.notes.unshift(`Counted from this sheet's own legend: ${lines.join("; ")}.${skipped.length ? ` Not a device type I know, left out: ${skipped.join(", ")}.` : ""}`);
-          setLayout(r.layout); a.say(`Built the layout from the legend: ${r.used} devices. ${lines.join("; ")}.`);
-        }}>Count the legend symbols (OCR)</button> <label style={{ fontSize: 12, marginLeft: 8 }}><input type="checkbox" checked={layout.assumptions.onlyCheckedRooms !== false} onChange={(e) => run([{ op: "setAssumption", key: "onlyCheckedRooms", value: e.target.checked }, { op: "regenerate" }])} /> Only place devices in rooms that are confirmed or have no warning</label></div>}
+          setLegendRows(rd.rows.map((row) => ({ ...row, want: "", kind: kindOfDesc(row.desc) })));
+          a.say("Read the legend. Type the right count in the blank beside any row that is wrong (0 leaves a row out), then press Build from these counts.");
+        }}>Count the legend symbols (OCR)</button> <label style={{ fontSize: 12, marginLeft: 8 }}><input type="checkbox" checked={layout.assumptions.onlyCheckedRooms !== false} onChange={(e) => run([{ op: "setAssumption", key: "onlyCheckedRooms", value: e.target.checked }, { op: "regenerate" }])} /> Only place devices in rooms that are confirmed or have no warning</label>
+        {legendRows && <div style={{ marginTop: 8, fontSize: 12 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}><thead><tr style={{ textAlign: "left" }}><th>Legend row</th><th title="The count printed in the legend">Legend says</th><th title="Copies of the symbol I found on the plan">I found</th><th title="Your count. Blank uses the legend's count when I found more than it says.">Your count</th></tr></thead><tbody>
+            {legendRows.map((row, i) => <tr key={i} style={{ borderTop: "1px solid #ddd", opacity: row.kind ? 1 : 0.5 }}>
+              <td>{row.desc || "(unread)"}{!row.kind && <span className="muted"> · not a device I know</span>}</td>
+              <td>{row.legendCount ?? "?"}</td>
+              <td>{row.hits.length}</td>
+              <td><input type="number" min={0} style={{ width: 56 }} value={row.want} placeholder={row.legendCount != null ? String(Math.min(row.legendCount, row.hits.length)) : String(row.hits.length)} onChange={(e) => setLegendRows((rs) => rs && rs.map((r, j) => j === i ? { ...r, want: e.target.value } : r))} /></td>
+            </tr>)}
+          </tbody></table>
+          <button className="btn" style={{ marginTop: 6 }} onClick={() => {
+            const f = fpu ?? 1, xs = layout.rooms.flatMap((r) => r.poly.map((p) => p.x)), ys = layout.rooms.flatMap((r) => r.poly.map((p) => p.y));
+            const inBox = (h: { x: number; y: number }) => h.x * f >= Math.min(...xs) - 3 && h.x * f <= Math.max(...xs) + 3 && h.y * f >= Math.min(...ys) - 3 && h.y * f <= Math.max(...ys) + 3;
+            const counts: { label: string; at: { x: number; y: number } }[] = [], lines: string[] = [], skipped: string[] = [];
+            for (const row of legendRows) {
+              if (!row.kind) { skipped.push(row.desc); continue; }
+              const mine = row.want.trim() === "" ? null : Math.max(0, Math.floor(Number(row.want)));
+              const cap = mine ?? row.legendCount;
+              let hits = [...row.hits].sort((p, q) => Number(inBox(q)) - Number(inBox(p)) || q.score - p.score);
+              if (cap != null && hits.length > cap) hits = hits.slice(0, cap);
+              lines.push(`${row.desc}: ${hits.length}${mine != null ? " (your count)" : ""}`);
+              for (const h of hits) counts.push({ label: row.desc, at: { x: h.x, y: h.y } });
+            }
+            if (!counts.length) { a.say("No devices to build from. Fill in the counts first."); return; }
+            const r = layoutFromCounts(layout.rooms, counts, f, layout.assumptions);
+            r.layout.notes.unshift(`Counted from this sheet's own legend: ${lines.join("; ")}.${skipped.length ? ` Not a device type I know, left out: ${skipped.join(", ")}.` : ""}`);
+            setLayout(r.layout); a.say(`Built the layout from the legend counts: ${r.used} devices. Circuits, panel directory and home runs come from those devices alone.`);
+          }}>Build from these counts</button> <button className="tbtn" onClick={() => setLegendRows(null)}>Close</button>
+        </div>}
+      </div>}
       {(() => { void taught; const n = prefCount(loadPrefs()); return n > 0 ? <div className="muted" style={{ marginTop: 6 }}>Remembered from your corrections: {n} {n === 1 ? "label" : "labels"}. They apply the next time you find rooms. <button className="tbtn" onClick={() => { savePrefs(emptyPrefs()); setTaught((x) => x + 1); }}>Forget them</button></div> : null; })()}
     </div>
   );
