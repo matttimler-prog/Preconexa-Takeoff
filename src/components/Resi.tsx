@@ -29,7 +29,7 @@ import { addEntries, exportLib, importLib, loadLib, saveLib } from "../lib/resi/
 
 type Mode =
   | { k: "none" } | { k: "add"; kind: DeviceKind } | { k: "room" } | { k: "area"; first?: Pt } | { k: "trace"; pts: Pt[] }
-  | { k: "door"; kind: Opening["kind"] } | { k: "counter" } | { k: "homerun"; circuitId: string } | { k: "tie"; circuitId: string; moving?: string };
+  | { k: "door"; kind: Opening["kind"] } | { k: "counter" } | { k: "homerun"; circuitId: string } | { k: "tie"; circuitId: string; moving?: string } | { k: "wire"; first?: string };
 type Tab = "rooms" | "devices" | "circuits" | "service" | "panel" | "output" | "ask" | "setup";
 
 /** A gentle curve from one device to the next. `bow` is how far it swings out, as a share of its length. */
@@ -253,7 +253,7 @@ export function useResi(a: ResiArgs) {
   }
 
   // ---- plan clicks, called by the page's click handler while a mode is active ----
-  const active = mode.k !== "none" && mode.k !== "homerun" && mode.k !== "tie";
+  const active = mode.k !== "none" && mode.k !== "homerun" && mode.k !== "tie" && mode.k !== "wire";
   function onPlanClick(p: Pt) {
     const ft = pageToFt(p);
     if (mode.k === "add") {
@@ -311,7 +311,7 @@ export function useResi(a: ResiArgs) {
     const panel = panelOf(layout);
     const wires = layout.circuits.filter((c) => showWires === "all" || (showWires === "selected" && c.id === selCircuit));
     const pe = (tool: string) => (tool === "select" || mode.k !== "none") ? "all" : "none";
-    const canClickDevices = mode.k === "none" || mode.k === "homerun" || mode.k === "tie";
+    const canClickDevices = mode.k === "none" || mode.k === "homerun" || mode.k === "tie" || mode.k === "wire";
     return (
       <g>
         {layers.rooms && layout.rooms.map((rm) => {
@@ -353,6 +353,12 @@ export function useResi(a: ResiArgs) {
                 if (mode.k === "tie") { e.stopPropagation(); if (circ?.id !== mode.circuitId) { say("Pick devices on the circuit you chose."); return; }
                   if (!mode.moving) { setMode({ ...mode, moving: d.id }); say("Now click the device it should be tied in after."); }
                   else if (mode.moving !== d.id) { run([{ op: "tieIn", circuitId: mode.circuitId, deviceId: mode.moving, after: d.id }]); setMode({ k: "tie", circuitId: mode.circuitId }); say("Tied in. Click another device to move, or press Done."); } return; }
+                if (mode.k === "wire") { e.stopPropagation();
+                  if (!mode.first) { run([{ op: "moveToCircuit", deviceId: d.id, circuitId: "new" }]); setMode({ k: "wire", first: d.id }); say(`Circuit started at ${DEVICE_LABEL[d.kind]}. Click the next device on this circuit, in the order the cable runs. The first one is where the home run lands.`); return; }
+                  const cid = layout.circuits.find((c) => c.deviceIds.includes(mode.first!))?.id;
+                  if (!cid) { say("That circuit is gone. Press Start next circuit and begin again."); return; }
+                  if (d.id === mode.first) return;
+                  run([{ op: "moveToCircuit", deviceId: d.id, circuitId: cid }]); say(`Added to circuit ${cid}. Keep clicking devices, or press Start next circuit.`); return; }
                 if (mode.k === "none") { e.stopPropagation(); setSelDev(d.id); setSelCircuit(circ?.id ?? null); }
               }}>
               <title>{`${DEVICE_LABEL[d.kind]}${d.label ? ` (${d.label})` : ""}\n${d.reason}${d.cite ? `\n${d.cite}` : ""}${circ ? `\nCircuit ${circ.id}: ${circ.name}` : ""}`}</title>
@@ -405,8 +411,9 @@ export function useResi(a: ResiArgs) {
 
   const modeBar = mode.k !== "none" && (
     <div style={{ background: "#fef3c7", border: "1px solid #f59e0b", borderRadius: 4, padding: "5px 8px", margin: "0 0 8px", display: "flex", gap: 8, alignItems: "center" }}>
-      <span className="grow">{mode.k === "add" ? `Click the plan to place: ${DEVICE_LABEL[mode.kind]}` : mode.k === "room" ? "Click inside a room to add it" : mode.k === "area" ? (mode.first ? "Click the opposite corner of the floor plan" : "Click one corner of the floor plan") : mode.k === "trace" ? `Click the room's corners (${mode.pts.length}). Click the first corner again to close.` : mode.k === "door" ? "Click a wall to add the opening" : mode.k === "counter" ? "Click kitchen walls where the countertop runs" : mode.k === "homerun" ? "Click the device the home run lands on" : mode.moving ? "Click the device to tie it in after" : "Click the device to move in the cable order"}</span>
+      <span className="grow">{mode.k === "add" ? `Click the plan to place: ${DEVICE_LABEL[mode.kind]}` : mode.k === "room" ? "Click inside a room to add it" : mode.k === "area" ? (mode.first ? "Click the opposite corner of the floor plan" : "Click one corner of the floor plan") : mode.k === "trace" ? `Click the room's corners (${mode.pts.length}). Click the first corner again to close.` : mode.k === "door" ? "Click a wall to add the opening" : mode.k === "counter" ? "Click kitchen walls where the countertop runs" : mode.k === "homerun" ? "Click the device the home run lands on" : mode.k === "wire" ? (mode.first ? "Wiring a circuit: click each device in the order the cable runs. The first device is the home run end." : "Wire a circuit: click the first device (the one nearest the panel)") : mode.moving ? "Click the device to tie it in after" : "Click the device to move in the cable order"}</span>
       {mode.k === "trace" && mode.pts.length >= 3 && <button className="btn" onClick={() => finishTrace(mode.pts)}>Finish</button>}
+      {mode.k === "wire" && mode.first && <button className="btn" onClick={() => setMode({ k: "wire" })}>Start next circuit</button>}
       <button className="btn" onClick={() => setMode({ k: "none" })}>Done</button>
     </div>
   );
@@ -538,6 +545,7 @@ export function useResi(a: ResiArgs) {
   const circuitsTab = !layout ? <p className="muted">Find rooms first.</p> : (
     <div>
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+        <button className={`btn${mode.k === "wire" ? " on" : ""}`} title="Click devices on the plan, in order, to make a circuit. The panel directory updates by itself." onClick={() => { setTab("circuits"); setMode({ k: "wire" }); say("Click the first device of the circuit, then each next device in the order the cable runs."); }}>Wire a circuit on the plan</button>
         <button className="btn" onClick={() => { if (layout.circuits.some((c) => c.orderLocked || c.nameEdited) && !confirm("Rebuild all circuits? Your tie-in orders and names will be lost.")) return; run([{ op: "autoCircuits" }]); }}>Auto circuits</button>
         <select value={showWires} onChange={(e) => setShowWires(e.target.value as typeof showWires)}><option value="selected">Show selected circuit's cable</option><option value="all">Show all cable</option><option value="none">Hide cable</option></select>
       </div>
