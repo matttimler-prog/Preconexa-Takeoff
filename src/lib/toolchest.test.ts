@@ -61,3 +61,20 @@ describe("built-in electrical library", () => {
     expect(again.sets.flatMap((s) => s.tools).length).toBe(edited.sets.flatMap((s) => s.tools).length);
   });
 });
+
+describe("standard symbols in the chest", () => {
+  it("every built-in tool has a drawn standard symbol, not a letter in a shape", async () => {
+    const { defaultChest } = await import("./toolchest");
+    for (const s of defaultChest().sets) for (const t of s.tools) if (t.kind === "count") { expect(t.symbol?.std, t.name).toBeTruthy(); expect(t.symbol?.text, t.name).toBeUndefined(); }
+  });
+  it("an old saved chest's letter symbols are upgraded, a captured image is left alone", async () => {
+    const { upgradeChest } = await import("./toolchest");
+    const old = { version: 1 as const, sets: [{ id: "a", name: "Electrical – Devices", tools: [
+      { id: "1", name: "Duplex receptacle", kind: "count" as const, color: "#2563eb", lineWidth: 2, label: "Duplex receptacle", symbol: { shape: "circle" as const, text: "R", size: 14 } },
+      { id: "2", name: "Switch", kind: "count" as const, color: "#16a34a", lineWidth: 2, label: "Switch", symbol: { shape: "image" as const, image: "data:image/png;base64,AAAA", size: 14 } },
+    ] }] };
+    const up = upgradeChest(old).sets.find((s) => s.name === "Electrical – Devices")!.tools;
+    expect(up.find((t) => t.name === "Duplex receptacle")!.symbol).toMatchObject({ std: "circle/2" });
+    expect(up.find((t) => t.name === "Switch")!.symbol?.image).toBeTruthy();
+  });
+});

@@ -2,10 +2,10 @@ import type { Kind } from "./takeoff";
 import { KINDS as ALL_KINDS } from "./takeoff";
 import type { Shape } from "./shapes";
 import { CLOSED } from "./shapes";
-import { CHEST_SETS, RUN_SET } from "./chestdata";
+import { CHEST_SETS, RUN_SET, STD_BY_NAME } from "./chestdata";
 
 export type SymbolShape = "circle" | "square" | "triangle" | "diamond" | "cross" | "image" | "ring";
-export type SymbolDef = { shape: SymbolShape; text?: string; image?: string; size: number };
+export type SymbolDef = { shape: SymbolShape; text?: string; image?: string; size: number; std?: string };
 export type ToolPreset = {
   id: string; name: string; kind: Kind; color: string; lineWidth: number;
   label: string; layerName?: string; symbol?: SymbolDef; shape?: Shape; depth?: number; text?: string;
@@ -21,8 +21,8 @@ const sym = (shape: SymbolShape, text: string, size = 14): SymbolDef => ({ shape
 const tool = (name: string, kind: Kind, color: string, extra: Partial<ToolPreset> = {}): ToolPreset =>
   ({ id: newId("tool"), name, kind, color, lineWidth: 2, label: name, ...extra });
 
-const builtSet = (d: (typeof CHEST_SETS)[number]): ToolSet => ({ id: newId("set"), name: d.name, tools: d.rows.map(([name, color, layer, shape, text, size]) =>
-  tool(name, d.kind, color, { layerName: layer, symbol: shape === "cross" || !text ? { shape, size: size ?? 14 } : sym(shape, text, size ?? 14) })) });
+const builtSet = (d: (typeof CHEST_SETS)[number]): ToolSet => ({ id: newId("set"), name: d.name, tools: d.rows.map(([name, color, layer, std]) =>
+  tool(name, d.kind, color, { layerName: layer, symbol: { shape: "circle", std, size: 18 } })) });
 const builtRuns = (): ToolSet => ({ id: newId("set"), name: RUN_SET.name, tools: RUN_SET.rows.map(([name, color, w]) => tool(name, "length", color, { layerName: name.includes("cable") || name.includes("Cable") ? "Cable" : name === "Feeder" ? "Feeders" : "Conduit", lineWidth: w })) });
 const seedKey = (set: string, name: string) => `${set}::${name}`;
 
@@ -48,6 +48,8 @@ export function upgradeChest(c: ToolChest): ToolChest {
   if (!c.seeded) for (const n of ["3/4 EMT", "1 EMT", "Feeder", "Cable tray"]) seen.add(seedKey("Electrical – Runs", n));
   if (!c.seeded) seen.add(seedKey("Areas", "Room / floor area"));
   const sets = c.sets.map((s) => ({ ...s, tools: [...s.tools] }));
+  // earlier versions drew built-in tools as a letter in a shape; give each one its standard drawn symbol (a symbol the user captured or customised is left alone)
+  for (const st of sets) st.tools = st.tools.map((t) => (!t.symbol?.std && !t.symbol?.image && STD_BY_NAME[t.name] ? { ...t, symbol: { shape: "circle", std: STD_BY_NAME[t.name], size: 18 } } : t));
   for (const [di, ds] of def.sets.entries()) {
     const have = sets.find((s) => s.name === ds.name);
     if (!have) {
@@ -101,7 +103,7 @@ export function importChest(text: string, into: ToolChest): { chest: ToolChest; 
       if (!o || typeof o !== "object" || !KINDS.includes(str(o.kind)) || !str(o.name)) { skipped++; continue; }
       const sy = o.symbol as Record<string, unknown> | undefined;
       const symbol: SymbolDef | undefined = sy && SHAPES.includes(str(sy.shape))
-        ? { shape: sy.shape as SymbolShape, text: str(sy.text) || undefined, image: str(sy.image).startsWith("data:image/") ? str(sy.image) : undefined, size: Math.min(80, Math.max(4, num(sy.size, 14))) }
+        ? { shape: sy.shape as SymbolShape, std: /^[a-z0-9:\/ ,.\-+$]{1,40}$/i.test(str(sy.std)) ? str(sy.std) : undefined, text: str(sy.text) || undefined, image: str(sy.image).startsWith("data:image/") ? str(sy.image) : undefined, size: Math.min(80, Math.max(4, num(sy.size, 14))) }
         : undefined;
       tools.push({ id: newId("tool"), name: str(o.name), kind: o.kind as Kind, color: /^#[0-9a-fA-F]{6}$/.test(str(o.color)) ? str(o.color) : "#2563eb",
         lineWidth: Math.min(12, Math.max(1, num(o.lineWidth, 2))), label: str(o.label) || str(o.name), layerName: str(o.layerName) || undefined, symbol,
