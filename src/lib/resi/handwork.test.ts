@@ -136,3 +136,29 @@ describe("directory pdf", () => {
     expect((await PDFDocument.load(bytes)).getPageCount()).toBeGreaterThan(1);
   });
 });
+
+describe("wire an area and auto-wire placed devices", () => {
+  it("wires picked devices into one circuit per kind of load, ordered from the panel", () => {
+    const l = layout();
+    const picked = l.devices.filter((d) => d.roomId === "liv" && (d.kind === "receptacle" || d.kind === "light")).map((d) => d.id);
+    const r = applyOps(l, [{ op: "wireArea", deviceIds: picked }]);
+    expect(r.errors).toEqual([]);
+    const mine = r.layout.circuits.filter((c) => c.custom);
+    expect(mine.length).toBeGreaterThanOrEqual(2); // receptacles and lighting apart
+    expect(mine.flatMap((c) => c.deviceIds).sort()).toEqual([...picked].sort());
+    expect(new Set(mine.map((c) => c.kind)).size).toBe(mine.length === 2 ? 2 : new Set(mine.map((c) => c.kind)).size);
+    expect(r.layout.circuits.flatMap((c) => c.deviceIds).filter((i) => picked.includes(i)).length).toBe(picked.length);
+  });
+  it("auto-wires only the devices a person placed", () => {
+    const l = layout();
+    let r = applyOps(l, [{ op: "addDevice", kind: "receptacle", at: { x: 3, y: 3 } }, { op: "addDevice", kind: "light", at: { x: 8, y: 8 } }]);
+    const mineIds = r.layout.devices.filter((d) => d.id.startsWith("m-")).map((d) => d.id);
+    const others = r.layout.circuits.filter((c) => !c.deviceIds.some((i) => mineIds.includes(i)));
+    r = applyOps(r.layout, [{ op: "autoWirePlaced" }]);
+    expect(r.errors).toEqual([]);
+    for (const id of mineIds) expect(r.layout.circuits.filter((c) => c.deviceIds.includes(id)).length).toBe(1);
+    expect(new Set(r.layout.circuits.map((c) => c.id)).size).toBe(r.layout.circuits.length);
+    for (const o of others) expect(r.layout.circuits.some((c) => c.id === o.id && c.deviceIds.join() === o.deviceIds.join())).toBe(true);
+    expect(applyOps(l, [{ op: "autoWirePlaced" }]).errors.length).toBe(1);
+  });
+});

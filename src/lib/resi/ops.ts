@@ -2,7 +2,7 @@ import type { Assumptions, Circuit, CircuitKind, Device, DeviceKind, Layout, Pt,
 import { defaultAssumptions } from "./types";
 import { roomFlags } from "./review";
 import { GFCI_ROOMS, NO_AFCI, generateAll } from "./rules";
-import { attachDevice, autoCircuits, categoryOf, nextCircuitId, reconcileCircuits, refreshCircuit } from "./circuits";
+import { attachDevice, autoCircuits, categoryOf, chainOrder, maxDevices, nextCircuitId, panelPoint, reconcileCircuits, refreshCircuit } from "./circuits";
 import { area, centroid } from "./geom";
 import { normDeg, orientToWall } from "./snap";
 
@@ -26,6 +26,8 @@ export type Op =
   | { op: "tieIn"; circuitId: string; deviceId: string; after: string }
   | { op: "setCircuit"; circuitId: string; patch: { name?: string; amps?: number; kind?: CircuitKind; volts?: 120 | 240 } }
   | { op: "addCircuit"; name?: string; amps?: number; kind?: CircuitKind; volts?: 120 | 240; deviceIds?: string[] }
+  | { op: "wireArea"; deviceIds: string[] }
+  | { op: "autoWirePlaced" }
   | { op: "addToCircuit"; circuitId: string; deviceIds: string[] }
   | { op: "removeFromCircuit"; circuitId: string; deviceId: string }
   | { op: "deleteCircuit"; circuitId: string };
@@ -246,6 +248,38 @@ export function applyOps(start: Layout, ops: Op[]): ApplyResult {
         const nc: Circuit = { id, name: (o.name?.trim() || (rn.length ? `${base}: ${rn.slice(0, 2).join(", ")}${rn.length > 2 ? ` +${rn.length - 2}` : ""}` : `${base} ${id.slice(1)}`)).slice(0, 60), nameEdited: !!o.name?.trim(), kind, amps, volts, poles: volts === 240 ? 2 : 1, wire: "", protection: "Standard",
           deviceIds: ids, homeRunDeviceId: ids[0], orderLocked: true, custom: true };
         l = { ...l, circuits: reconcileCircuits({ ...l, circuits: [...from, nc] }) }; applied++; break;
+      }
+      case "wireArea": {
+        // Devices picked by an area: one circuit per kind of load (receptacles, lighting, each dedicated load), cable running nearest to nearest from the panel.
+        const picked = [...new Set(o.deviceIds)].map(dev).filter((d): d is Device => !!d && d.kind !== "panel");
+        if (!picked.length) { fail("no devices to wire."); break; }
+        const groups = new Map<string, { cat: ReturnType<typeof categoryOf>; ids: string[] }>();
+        for (const d of picked) { const cat = categoryOf(d, l.rooms, l.assumptions); const key = !cat ? "other" : cat.kind === "dedicated" ? `ded:${d.id}` : `${cat.kind}:${cat.volts}`; const g = groups.get(key) ?? { cat, ids: [] }; g.ids.push(d.id); groups.set(key, g); }
+        const devs = new Map(l.devices.map((d) => [d.id, d]));
+        let made = 0;
+        for (const { cat, ids } of groups.values()) {
+          const ordered = chainOrder(ids, devs, panelPoint(l));
+          const kind = cat?.kind ?? "general", volts = cat?.volts ?? 120, amps = cat?.amps ?? 20;
+          const cap = kind === "dedicated" ? ordered.length : maxDevices({ kind, amps }, l.assumptions);
+          for (let i = 0; i < ordered.length; i += cap) {
+            const chunk = ordered.slice(i, i + cap), id = nextCircuitId(l.circuits);
+            const from = l.circuits.map((c) => ({ ...c, deviceIds: c.deviceIds.filter((x) => !chunk.includes(x)) }));
+            const rn = [...new Set(chunk.map((x) => l.rooms.find((r) => r.id === devs.get(x)?.roomId)?.name).filter(Boolean))] as string[];
+            const base = cat?.name ?? "Circuit";
+            const nc: Circuit = { id, name: `${base}: ${rn.slice(0, 2).join(", ")}${rn.length > 2 ? ` +${rn.length - 2}` : ""}`.slice(0, 60), kind, amps, volts, poles: volts === 240 ? 2 : 1, wire: "", protection: "Standard", deviceIds: chunk, homeRunDeviceId: chunk[0], orderLocked: true, custom: true };
+            l = { ...l, circuits: reconcileCircuits({ ...l, circuits: [...from, nc] }) }; made++;
+          }
+        }
+        applied++; break;
+      }
+      case "autoWirePlaced": {
+        // The devices a person placed (not the ones the rules made) are taken off their circuits and circuited again on their own, as the rules would.
+        const mine = l.devices.filter((d) => d.id.startsWith("m-"));
+        if (!mine.length) { fail("you have not placed any devices."); break; }
+        const ids = new Set(mine.map((d) => d.id));
+        const kept = l.circuits.map((c) => ({ ...c, deviceIds: c.deviceIds.filter((i) => !ids.has(i)) }));
+        const fresh = autoCircuits({ ...l, devices: mine }).map((c, i) => ({ ...c, id: `C${Math.max(0, ...kept.map((k) => Number(k.id.slice(1)) || 0)) + i + 1}` }));
+        l = { ...l, circuits: reconcileCircuits({ ...l, circuits: [...kept, ...fresh] }) }; applied++; break;
       }
       case "addToCircuit": {
         const c = circ(o.circuitId); if (!c) { fail(`no circuit ${o.circuitId}.`); break; }
