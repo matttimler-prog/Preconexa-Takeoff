@@ -125,7 +125,7 @@ export function refreshCircuit(c: Circuit, l: Pick<Layout, "devices" | "rooms" |
   next.lengthFt = Math.round(circuitLength(next, devs, panel, l.assumptions) * 10) / 10;
   const w: string[] = [];
   const loads = sumLoadsOnly(deviceIds, devs);
-  if (c.kind !== "dedicated" && c.kind !== "sabc" && loads > maxDevices(c, l.assumptions)) w.push(`${loads} outlets is more than the ${maxDevices(c, l.assumptions)} this tool uses on a ${c.amps} A circuit.`);
+  if (!c.custom && c.kind !== "dedicated" && c.kind !== "sabc" && loads > maxDevices(c, l.assumptions)) w.push(`${loads} outlets is more than the ${maxDevices(c, l.assumptions)} this tool uses on a ${c.amps} A circuit.`);
   if (c.kind === "sabc" && l.devices.length && deviceIds.length === 0) w.push("No devices.");
   // Voltage drop depends on the distance to the farthest device, not the whole cable. Advisory only.
   let far = 0, cum = deviceIds.length ? manhattan(panel, devs.get(deviceIds[0])!.at) + l.assumptions.ceilingFt : 0; far = cum;
@@ -255,7 +255,7 @@ export function attachDevice(l: Pick<Layout, "devices" | "rooms" | "assumptions"
   const devs = new Map(l.devices.map((x) => [x.id, x]));
   // on a duplex, a device only joins a circuit fed from its own unit's panel
   const room = l.rooms.find((r) => r.id === d.roomId), unit = room && unitsOf(l.rooms).length ? unitOfRoom(room, l.rooms) : 0;
-  const same = l.circuits.filter((c) => c.kind === cat.kind && c.kind !== "dedicated" && (!unit || circuitUnit(c, l) === unit) && (cat.kind !== "bath" || c.name.replace(/^Unit \d+ /, "").startsWith(room?.name ?? "\u0000")));
+  const same = l.circuits.filter((c) => !c.custom && c.kind === cat.kind && c.kind !== "dedicated" && (!unit || circuitUnit(c, l) === unit) && (cat.kind !== "bath" || c.name.replace(/^Unit \d+ /, "").startsWith(room?.name ?? "\u0000")));
   let best: Circuit | undefined, bd = Infinity;
   for (const c of same) {
     if (sumLoadsOnly(c.deviceIds, devs) + (SWITCHES.has(d.kind) ? 0 : 1) > maxDevices(c, l.assumptions)) continue;
@@ -274,6 +274,6 @@ export const nextCircuitId = (cs: Circuit[]) => `C${Math.max(0, ...cs.map((c) =>
 export function reconcileCircuits(l: Pick<Layout, "devices" | "rooms" | "assumptions" | "circuits">): Circuit[] {
   const ids = new Set(l.devices.map((d) => d.id));
   return l.circuits.map((c) => ({ ...c, deviceIds: c.deviceIds.filter((i) => ids.has(i)) }))
-    .filter((c) => c.deviceIds.length > 0 || c.kind === "sabc")
+    .filter((c) => c.deviceIds.length > 0 || c.kind === "sabc" || c.custom)
     .map((c) => refreshCircuit(c, l));
 }

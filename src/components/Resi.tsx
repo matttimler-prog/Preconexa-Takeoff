@@ -15,6 +15,9 @@ import { applyOps, ASSUMPTION_PATHS, DEVICE_KINDS, ROOM_TYPES, unassigned, type 
 import { loadCalc } from "../lib/resi/loadcalc";
 import { emptyPrefs, learnIgnore, learnType, loadPrefs, prefCount, savePrefs } from "../lib/resi/labelmemory";
 import { directoryText } from "../lib/resi/directory";
+import { isWallKind, normDeg, wallSnap } from "../lib/resi/snap";
+import { categoryOf, chainOrder } from "../lib/resi/circuits";
+import { directoryPdf, loadLetterhead, saveLetterhead, type Letterhead } from "../lib/resi/directorypdf";
 import { buildSchedule, scheduleCsv } from "../lib/resi/schedule";
 import { circuitSchematicSvg } from "../lib/resi/schematic";
 import { defaultEstSettings, estimateCsv, quickEstimate, type EstSettings } from "../lib/resi/estimate";
@@ -29,7 +32,7 @@ import { addEntries, exportLib, importLib, loadLib, saveLib } from "../lib/resi/
 
 type Mode =
   | { k: "none" } | { k: "add"; kind: DeviceKind } | { k: "room" } | { k: "area"; first?: Pt } | { k: "trace"; pts: Pt[] }
-  | { k: "door"; kind: Opening["kind"] } | { k: "counter" } | { k: "homerun"; circuitId: string } | { k: "tie"; circuitId: string; moving?: string } | { k: "wire"; first?: string };
+  | { k: "door"; kind: Opening["kind"] } | { k: "counter" } | { k: "homerun"; circuitId: string } | { k: "tie"; circuitId: string; moving?: string } | { k: "wire"; circuitId?: string };
 type Tab = "rooms" | "devices" | "circuits" | "service" | "panel" | "output" | "ask" | "setup";
 
 /** A gentle curve from one device to the next. `bow` is how far it swings out, as a share of its length. */
@@ -120,10 +123,29 @@ export function useResi(a: ResiArgs) {
   const [layers, setLayers] = useState({ rooms: true, devices: true, legs: true }); // on-sheet layers: turn each on or off
   const wiresOn = showWires !== "none";
   const [busy, setBusy] = useState(false);
-  const [drag, setDrag] = useState<{ id: string; at: Pt; moved: boolean } | null>(null);
+  const [drag, setDrag] = useState<{ id: string; at: Pt; moved: boolean; rot?: number } | null>(null);
+  const [snapWalls, setSnapWallsRaw] = useState<boolean>(() => { try { return localStorage.getItem("resi-snap") !== "0"; } catch { return true; } });
+  const setSnapWalls = (v: boolean) => { setSnapWallsRaw(v); try { localStorage.setItem("resi-snap", v ? "1" : "0"); } catch { /* storage may be off */ } };
+  const [addRot, setAddRot] = useState(0); // turn given to the next device placed in the open (a wall device takes the wall's direction instead)
+  const [lh, setLhRaw] = useState<Letterhead>(() => loadLetterhead());
+  const setLh = (v: Letterhead) => { setLhRaw(v); saveLetterhead(v); };
+  const [lhOpen, setLhOpen] = useState(() => !loadLetterhead().company);
+  const [newC, setNewC] = useState<{ name: string; amps: number; type: "general" | "lighting" | "dedicated120" | "dedicated240" }>({ name: "", amps: 20, type: "general" });
   const [vdrag, setVdrag] = useState<{ id: string; i: number; at: Pt } | null>(null); // a room corner being moved
   const [printed, setPrinted] = useState<{ sf: number; text: string } | null>(null);
   const roomCount = layout?.rooms.length ?? 0;
+  // [ and ] turn the selected device (or the one about to be placed) a quarter turn; Shift makes it 15 degrees
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) || el.isContentEditable) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key !== "[" && e.key !== "]") return;
+      const by = (e.key === "]" ? 1 : -1) * (e.shiftKey ? 15 : 90);
+      if (mode.k === "add") { e.preventDefault(); setAddRot((v) => normDeg(v + by)); return; }
+      if (selDev && layout?.devices.some((d) => d.id === selDev)) { e.preventDefault(); run([{ op: "rotateDevice", id: selDev, by }]); }
+    };
+    window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h);
+  });
   useEffect(() => { if (!roomCount || !a.printedArea) return; let dead = false; void a.printedArea().then((p) => { if (!dead) setPrinted(p); }); return () => { dead = true; }; // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomCount, page]);
   const [chat, setChat] = useState<{ role: "user" | "assistant"; content: string }[]>([]);
@@ -151,6 +173,11 @@ export function useResi(a: ResiArgs) {
   const pageToFt = (p: Pt): Pt => ({ x: p.x * (fpu ?? 1), y: p.y * (fpu ?? 1) });
   const ftToPage = (p: Pt): Pt => ({ x: p.x / (fpu ?? 1), y: p.y / (fpu ?? 1) });
   const tolFt = (px: number) => (px / zoom) * (fpu ?? 1);
+  /** Where a device of this kind lands when dropped at `p`: on the nearest wall, turned to face it, when snapping is on. */
+  const placeAt = (kind: DeviceKind, p: Pt) => {
+    const hit = snapWalls && isWallKind(kind) && layout ? wallSnap(layout.rooms, p, Math.max(1.5, tolFt(24))) : null;
+    return hit ? { at: hit.at, rot: hit.rot as number | undefined, roomId: hit.roomId as string | undefined, snapped: true } : { at: p, rot: undefined as number | undefined, roomId: undefined as string | undefined, snapped: false };
+  };
 
   const [firstRead, setFirstRead] = useState<Room[] | null>(null);
   const roomMemory = useRef<Record<string, Room[]>>({});
@@ -258,7 +285,8 @@ export function useResi(a: ResiArgs) {
     const ft = pageToFt(p);
     if (mode.k === "add") {
       if (!layout) { say("Make a layout first (Rooms tab)."); return; }
-      const r = run([{ op: "addDevice", kind: mode.kind, at: ft }]); if (r) setSelDev(r.devices.find((d) => d.id.startsWith("m-") && !layout.devices.some((x) => x.id === d.id))?.id ?? null); return;
+      const pl = placeAt(mode.kind, ft);
+      const r = run([{ op: "addDevice", kind: mode.kind, at: pl.at, roomId: pl.roomId, rot: pl.rot ?? (addRot || undefined) }]); if (r) setSelDev(r.devices.find((d) => d.id.startsWith("m-") && !layout.devices.some((x) => x.id === d.id))?.id ?? null); return;
     }
     if (mode.k === "area") {
       if (!mode.first) { setMode({ k: "area", first: ft }); say("Now click the opposite corner of the floor plan."); return; }
@@ -346,24 +374,29 @@ export function useResi(a: ResiArgs) {
             <g key={d.id} transform={`translate(${at.x * k},${at.y * k})`} style={{ cursor: canClickDevices ? "pointer" : "default" }}
               pointerEvents={canClickDevices && pe(a.tool) === "all" ? "all" : "none"}
               onPointerDown={(e) => { if (mode.k !== "none" || e.button !== 0) return; e.stopPropagation(); (e.currentTarget as Element).setPointerCapture(e.pointerId); setSelDev(d.id); setSelCircuit(circ?.id ?? null); setDrag({ id: d.id, at: d.at, moved: false }); }}
-              onPointerMove={(e) => { if (drag?.id !== d.id) return; const p = toFt(e); if (p) setDrag({ id: d.id, at: p, moved: drag.moved || dist(p, d.at) > tolFt(3) }); }}
-              onPointerUp={() => { if (drag?.id !== d.id) return; const moved = drag.moved, to = drag.at; setDrag(null); if (moved) run([{ op: "moveDevice", id: d.id, at: to }]); }}
+              onPointerMove={(e) => { if (drag?.id !== d.id) return; const p = toFt(e); if (!p) return; const moved = drag.moved || dist(p, d.at) > tolFt(3); const pl = moved ? placeAt(d.kind, p) : { at: p, rot: undefined }; setDrag({ id: d.id, at: pl.at, moved, rot: pl.rot }); }}
+              onPointerUp={() => { if (drag?.id !== d.id) return; const moved = drag.moved, to = drag.at, rot = drag.rot; setDrag(null); if (moved) run([{ op: "moveDevice", id: d.id, at: to, rot }]); }}
               onClick={(e) => {
                 if (mode.k === "homerun") { e.stopPropagation(); if (circ?.id === mode.circuitId) { run([{ op: "setHomeRun", circuitId: mode.circuitId, deviceId: d.id }]); setMode({ k: "none" }); say("Home run set. The cable now lands on that device first."); } else say("Pick a device on the circuit you chose."); return; }
                 if (mode.k === "tie") { e.stopPropagation(); if (circ?.id !== mode.circuitId) { say("Pick devices on the circuit you chose."); return; }
                   if (!mode.moving) { setMode({ ...mode, moving: d.id }); say("Now click the device it should be tied in after."); }
                   else if (mode.moving !== d.id) { run([{ op: "tieIn", circuitId: mode.circuitId, deviceId: mode.moving, after: d.id }]); setMode({ k: "tie", circuitId: mode.circuitId }); say("Tied in. Click another device to move, or press Done."); } return; }
                 if (mode.k === "wire") { e.stopPropagation();
-                  if (!mode.first) { run([{ op: "moveToCircuit", deviceId: d.id, circuitId: "new" }]); setMode({ k: "wire", first: d.id }); say(`Circuit started at ${DEVICE_LABEL[d.kind]}. Click the next device on this circuit, in the order the cable runs. The first one is where the home run lands.`); return; }
-                  const cid = layout.circuits.find((c) => c.deviceIds.includes(mode.first!))?.id;
-                  if (!cid) { say("That circuit is gone. Press Start next circuit and begin again."); return; }
-                  if (d.id === mode.first) return;
-                  run([{ op: "moveToCircuit", deviceId: d.id, circuitId: cid }]); say(`Added to circuit ${cid}. Keep clicking devices, or press Start next circuit.`); return; }
+                  const cur = mode.circuitId ? layout.circuits.find((c) => c.id === mode.circuitId) : undefined;
+                  if (!cur) {
+                    const before = new Set(layout.circuits.map((c) => c.id));
+                    const cat = categoryOf(d, layout.rooms, layout.assumptions);
+                    const nl = run([{ op: "addCircuit", deviceIds: [d.id], ...(cat ? { amps: cat.amps, volts: cat.volts, kind: cat.kind } : {}) }]);
+                    const made = nl?.circuits.find((c) => !before.has(c.id) && c.deviceIds.includes(d.id));
+                    if (made) { setMode({ k: "wire", circuitId: made.id }); setSelCircuit(made.id); say(`Circuit ${made.id} started at ${DEVICE_LABEL[d.kind]}: this is the home run end. Click each next device in the order the cable runs. Click a device again to take it off.`); }
+                    return; }
+                  if (cur.deviceIds.includes(d.id)) { run([{ op: "removeFromCircuit", circuitId: cur.id, deviceId: d.id }]); say(`Took that device off ${cur.id}.`); return; }
+                  run([{ op: "addToCircuit", circuitId: cur.id, deviceIds: [d.id] }]); say(`Added to ${cur.id} (${cur.deviceIds.length + 1} devices). Keep clicking devices in cable order, or press Start next circuit.`); return; }
                 if (mode.k === "none") { e.stopPropagation(); setSelDev(d.id); setSelCircuit(circ?.id ?? null); }
               }}>
               <title>{`${DEVICE_LABEL[d.kind]}${d.label ? ` (${d.label})` : ""}\n${d.reason}${d.cite ? `\n${d.cite}` : ""}${circ ? `\nCircuit ${circ.id}: ${circ.name}` : ""}`}</title>
               {(sel || target) && <circle r={r * 1.7} fill="#2563eb18" stroke="#111827" strokeWidth={1.6 / zoom} />}
-              <ElecSymbol kind={d.kind} r={r} w={1.5 / zoom} dash={d.assumed} />
+              <ElecSymbol kind={d.kind} r={r} w={1.5 / zoom} dash={d.assumed} rot={drag?.id === d.id && drag.rot != null ? drag.rot : d.rot} />
               {isHome && <circle r={r * 1.55} fill="none" stroke="#e11d48" strokeWidth={1.8 / zoom} />}
               {d.edited && <circle r={r * 0.28} cx={r * 0.85} cy={-r * 0.85} fill="#111827" />}
               {live && false}
@@ -411,9 +444,9 @@ export function useResi(a: ResiArgs) {
 
   const modeBar = mode.k !== "none" && (
     <div style={{ background: "#fef3c7", border: "1px solid #f59e0b", borderRadius: 4, padding: "5px 8px", margin: "0 0 8px", display: "flex", gap: 8, alignItems: "center" }}>
-      <span className="grow">{mode.k === "add" ? `Click the plan to place: ${DEVICE_LABEL[mode.kind]}` : mode.k === "room" ? "Click inside a room to add it" : mode.k === "area" ? (mode.first ? "Click the opposite corner of the floor plan" : "Click one corner of the floor plan") : mode.k === "trace" ? `Click the room's corners (${mode.pts.length}). Click the first corner again to close.` : mode.k === "door" ? "Click a wall to add the opening" : mode.k === "counter" ? "Click kitchen walls where the countertop runs" : mode.k === "homerun" ? "Click the device the home run lands on" : mode.k === "wire" ? (mode.first ? "Wiring a circuit: click each device in the order the cable runs. The first device is the home run end." : "Wire a circuit: click the first device (the one nearest the panel)") : mode.moving ? "Click the device to tie it in after" : "Click the device to move in the cable order"}</span>
+      <span className="grow">{mode.k === "add" ? `Click the plan to place: ${DEVICE_LABEL[mode.kind]}` : mode.k === "room" ? "Click inside a room to add it" : mode.k === "area" ? (mode.first ? "Click the opposite corner of the floor plan" : "Click one corner of the floor plan") : mode.k === "trace" ? `Click the room's corners (${mode.pts.length}). Click the first corner again to close.` : mode.k === "door" ? "Click a wall to add the opening" : mode.k === "counter" ? "Click kitchen walls where the countertop runs" : mode.k === "homerun" ? "Click the device the home run lands on" : mode.k === "wire" ? (mode.circuitId ? `Wiring ${mode.circuitId}: click each device in the order the cable runs. The first device is the home run end. Click a device again to take it off.` : "Wire a circuit: click the first device (the one nearest the panel)") : mode.moving ? "Click the device to tie it in after" : "Click the device to move in the cable order"}</span>
       {mode.k === "trace" && mode.pts.length >= 3 && <button className="btn" onClick={() => finishTrace(mode.pts)}>Finish</button>}
-      {mode.k === "wire" && mode.first && <button className="btn" onClick={() => setMode({ k: "wire" })}>Start next circuit</button>}
+      {mode.k === "wire" && mode.circuitId && <button className="btn" onClick={() => setMode({ k: "wire" })}>Start next circuit</button>}
       <button className="btn" onClick={() => setMode({ k: "none" })}>Done</button>
     </div>
   );
@@ -527,13 +560,22 @@ export function useResi(a: ResiArgs) {
     <div>
       <h4 className="sec" style={{ marginTop: 0 }}>Add a device</h4>
       <div style={{ display: "flex", gap: 3, flexWrap: "wrap" }}>{PALETTE.map((k) => <button key={k} className={`btn${mode.k === "add" && mode.kind === k ? " on" : ""}`} style={{ height: 24, padding: "0 6px" }} onClick={() => setMode({ k: "add", kind: k })} title={DEVICE_LABEL[k]}><SymbolIcon kind={k} size={20} /></button>)}</div>
-      <p className="muted">Pick a type, then click the plan. Drag any device to move it. Click one to edit.</p>
+      <label style={{ display: "flex", gap: 6, alignItems: "center", margin: "4px 0" }} title="Receptacles, switches and other wall devices jump to the nearest wall and turn to face it, both when you place them and when you drag them."><input type="checkbox" checked={snapWalls} onChange={(e) => setSnapWalls(e.target.checked)} /> Snap wall devices to walls</label>
+      {mode.k === "add" && <div className="muted" style={{ margin: "2px 0 4px" }}>Next one turns {addRot}° (in the open). <button className="tbtn" title="Turn left (the [ key)" onClick={() => setAddRot((v) => normDeg(v - 90))}>⟲</button> <button className="tbtn" title="Turn right (the ] key)" onClick={() => setAddRot((v) => normDeg(v + 90))}>⟳</button></div>}
+      <p className="muted">Pick a type, then click the plan. Drag any device to move it. Click one to edit. Press [ or ] to turn the selected device.</p>
       {selDevice ? (
         <div style={{ border: "1px solid var(--line)", borderRadius: 4, padding: 6 }}>
           <b>{DEVICE_LABEL[selDevice.kind]}</b> <span className="muted">in {layout.rooms.find((r) => r.id === selDevice.roomId)?.name}</span>
           <div className="muted" style={{ margin: "2px 0 6px" }}>{selDevice.reason}{selDevice.cite ? ` (${selDevice.cite})` : ""}{selDevice.assumed ? " · assumed" : ""}</div>
           <div className="field"><label>Type</label><select value={selDevice.kind} onChange={(e) => run([{ op: "updateDevice", id: selDevice.id, patch: { kind: e.target.value as DeviceKind } }])}>{DEVICE_KINDS.map((k) => <option key={k} value={k}>{DEVICE_LABEL[k]}</option>)}</select></div>
           <div className="field"><label>Label</label><input value={selDevice.label ?? ""} placeholder="Range, Dryer, Fridge…" onChange={(e) => run([{ op: "updateDevice", id: selDevice.id, patch: { label: e.target.value } }])} /></div>
+          <div className="field"><label>Rotate</label>
+            <span style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+              <button className="btn" title="Turn 90° left ( [ )" onClick={() => run([{ op: "rotateDevice", id: selDevice.id, by: -90 }])}>⟲ 90°</button>
+              <button className="btn" title="Turn 90° right ( ] )" onClick={() => run([{ op: "rotateDevice", id: selDevice.id, by: 90 }])}>⟳ 90°</button>
+              <input type="number" style={{ width: 56 }} value={selDevice.rot ?? 0} min={0} max={359} step={15} onChange={(e) => run([{ op: "rotateDevice", id: selDevice.id, to: Number(e.target.value) || 0 }])} />°
+              {isWallKind(selDevice.kind) && <button className="btn" title="Move it onto the nearest wall and turn it to face it" onClick={() => { const h = wallSnap(layout.rooms, selDevice.at, 6); if (h) run([{ op: "moveDevice", id: selDevice.id, at: h.at, rot: h.rot }]); else say("No wall within reach of that device."); }}>Snap to wall</button>}
+            </span></div>
           <div className="field"><label>Circuit</label><select value={selDeviceCircuit?.id ?? ""} onChange={(e) => run([{ op: "moveToCircuit", deviceId: selDevice.id, circuitId: e.target.value }])}><option value="">(none)</option>{layout.circuits.map((c) => <option key={c.id} value={c.id}>{c.id} {c.name}</option>)}<option value="new">New circuit</option></select></div>
           <div style={{ display: "flex", gap: 6 }}><button className="btn" onClick={() => { run([{ op: "deleteDevice", id: selDevice.id }]); setSelDev(null); }}>Delete device</button></div>
         </div>) : <p className="muted">Nothing selected.</p>}
@@ -546,8 +588,25 @@ export function useResi(a: ResiArgs) {
     <div>
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
         <button className={`btn${mode.k === "wire" ? " on" : ""}`} title="Click devices on the plan, in order, to make a circuit. The panel directory updates by itself." onClick={() => { setTab("circuits"); setMode({ k: "wire" }); say("Click the first device of the circuit, then each next device in the order the cable runs."); }}>Wire a circuit on the plan</button>
-        <button className="btn" onClick={() => { if (layout.circuits.some((c) => c.orderLocked || c.nameEdited) && !confirm("Rebuild all circuits? Your tie-in orders and names will be lost.")) return; run([{ op: "autoCircuits" }]); }}>Auto circuits</button>
+        <button className="btn" onClick={() => { if (layout.circuits.some((c) => !c.custom && (c.orderLocked || c.nameEdited)) && !confirm("Rebuild the automatic circuits? Their tie-in orders and names will be lost. Circuits you made yourself are kept.")) return; run([{ op: "autoCircuits" }]); }}>Auto circuits</button>
         <select value={showWires} onChange={(e) => setShowWires(e.target.value as typeof showWires)}><option value="selected">Show selected circuit's cable</option><option value="all">Show all cable</option><option value="none">Hide cable</option></select>
+      </div>
+      <div style={{ border: "1px solid var(--line)", borderRadius: 4, padding: 6, margin: "6px 0" }}>
+        <b>Make your own circuit</b>
+        <div style={{ display: "flex", gap: 4, flexWrap: "wrap", margin: "4px 0" }}>
+          <input style={{ flex: 1, minWidth: 110 }} placeholder="Name, e.g. Garage bench" value={newC.name} onChange={(e) => setNewC({ ...newC, name: e.target.value })} />
+          <select value={newC.type} onChange={(e) => { const type = e.target.value as typeof newC.type; setNewC({ ...newC, type, amps: type === "lighting" ? 15 : type === "dedicated240" ? 30 : 20 }); }}>
+            <option value="general">Receptacles 120 V</option><option value="lighting">Lighting 120 V</option><option value="dedicated120">Dedicated 120 V</option><option value="dedicated240">Dedicated 240 V</option></select>
+          <select value={newC.amps} onChange={(e) => setNewC({ ...newC, amps: Number(e.target.value) })}>{[15, 20, 30, 40, 50, 60].map((n) => <option key={n} value={n}>{n}A</option>)}</select>
+          <button className="btn on" onClick={() => {
+            const before = new Set(layout.circuits.map((c) => c.id));
+            const volts = newC.type === "dedicated240" ? 240 : 120, kind = newC.type === "lighting" ? "lighting" : newC.type.startsWith("dedicated") ? "dedicated" : "general";
+            const nl = run([{ op: "addCircuit", name: newC.name, amps: newC.amps, volts, kind }]);
+            const made = nl?.circuits.find((c) => !before.has(c.id));
+            if (made) { setSelCircuit(made.id); setMode({ k: "wire", circuitId: made.id }); setNewC({ ...newC, name: "" }); say(`${made.id} made. Click devices on the plan in the order the cable runs; the first one is the home run end.`); }
+          }}>Add and wire it</button>
+        </div>
+        <span className="muted">Then click devices on the plan in cable order. Click a device again to take it off. Your circuits are kept when you press Auto circuits.</span>
       </div>
       <p className="muted" style={{ margin: "6px 0" }}>Pick a circuit, then choose where its home run lands or change the order it is tied in. Cable length updates as you go.</p>
       {layout.circuits.map((c) => <CircuitRow key={c.id} c={c} layout={layout} sel={selCircuit === c.id} onSel={() => setSelCircuit(c.id)} run={run} setMode={setMode} mode={mode} setSelDev={setSelDev} />)}
@@ -585,6 +644,16 @@ export function useResi(a: ResiArgs) {
     const svg = circuitSchematicSvg(layout, dir, { title: `${a.projectName || "Residential"}${unit ? ` unit ${unit}` : ""} circuiting schematic` });
     const lastRow = Math.max(...dir.slots.filter((s) => s.circuitId).map((s) => Math.ceil(s.n / 2)), 1) + 2;
     const cellOf = (s: (typeof dir.slots)[number]) => s.circuitId ? (s.continued ? "↓ 2-pole" : `${s.amps}A ${s.label}${s.protection !== "Standard" ? ` [${s.protection}]` : ""}`) : "SPARE";
+    const savePdf = async (preview: boolean) => {
+      try {
+        const bytes = await directoryPdf(dir, { letterhead: lh, project: a.projectName || undefined, unit: unit ? `Unit ${unit}` : undefined, circuits: layout.circuits, title: "Panel Directory" });
+        const u = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
+        if (preview) window.open(u, "_blank");
+        else { const el = document.createElement("a"); el.href = u; el.download = `${name}-panel-directory.pdf`; el.click(); }
+        setTimeout(() => URL.revokeObjectURL(u), 60000);
+        if (!lh.company) say("The PDF has no company name yet. Fill in the letterhead above the buttons, then download again.");
+      } catch { say("Could not build the PDF."); }
+    };
     const saveSvg = () => { const x = document.createElement("a"); x.href = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" })); x.download = `${name}-circuit-schematic.svg`; x.click(); URL.revokeObjectURL(x.href); };
     const printSvg = () => { const w = window.open("", "_blank"); if (!w) return; w.document.title = `${name} circuiting schematic`; w.document.body.style.margin = "0"; w.document.body.innerHTML = svg; setTimeout(() => w.print(), 300); };
     return (
@@ -600,8 +669,10 @@ export function useResi(a: ResiArgs) {
         <p className="muted">Leg A {dir.legA.toLocaleString()} VA · Leg B {dir.legB.toLocaleString()} VA · {dir.imbalancePct}% apart · {dir.used} of {dir.spaces} spaces used · {dir.spare} spare</p>
         {dir.warnings.map((w, i) => <p key={i} style={{ color: "#b45309", margin: "2px 0" }}>{w}</p>)}
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          <button className="btn on" title="A PDF on your company letterhead, with the panel directory and the circuit detail" onClick={() => void savePdf(false)}>Download directory (PDF)</button>
+          <button className="btn" onClick={() => void savePdf(true)}>Preview PDF</button>
           <button className="btn" onClick={() => void navigator.clipboard?.writeText(directoryText(dir))}>Copy directory</button>
-          <button className="btn" onClick={() => download(`${name}-panel-directory.txt`, directoryText(dir))}>Download directory</button>
+          <button className="btn" onClick={() => download(`${name}-panel-directory.txt`, directoryText(dir))}>Text file</button>
           <button className="btn" onClick={() => download(`${name}-panel-schedule.csv`, scheduleCsv(dir))}>Schedule CSV</button>
           <button className="btn" onClick={saveSvg}>Schematic SVG</button>
           <button className="btn" onClick={printSvg}>Print schematic</button>
@@ -611,8 +682,38 @@ export function useResi(a: ResiArgs) {
       </div>
     );
   };
+  const onLogo = (f: File | undefined) => {
+    if (!f) return;
+    const url = URL.createObjectURL(f), img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 700 / Math.max(img.width, img.height)), c = document.createElement("canvas"); c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+      c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height); setLh({ ...lh, logo: c.toDataURL("image/png") }); URL.revokeObjectURL(url);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); say("Could not read that image. Use a PNG or JPG."); };
+    img.src = url;
+  };
+  const lhField = (k: keyof Omit<Letterhead, "logo" | "accent">, label: string, ph?: string) => <div className="field"><label>{label}</label><input value={lh[k]} placeholder={ph} onChange={(e) => setLh({ ...lh, [k]: e.target.value })} /></div>;
+  const letterheadEditor = (
+    <details open={lhOpen} onToggle={(e) => setLhOpen((e.currentTarget as HTMLDetailsElement).open)} style={{ border: "1px solid var(--line)", borderRadius: 4, padding: "4px 8px", margin: "0 0 8px" }}>
+      <summary style={{ cursor: "pointer" }}><b>Company letterhead</b> <span className="muted">for the directory PDF{lh.company ? ` · ${lh.company}` : ""}</span></summary>
+      {lhField("company", "Company", "Zepnick Electric")}
+      {lhField("tagline", "Tagline", "Licensed and insured")}
+      <div className="field"><label>Address</label><textarea rows={2} value={lh.address} placeholder={"123 Main St\nGreen Bay, WI 54301"} onChange={(e) => setLh({ ...lh, address: e.target.value })} /></div>
+      {lhField("phone", "Phone", "(555) 555-0123")}
+      {lhField("email", "Email")}
+      {lhField("website", "Website")}
+      {lhField("license", "License no.")}
+      {lhField("footer", "Footer line", "Thank you for your business")}
+      <div className="field"><label>Color</label><input type="color" value={lh.accent} onChange={(e) => setLh({ ...lh, accent: e.target.value })} style={{ width: 44, padding: 0 }} /></div>
+      <div className="field"><label>Logo</label><span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+        {lh.logo && <img src={lh.logo} alt="logo" style={{ maxHeight: 34, maxWidth: 110, border: "1px solid var(--line)", background: "#fff" }} />}
+        <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(e) => { onLogo(e.target.files?.[0]); e.target.value = ""; }} />
+        {lh.logo && <button className="btn" onClick={() => setLh({ ...lh, logo: undefined })}>Remove</button>}</span></div>
+      <p className="muted" style={{ margin: "2px 0 4px" }}>Saved in this browser, so you only enter it once.</p>
+    </details>
+  );
   const panelTab = !layout || !dir ? <p className="muted">Find rooms first.</p> : (
-    <div>{services.map((u) => <div key={u.unit}>{multiUnit && <h4 className="sec">Unit {u.unit} panel</h4>}{panelBlock(u.lay, u.dir, multiUnit ? u.unit : 0)}</div>)}</div>
+    <div>{letterheadEditor}{services.map((u) => <div key={u.unit}>{multiUnit && <h4 className="sec">Unit {u.unit} panel</h4>}{panelBlock(u.lay, u.dir, multiUnit ? u.unit : 0)}</div>)}</div>
   );
 
   const out = layout ? layoutOutputs(layout) : null;
@@ -736,7 +837,8 @@ function CircuitRow({ c, layout, sel, onSel, run, setMode, mode, setSelDev }: { 
       <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
         <b>{c.id}</b>
         <input style={{ flex: 1, minWidth: 0 }} value={c.name} onChange={(e) => run([{ op: "setCircuit", circuitId: c.id, patch: { name: e.target.value } }])} />
-        <select value={c.amps} disabled={c.kind === "dedicated" && c.volts === 240 && false} onChange={(e) => run([{ op: "setCircuit", circuitId: c.id, patch: { amps: Number(e.target.value) } }])}>{[15, 20, 30, 40, 50, 60].map((n) => <option key={n} value={n}>{n}A</option>)}</select>
+        <select value={c.amps} onChange={(e) => run([{ op: "setCircuit", circuitId: c.id, patch: { amps: Number(e.target.value) } }])}>{[15, 20, 30, 40, 50, 60].map((n) => <option key={n} value={n}>{n}A</option>)}</select>
+        <select value={c.volts} title="Voltage" onChange={(e) => run([{ op: "setCircuit", circuitId: c.id, patch: { volts: Number(e.target.value) as 120 | 240 } }])}><option value={120}>120V</option><option value={240}>240V</option></select>
         <button className="tbtn" title="Delete circuit (devices become unassigned)" onClick={() => run([{ op: "deleteCircuit", circuitId: c.id }])}>✕</button>
       </div>
       <div className="muted">{c.wire} · {c.poles}-pole · {c.protection} · {c.deviceIds.length} devices · {c.lengthFt ?? 0} ft{c.homeRunDeviceId ? " · home run set" : ""}</div>
@@ -744,6 +846,15 @@ function CircuitRow({ c, layout, sel, onSel, run, setMode, mode, setSelDev }: { 
       {sel && (
         <div style={{ marginTop: 4 }}>
           <div style={{ display: "flex", gap: 6, marginBottom: 4, flexWrap: "wrap" }}>
+            <button className={`btn${mode.k === "wire" && mode.circuitId === c.id ? " on" : ""}`} title="Click devices on the plan to add them to this circuit, in cable order. Click one again to take it off." onClick={(e) => { e.stopPropagation(); setMode({ k: "wire", circuitId: c.id }); }}>Add devices on plan</button>
+            <select value="" title="Put every device of a room on this circuit, nearest first" onClick={(e) => e.stopPropagation()} onChange={(e) => {
+              const rid = e.target.value; if (!rid) return;
+              const all = new Map(layout.devices.map((d) => [d.id, d]));
+              const ids = layout.devices.filter((d) => d.roomId === rid && d.kind !== "panel" && !c.deviceIds.includes(d.id)).map((d) => d.id);
+              if (!ids.length) return;
+              const last = all.get(c.deviceIds[c.deviceIds.length - 1]);
+              run([{ op: "addToCircuit", circuitId: c.id, deviceIds: chainOrder(ids, all, last?.at ?? panelOf(layout)?.at ?? all.get(ids[0])!.at) }]);
+            }}><option value="">Add a whole room…</option>{layout.rooms.map((r) => { const n = layout.devices.filter((d) => d.roomId === r.id && d.kind !== "panel" && !c.deviceIds.includes(d.id)).length; return n ? <option key={r.id} value={r.id}>{r.name} ({n})</option> : null; })}</select>
             <button className={`btn${mode.k === "homerun" && mode.circuitId === c.id ? " on" : ""}`} onClick={(e) => { e.stopPropagation(); setMode({ k: "homerun", circuitId: c.id }); }}>Pick home run on plan</button>
             <button className={`btn${mode.k === "tie" && mode.circuitId === c.id ? " on" : ""}`} disabled={c.kind === "dedicated"} onClick={(e) => { e.stopPropagation(); setMode({ k: "tie", circuitId: c.id }); }}>Tie in on plan</button>
             {c.orderLocked && <button className="btn" onClick={(e) => { e.stopPropagation(); run([{ op: "autoCircuits" }]); }} title="Rebuilds all circuits">Reset order</button>}
@@ -752,9 +863,10 @@ function CircuitRow({ c, layout, sel, onSel, run, setMode, mode, setSelDev }: { 
             <div key={id} style={{ display: "flex", gap: 4, alignItems: "center" }}>
               <span className="muted" style={{ width: 22 }}>{i === 0 ? "HR" : i + 1}</span>
               <span className="grow" style={{ cursor: "pointer" }} onClick={(e) => { e.stopPropagation(); setSelDev(id); }}>{name(id)}</span>
+              <button className="tbtn" title="Take this device off the circuit" onClick={(e) => { e.stopPropagation(); run([{ op: "removeFromCircuit", circuitId: c.id, deviceId: id }]); }}>✕</button>
               <button className="tbtn" title="Home run lands here" disabled={i === 0} onClick={(e) => { e.stopPropagation(); run([{ op: "setHomeRun", circuitId: c.id, deviceId: id }]); }}>⌂</button>
-              <button className="tbtn" disabled={i === 0 || c.kind === "dedicated"} onClick={(e) => { e.stopPropagation(); move(i, -1); }}>↑</button>
-              <button className="tbtn" disabled={i === c.deviceIds.length - 1 || c.kind === "dedicated"} onClick={(e) => { e.stopPropagation(); move(i, 1); }}>↓</button>
+              <button className="tbtn" disabled={i === 0 || (c.kind === "dedicated" && !c.custom)} onClick={(e) => { e.stopPropagation(); move(i, -1); }}>↑</button>
+              <button className="tbtn" disabled={i === c.deviceIds.length - 1 || (c.kind === "dedicated" && !c.custom)} onClick={(e) => { e.stopPropagation(); move(i, 1); }}>↓</button>
             </div>))}
         </div>)}
     </div>

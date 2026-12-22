@@ -66,6 +66,7 @@ export type Device = {
   reason: string; cite: string;
   gfci?: boolean; afci?: boolean; circuit?: string; amps?: number; volts?: 120 | 240;
   assumed?: boolean; // true if its existence depends on an assumption a person should check
+  rot?: number; // degrees clockwise (0 = as drawn, where the symbol's tail points down the sheet); wall devices point their tail at the wall
   edited?: boolean; // true after a person moved or changed it
 };
 
@@ -80,6 +81,7 @@ export type Circuit = {
   orderLocked?: boolean; // true once a person set the tie-in order; automatic ordering stops touching it
   lengthFt?: number; warnings?: string[];
   unit?: number; // dwelling unit whose panel feeds it, on a duplex or multi-unit plan
+  custom?: boolean; // made by a person: kept when empty and kept by Auto circuits
 };
 export type Question = { id: string; text: string; assumptionKey?: string };
 export type Layout = {

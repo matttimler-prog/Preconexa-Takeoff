@@ -1,3 +1,4 @@
+import { orientToWall } from "./snap";
 import type { Assumptions, Device, DeviceKind, Layout, Pt, Question, Room, RoomType } from "./types";
 import { isLowerLevel } from "./types";
 import { area, centerOf, centroid, dist, distToRoom, edgeLen, edgePoint, inset, inwardNormal, lerp, openBoundaries, pointInPoly, wallRuns } from "./geom";
@@ -517,6 +518,7 @@ export function generateAll(rooms: Room[], a: Assumptions): ReturnType<typeof ge
 export function newLayout(rooms0: Room[], a: Assumptions): Layout {
   const rooms = assignUnits(rooms0);
   const g = generateAll(rooms, a);
-  return { rooms, devices: g.devices, circuits: autoCircuits({ devices: g.devices, rooms, assumptions: g.assumptions }), assumptions: g.assumptions, questions: g.questions, notes: g.notes, suppressed: [] };
+  const devices = g.devices.map((d) => { const rot = orientToWall(rooms, d); return rot ? { ...d, rot } : d; }); // wall devices face their walls
+  return { rooms, devices, circuits: autoCircuits({ devices, rooms, assumptions: g.assumptions }), assumptions: g.assumptions, questions: g.questions, notes: g.notes, suppressed: [] };
 }
 export { dist };

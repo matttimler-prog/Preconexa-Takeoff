@@ -13,14 +13,21 @@ export const SYMBOL_COLOR: Record<DeviceKind, string> = {
   data: "#64748b", tv: "#64748b", thermostat: "#64748b", doorbell: "#64748b",
 };
 
-export function ElecSymbol({ kind, r, w, ring, dash }: { kind: DeviceKind; r: number; w: number; ring?: string; dash?: boolean }): ReactElement {
+/** The symbol, turned `rot` degrees clockwise. Lettering stays upright so it can still be read. */
+export function ElecSymbol({ kind, r, w, ring, dash, rot }: { kind: DeviceKind; r: number; w: number; ring?: string; dash?: boolean; rot?: number }): ReactElement {
+  const inner = <ElecSymbolBody kind={kind} r={r} w={w} ring={ring} dash={dash} rot={rot ?? 0} />;
+  return rot ? <g transform={`rotate(${rot})`}>{inner}</g> : inner;
+}
+
+function ElecSymbolBody({ kind, r, w, ring, dash, rot }: { kind: DeviceKind; r: number; w: number; ring?: string; dash?: boolean; rot: number }): ReactElement {
   const col = ring ?? SYMBOL_COLOR[kind], sw = w, f = "#fff", d = dash ? `${r * 0.35} ${r * 0.28}` : undefined;
   const base = { stroke: col, strokeWidth: sw, fill: f, strokeDasharray: d } as const;
   const line = (x1: number, y1: number, x2: number, y2: number, k = 1) => <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={col} strokeWidth={sw * k} strokeLinecap="round" />;
-  const tag = (t: string, dx: number, dy: number, size = 0.75) => <text x={dx} y={dy} fontSize={r * size} fontWeight={700} fill={col} textAnchor="middle" dominantBaseline="middle" style={{ fontFamily: "Arial, sans-serif" }}>{t}</text>;
+  const up = (dx: number, dy: number) => (rot ? `translate(${dx} ${dy}) rotate(${-rot})` : `translate(${dx} ${dy})`);
+  const tag = (t: string, dx: number, dy: number, size = 0.75) => <g transform={up(dx, dy)}><text x={0} y={0} fontSize={r * size} fontWeight={700} fill={col} textAnchor="middle" dominantBaseline="middle" style={{ fontFamily: "Arial, sans-serif" }}>{t}</text></g>;
   const x = r * 0.7;
   const stems = (n: 1 | 2) => <><circle r={r} {...base} />{(n === 1 ? [0] : [-r * 0.3, r * 0.3]).map((dx) => <line key={dx} x1={dx} y1={-r * 0.75} x2={dx} y2={r * 1.7} stroke={col} strokeWidth={sw} strokeLinecap="round" />)}</>;
-  const dollar = (sub: string) => <g><text x={-r * 0.15} y={0} fontSize={r * 2.1} fontWeight={400} fill={col} textAnchor="middle" dominantBaseline="central" style={{ fontFamily: "Arial, sans-serif" }}>$</text>{sub && <text x={r * 0.55} y={r * 0.55} fontSize={r * 0.95} fill={col} textAnchor="start" dominantBaseline="central" style={{ fontFamily: "Arial, sans-serif" }}>{sub}</text>}</g>;
+  const dollar = (sub: string) => <g transform={up(0, 0)}><text x={-r * 0.15} y={0} fontSize={r * 2.1} fontWeight={400} fill={col} textAnchor="middle" dominantBaseline="central" style={{ fontFamily: "Arial, sans-serif" }}>$</text>{sub && <text x={r * 0.55} y={r * 0.55} fontSize={r * 0.95} fill={col} textAnchor="start" dominantBaseline="central" style={{ fontFamily: "Arial, sans-serif" }}>{sub}</text>}</g>;
   switch (kind) {
     // receptacles and switches follow the commercial legend: a circle with the blade lines through it and a tail below (one line single, two duplex);
     // a switch is a "$" with its suffix as a subscript
