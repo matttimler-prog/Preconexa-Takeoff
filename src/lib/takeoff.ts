@@ -5,6 +5,7 @@ import type { Shape } from "./shapes";
 import { angleDeg, areaOf, circleFrom3, circleOf, outline, perimeterOf } from "./shapes";
 import { centroid } from "./geom";
 import type { Layout as ResiLayout } from "./resi/types";
+import type { CLayout } from "./comm/types";
 
 /** What a markup measures. "markup" is a plain annotation with no quantity. */
 export type Kind = "length" | "area" | "count" | "perimeter" | "volume" | "cutout" | "angle" | "radius" | "diameter" | "markup";
@@ -34,8 +35,10 @@ export type Measurement = {
   vpScale?: number;
   /** A fixed quantity that replaces the measured one (used by the Residential layout for wire allowances and breaker counts). The drawn shape is only a marker. */
   qty?: number;
+  /** Degrees clockwise a count symbol is turned. */
+  rot?: number;
 };
-export type Takeoff = { resi?: ResiLayout; layers: Layer[]; measurements: Measurement[]; feetPerUnit: Record<number, number>; scaleNote?: Record<number, string>; bookmarks?: { id: string; name: string; page: number }[]; costs?: Record<string, number> };
+export type Takeoff = { resi?: ResiLayout; comm?: Record<number, CLayout>; layers: Layer[]; measurements: Measurement[]; feetPerUnit: Record<number, number>; scaleNote?: Record<number, string>; bookmarks?: { id: string; name: string; page: number }[]; costs?: Record<string, number> };
 
 /**
  * Quantity in the kind's unit (LF, SF, CF, EA, degrees). Null if the page is not calibrated.

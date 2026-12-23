@@ -197,10 +197,35 @@ function drawTextual(ops: Op[], m: Measurement, sh: string, color: string): void
   ops.push(...textLines(text, { x: b.x + FS * 0.4, y: b.y }, color, "left", false));
 }
 
+/** The drawn standard symbols, reduced to the shapes the PDF writer has: body, blade lines, X, "$" or lettering, and the subscript. */
+function drawStd(ops: Op[], spec: string, c: Pt, r: number, rot: number, color: string): void {
+  const [base = "circle", inner = "", sub = ""] = spec.split("/"), th = (rot * Math.PI) / 180, co = Math.cos(th), si = Math.sin(th);
+  const at = (x: number, y: number): Pt => ({ x: c.x + (x * co - y * si) * r, y: c.y + (x * si + y * co) * r });
+  const poly = (pts: [number, number][], closed: boolean, fill?: string) => ops.push({ t: "poly", pts: pts.map(([x, y]) => at(x, y)), closed, stroke: color, width: 1.2, ...(closed ? { fill: fill ?? "#ffffff" } : {}) });
+  const text = (t: string, x: number, y: number, z: number) => { const p = at(x, y); ops.push({ t: "text", x: p.x, y: p.y + z * r * 0.35, size: z * r, text: t, color, angle: 0, align: "center", bold: true }); };
+  const box = (w: number, h: number, fill?: string) => poly([[-w, -h], [w, -h], [w, h], [-w, h]], true, fill);
+  const wide: Record<string, [number, number]> = { square: [1, 1], rect: [1.25, 0.7], wall: [1.1, 0.7], floor: [1.1, 1.1], troffer24: [1.7, 0.85], troffer22: [0.95, 0.95], strip: [1.8, 0.35], swbd: [1.8, 0.8], xfbox: [1.1, 1.1], hornstrobe: [1, 1], camera: [0.9, 0.55], panelh: [0.8, 1.2], emunit: [0.9, 0.6], polelight: [0.6, 0.6], wallpack: [1, 0.5] };
+  if (base === "panel") box(0.8, 1.2, color); else if (wide[base]) box(...wide[base]); else if (base === "tri" || base === "trif") poly([[0, -1.05], [1.05, 0.85], [-1.05, 0.85]], true, base === "trif" ? color : undefined);
+  else if (base === "hex") poly([0, 1, 2, 3, 4, 5].map((i): [number, number] => [1.1 * Math.cos((i * Math.PI) / 3), 1.1 * Math.sin((i * Math.PI) / 3)]), true);
+  else if (base === "gnd") for (const [w, y] of [[0.9, 0], [0.6, 0.4], [0.3, 0.8]]) poly([[-w, y], [w, y]], false);
+  else if (base !== "none") ops.push({ t: "ellipse", cx: c.x, cy: c.y, rx: r, ry: r, stroke: color, width: 1.2, fill: "#ffffff" });
+  if (["1", "2", "4"].includes(inner)) for (const x of inner === "1" ? [0] : inner === "2" ? [-0.3, 0.3] : [-0.6, -0.2, 0.2, 0.6]) poly([[x, -0.75], [x, 1.7]], false);
+  else if (inner === "x" || inner === "lens" || inner === "burst" || base === "highbay") { poly([[-0.7, -0.7], [0.7, 0.7]], false); poly([[-0.7, 0.7], [0.7, -0.7]], false); }
+  else if (inner === "diag") poly([[-0.7, 0.7], [0.7, -0.7]], false);
+  else if (inner === "tri") poly([[0, -0.75], [0.68, 0.45], [-0.68, 0.45]], true, color);
+  else if (inner === "dollar") text("$", 0, 0, 2);
+  else if (inner.startsWith("t2:")) { const [, a, b] = inner.split(":"); text(a, 0, -0.35, 0.6); text(b, 0, 0.4, 0.6); }
+  else if (inner.startsWith("t:")) { const t = inner.slice(2); text(t, 0, 0, t.length <= 1 ? 1.15 : t.length === 2 ? 0.85 : 0.6); }
+  if (base === "troffer24" || base === "troffer22") poly([[-(base === "troffer24" ? 1.7 : 0.95), 0], [base === "troffer24" ? 1.7 : 0.95, 0]], false);
+  if (base === "wall") { poly([[0, 0.7], [0, 1.1]], false); poly([[-0.75, 1.1], [0.75, 1.1]], false); }
+  if (sub) { const p = at(1.5 + sub.length * 0.35, 0); ops.push({ t: "text", x: p.x, y: p.y + r * 0.3, size: r * 0.85, text: sub, color, angle: 0, align: "center", bold: true }); }
+}
+
 function drawCount(ops: Op[], m: Measurement, color: string): void {
   for (const p of m.pts) {
     const sy = m.symbol;
     if (!sy) { ops.push({ t: "ellipse", cx: p.x, cy: p.y, rx: 4, ry: 4, stroke: color, width: 1, fill: color }); continue; }
+    if (sy.std) { drawStd(ops, sy.std, p, sy.size * 0.42, m.rot ?? 0, color); continue; }
     const s = sy.size / 2;
     if (sy.shape === "image") {
       if (sy.image && sy.image.startsWith("data:image/")) ops.push({ t: "image", x: p.x - s, y: p.y - s, w: sy.size, h: sy.size, dataUrl: sy.image });

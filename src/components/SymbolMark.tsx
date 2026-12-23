@@ -2,11 +2,11 @@ import type { SymbolDef } from "../lib/toolchest";
 import { StdSymbol, stdExtent } from "./StdSymbol";
 
 /** A symbol drawn at (cx, cy); all sizes are in the parent SVG's units (page units on the print). */
-export function SymbolMark({ symbol, cx, cy, color, selected }: { symbol: SymbolDef; cx: number; cy: number; color: string; selected?: boolean }) {
+export function SymbolMark({ symbol, cx, cy, color, selected, rot }: { symbol: SymbolDef; cx: number; cy: number; color: string; selected?: boolean; rot?: number }) {
   const s = symbol.size, h = s / 2;
   if (symbol.std) {
     const r = s * 0.42;
-    return <g transform={`translate(${cx} ${cy})`} opacity={selected ? 1 : 0.95}>{selected && <circle r={s * 0.75} fill="none" stroke="#000" strokeWidth={2} vectorEffect="non-scaling-stroke" strokeDasharray="3 2" />}<StdSymbol spec={symbol.std} r={r} color={color} sw={selected ? 2.4 : 1.6} /></g>;
+    return <g transform={`translate(${cx} ${cy})`} opacity={selected ? 1 : 0.95}>{selected && <circle r={s * 0.75} fill="none" stroke="#000" strokeWidth={2} vectorEffect="non-scaling-stroke" strokeDasharray="3 2" />}<StdSymbol spec={symbol.std} r={r} color={color} sw={selected ? 2.4 : 1.6} rot={rot} /></g>;
   }
   const common = { fill: "#ffffff", fillOpacity: 0.85, stroke: selected ? "#000" : color, strokeWidth: selected ? 3 : 1.5, vectorEffect: "non-scaling-stroke" as const };
   let shape: JSX.Element;

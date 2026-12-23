@@ -66,6 +66,7 @@ const PALETTE: DeviceKind[] = ["receptacle", "receptacle-gfci", "receptacle-weat
 const CIRCUIT_COLORS = ["#e11d48", "#2563eb", "#16a34a", "#d97706", "#7c3aed", "#0891b2", "#be185d", "#4d7c0f", "#b45309", "#1d4ed8"];
 
 export type ResiArgs = {
+  open?: boolean; // the Residential panel is showing: only then do its keys act
   t: Takeoff; apply: (f: (t: Takeoff) => Takeoff) => void; page: number; fpu: number | undefined; zoom: number;
   svgRef: RefObject<SVGSVGElement | null>; tool: string; say: (s: string) => void;
   detectRooms: (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => Promise<Room[]>; legendCount?: () => Promise<{ rows: { desc: string; legendCount: number | null; hits: { x: number; y: number; score: number }[] }[]; table: { x: number; y: number; w: number; h: number } } | null>; drawings?: () => Promise<{ x0: number; y0: number; x1: number; y1: number }[]>; embedded: boolean; learnLabels: (rooms: Room[]) => number; printedScale: () => Promise<{ text: string; feetPerPaperInch: number } | null>; printedArea?: () => Promise<{ sf: number; text: string } | null>; applyPrintedScale: (c: { text: string; feetPerPaperInch: number }) => void; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
@@ -137,6 +138,7 @@ export function useResi(a: ResiArgs) {
   // [ and ] turn the selected device (or the one about to be placed) a quarter turn; Shift makes it 15 degrees
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
+      if (a.open === false) return;
       const el = e.target as HTMLElement | null;
       if (el && (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) || el.isContentEditable) || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key !== "[" && e.key !== "]") return;

@@ -1,6 +1,6 @@
 export type IconName =
   | "open" | "save" | "undo" | "redo" | "select" | "pan" | "length" | "polylength" | "area" | "count" | "calibrate" | "capture"
-  | "zoomIn" | "zoomOut" | "fit" | "prev" | "next" | "wheel" | "pages" | "toolchest" | "layers" | "props" | "calc" | "list"
+  | "house" | "building" | "zoomIn" | "zoomOut" | "fit" | "prev" | "next" | "wheel" | "pages" | "toolchest" | "layers" | "props" | "calc" | "list"
   | "keys" | "trash" | "download" | "upload" | "chevron" | "plus" | "eye" | "close" | "snap" | "lock"
   | "line" | "arrow" | "arc" | "polyline" | "dimension" | "callout" | "rect" | "ellipse" | "polygon" | "cloud" | "cloudplus" | "text" | "note" | "pen" | "highlight" | "perimeter" | "rectarea" | "ellipsearea" | "volume" | "cutout" | "cutoutrect" | "cutoutellipse" | "diameter" | "radius" | "radius3" | "angle" | "array" | "search" | "cover" | "space" | "legend" | "snapshot" | "compare" | "autocount" | "stamp" | "typewriter" | "link" | "image" | "underline" | "strike" | "squiggly" | "hltext" | "sketchrect" | "sketchellipse" | "viewport" | "dynfill" | "eraser" | "bookmark" | "searchdoc" | "group" | "export" | "pipe";
 
@@ -71,6 +71,8 @@ export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
     case "array": body = <><rect x="4" y="4" width="6" height="6" /><rect x="14" y="4" width="6" height="6" /><rect x="4" y="14" width="6" height="6" /><rect x="14" y="14" width="6" height="6" /></>; break;
     case "search": body = <><circle cx="11" cy="11" r="6" />{p("M20 20l-4.5-4.5")}</>; break;
     case "autocount": body = <><rect x="3" y="3" width="8" height="8" strokeDasharray="2 2" /><circle cx="17" cy="7" r="3" /><circle cx="7" cy="17" r="3" /><circle cx="17" cy="17" r="3" /></>; break;
+    case "house": body = <>{p("M4 11l8-7 8 7")}{p("M6 9.5V20h12V9.5")}{p("M10 20v-6h4v6")}</>; break;
+    case "building": body = <>{p("M5 21V3h14v18z")}{p("M9 7h1.5M13.5 7H15M9 11h1.5M13.5 11H15M9 15h1.5M13.5 15H15")}{p("M10.5 21v-3h3v3")}</>; break;
     case "space": body = <>{p("M4 4h16v16H4z")}{p("M4 12h9v8")}{p("M13 12V4")}</>; break;
     case "legend": body = <><rect x="4" y="4" width="16" height="16" />{p("M8 9h2")}{p("M12 9h5")}{p("M8 13h2")}{p("M12 13h5")}{p("M8 17h2")}{p("M12 17h5")}</>; break;
     case "snapshot": body = <>{p("M4 8h4l2-3h4l2 3h4v11H4z")}<circle cx="12" cy="13" r="3.2" /></>; break;

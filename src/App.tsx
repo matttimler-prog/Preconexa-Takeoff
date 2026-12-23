@@ -6,6 +6,10 @@ import { ToolChestPanel } from "./components/ToolChestPanel";
 import { Icon } from "./components/Icons";
 import type { IconName } from "./components/Icons";
 import { useResi } from "./components/Resi";
+import { useComm } from "./components/Comm";
+import { readCommRooms } from "./lib/comm/read";
+import { commArea, commScale } from "./lib/comm/sheet";
+import { mountsOnWall, turn, wallPlace } from "./lib/markwall";
 import { classify, eraseBoxes } from "./lib/resi/detect";
 import { roomSeeds, roomsFromSheet } from "./lib/resi/grow";
 import { applyDoors, findDoors, toFeet } from "./lib/resi/doors";
@@ -170,7 +174,7 @@ export function App() {
   const [selIds, setSelIds] = useState<string[]>([]);
   const [chest, setChestState] = useState<ToolChest>(() => { const saved = store.get<ToolChest>(CHEST_KEY); const c = saved ? upgradeChest(saved) : defaultChest(); if (saved) store.set(CHEST_KEY, c); return c; });
   const [leftTab, setLeftTab] = useState<"pages" | "chest" | "layers" | "search" | "bookmarks" | null>("pages");
-  const [rightTab, setRightTab] = useState<"props" | "qty" | "markups" | "keys" | "counts" | "spaces" | "compare" | "pipe" | "autotk" | "resi" | null>("props");
+  const [rightTab, setRightTab] = useState<"props" | "qty" | "markups" | "keys" | "counts" | "spaces" | "compare" | "pipe" | "autotk" | "resi" | "comm" | null>("props");
   const fileIn = useRef<HTMLInputElement>(null);
   const loadIn = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState("");
@@ -186,6 +190,7 @@ export function App() {
   const [capRect, setCapRect] = useState<{ a: Pt; b: Pt } | null>(null);
   const [allPages, setAllPages] = useState(true);
   const savedSnap = useMemo(() => store.get<{ on: boolean; opts: SnapOpts }>(SNAP_KEY), []);
+  const [markRot, setMarkRot] = useState<number | undefined>(undefined); // turn given to the next count symbol placed
   const [snapOn, setSnapOn] = useState<boolean>(savedSnap?.on ?? true);
   const [snapOpts, setSnapOpts] = useState<SnapOpts>({ ...DEFAULT_SNAP, ...(savedSnap?.opts ?? {}) });
   const [snapHit, setSnapHit] = useState<SnapHit | null>(null);
@@ -262,7 +267,7 @@ export function App() {
   const loaded = useRef(false);
   const geoCache = useRef(new Map<number, SnapIndex>());
   const geoDoc = useRef<pdfjs.PDFDocumentProxy | null>(null);
-  const drag = useRef<{ ids: string[]; idx: number | null; start: Pt; orig: Record<string, Pt[]>; moved: boolean } | null>(null);
+  const drag = useRef<{ ids: string[]; idx: number | null; start: Pt; orig: Record<string, Pt[]>; moved: boolean; rot?: { v: number | undefined } } | null>(null);
   const liveRef = useRef<Record<string, Pt[]> | null>(null);
   const justDragged = useRef(0);
   const autoTried = useRef(new Set<string>());
@@ -730,7 +735,7 @@ export function App() {
     countLabel.current = name; setAuto(null); autoRef.current = null; setTool("select"); say(note + " Undo (Ctrl+Z) removes the count. Check the marks against the sheet.");
   };
 
-  const commit = (def: ToolDef, pts0: Pt[]) => {
+  const commit = (def: ToolDef, pts0: Pt[], rawAt?: Pt) => {
     if (!pts0.length) return;
     let pts = pts0;
     if (def.ask === "auto") { setDraft([]); void runAutoCount(pts0, true); return; }
@@ -818,6 +823,7 @@ export function App() {
       const par = [...mine].reverse().find((m) => (m.kind === "area" || m.kind === "volume") && layerVisible(t, m.layerId) && (() => { const o = outline(shapeOf(m), m.pts); return o.closed && inPoly(c, o.pts); })());
       if (par) { label = par.label; parentLayer = par.layerId; } else say("There's no area under that cutout, so it will subtract on its own. Draw the area first, then the cutout inside it.");
     }
+    if (def.kind === "count" && usePreset?.symbol?.std) { const w = rawAt ? wallSpot(usePreset.symbol.std, usePreset.symbol.size, rawAt) : null; if (w) pts = [w.at]; const rot = w ? w.rot : markRot; if (rot) extra.rot = rot; }
     const lineWidth = usePreset?.lineWidth, symbol = usePreset?.symbol, layerName = usePreset?.layerName;
     apply((x) => {
       let tk = x, layerId = parentLayer ?? activeLayer;
@@ -861,6 +867,17 @@ export function App() {
     if (!hits.length) return { p, hit: null };
     const best = hits.reduce((a, b) => (b.score < a.score ? b : a));
     return { p: best.pt, hit: best };
+  };
+
+  // ---- count symbols: turn with [ and ], and land on walls when Snap is on ----
+  const wallSpot = (std: string | undefined, size: number, raw: Pt) => {
+    const segs = geoCache.current.get(page)?.segs; if (!snapOn || !segs?.length || !mountsOnWall(std)) return null;
+    return wallPlace(raw, segs, fpu ? 3 / fpu : 40, Math.max(14 / zoom, size), size * 0.42 * 1.7);
+  };
+  const turnMarks = (by: number): boolean => {
+    if (tool === "count" && preset?.symbol) { setMarkRot((v) => turn(v, by)); return true; }
+    const ids = new Set(t.measurements.filter((m) => selIds.includes(m.id) && m.kind === "count" && m.symbol?.std && !m.locked).map((m) => m.id)); if (!ids.size) return false;
+    apply((x) => ({ ...x, measurements: x.measurements.map((m) => (ids.has(m.id) ? { ...m, rot: turn(m.rot, by) } : m)) })); return true;
   };
 
   // ---- hit testing, dragging, right-click ----
@@ -914,13 +931,13 @@ export function App() {
     if (!d.moved) { if (Math.hypot(raw.x - d.start.x, raw.y - d.start.y) * zoom < 3) return; d.moved = true; svg.current?.setPointerCapture(e.pointerId); }
     const mods: Record<string, Pt[]> = {};
     if (d.idx != null) { const r = resolve(e), id = d.ids[0]; setSnapHit(r.hit); mods[id] = d.orig[id].map((q, i) => (i === d.idx ? r.p : q)); }
-    else for (const id of d.ids) mods[id] = translate(d.orig[id], raw.x - d.start.x, raw.y - d.start.y);
+    else { const one = d.ids.length === 1 ? t.measurements.find((m) => m.id === d.ids[0]) : undefined, w = one?.kind === "count" && one.symbol ? wallSpot(one.symbol.std, one.symbol.size, raw) : null; d.rot = w ? { v: w.rot } : undefined; if (w) mods[d.ids[0]] = [w.at]; else for (const id of d.ids) mods[id] = translate(d.orig[id], raw.x - d.start.x, raw.y - d.start.y); }
     liveRef.current = mods; setLiveMods(mods);
   };
   const dragEnd = () => {
     const d = drag.current, mods = liveRef.current;
     drag.current = null; liveRef.current = null; setDragId(null); setSnapHit(null);
-    if (d?.moved && mods) { justDragged.current = performance.now(); apply((x) => ({ ...x, measurements: x.measurements.map((m) => (mods[m.id] ? { ...m, pts: mods[m.id] } : m)) })); }
+    if (d?.moved && mods) { justDragged.current = performance.now(); apply((x) => ({ ...x, measurements: x.measurements.map((m) => (mods[m.id] ? { ...m, pts: mods[m.id], ...(d.rot ? { rot: d.rot.v } : {}) } : m)) })); }
     setLiveMods(null);
   };
   const dragCancel = () => { drag.current = null; liveRef.current = null; setDragId(null); setLiveMods(null); setSnapHit(null); };
@@ -1066,6 +1083,7 @@ export function App() {
   const onSvgClick = (e: React.MouseEvent<SVGSVGElement>) => {
     if (panStart.current?.moved || performance.now() - justDragged.current < 300) return;
     if (auto) return;
+    if (comm.active) { comm.onPlanClick(resolve(e, true).p); return; }
     if (resi.active) { resi.onPlanClick(resolve(e, true).p); return; }
     if (tool === "select") { setSelIds([]); return; }
     if (tool === "pan") { const h = hitTest(resolve(e, true).p); if (h && shapeOf(h.m) === "link") openLink(h.m); return; }
@@ -1081,7 +1099,7 @@ export function App() {
     if (def) {
       if (def.mode === "free") return;
       if (def.id === "dynfill") { void runDynFill(resolve(e, true).p); return; }
-      if (def.mode === "one") return commit(def, [p]);
+      if (def.mode === "one") return commit(def, [p], resolve(e, true).p);
       if (draft.length && dist(p, draft[draft.length - 1]) < 1 / zoom) return;
       const pts = [...draft, p];
       if ((def.mode === "two" && pts.length === 2) || (def.mode === "three" && pts.length === 3)) return commit(def, pts);
@@ -1718,6 +1736,7 @@ export function App() {
       case "idlabels": void idLabels(); break;
       case "autotakeoff": setRightTab("autotk"); break;
       case "resi": setRightTab("resi"); break;
+      case "comm": setRightTab("comm"); break;
       case "import:annots": void importAnnots(); break;
       case "export:preconexa": exportPreconexa(); break;
       case "export:preconexa-file": exportPreconexaFile(); break;
@@ -1747,6 +1766,7 @@ export function App() {
     const down = (e: KeyboardEvent) => {
       if (typing(e.target)) return;
       if (e.key === " ") { e.preventDefault(); setSpaceDown(true); return; }
+      if (/^[[\]{}]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && rightTab !== "resi" && rightTab !== "comm" && turnMarks((/[\]}]/.test(e.key) ? 1 : -1) * (e.shiftKey ? 15 : 90))) { e.preventDefault(); return; }
       const cmd = commandForKey(e);
       if (cmd) { e.preventDefault(); run(cmd); }
     };
@@ -1888,6 +1908,7 @@ export function App() {
       { label: "Export PDF with switchable layers…", disabled: !doc || busy, onClick: () => run("export:pdflayers") },
       { label: "Auto takeoff: legend symbols, circuits, runs and specs…", disabled: !doc, onClick: () => run("autotakeoff") },
       { label: "Residential layout: rooms, devices, circuits, panel…", disabled: !doc, onClick: () => run("resi") },
+      { label: "Commercial layout: rooms, devices, three-phase panels, transformers…", disabled: !doc, onClick: () => run("comm") },
       { label: "Auto-count tags from the sheet text…", disabled: !doc || busy, onClick: () => run("autotags") },
       { label: "Count round symbols on this sheet", disabled: !doc || busy, onClick: () => run("roundsyms") },
       { label: "Read the one-line on this sheet (breakers, feeders, loads)", disabled: !doc || busy, onClick: () => run("oneline") },
@@ -1963,7 +1984,7 @@ export function App() {
     { id: "xpc", label: "Send to Preconexa", run: () => run("export:preconexa") },
     { id: "xpf", label: "Save Preconexa file (JSON)", run: () => run("export:preconexa-file") },
     { id: "ocr", label: "Read this scanned sheet (OCR)", run: () => run("ocr:page") },
-    { id: "autotakeoff", label: "Auto takeoff: legend symbols, circuits, runs and specs", run: () => run("autotakeoff") }, { id: "resi", label: "Residential layout: rooms, devices, circuits, panel", run: () => run("resi") }, { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "roundsyms", label: "Count round symbols on this sheet (receptacles, J-boxes, rough-ins)", run: () => run("roundsyms") }, { id: "oneline", label: "Read the one-line: breakers, feeders and loads", run: () => run("oneline") }, { id: "panels", label: "Read panel schedules: breakers and circuits", run: () => run("panels") }, { id: "idlabels", label: "Label measured runs with IDs and lengths", run: () => run("idlabels") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
+    { id: "autotakeoff", label: "Auto takeoff: legend symbols, circuits, runs and specs", run: () => run("autotakeoff") }, { id: "resi", label: "Residential layout: rooms, devices, circuits, panel", run: () => run("resi") }, { id: "comm", label: "Commercial layout: rooms, devices, three-phase panels, transformers, one-line", run: () => run("comm") }, { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "roundsyms", label: "Count round symbols on this sheet (receptacles, J-boxes, rough-ins)", run: () => run("roundsyms") }, { id: "oneline", label: "Read the one-line: breakers, feeders and loads", run: () => run("oneline") }, { id: "panels", label: "Read panel schedules: breakers and circuits", run: () => run("panels") }, { id: "idlabels", label: "Label measured runs with IDs and lengths", run: () => run("idlabels") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
     { id: "cp", label: "Copy selected markups to other pages (same spot)", run: () => run("copy:pages") }, { id: "cmp", label: "Overlay sheets (compare revisions)", run: () => setRightTab("compare") },
     { id: "ext", label: "Extract pages to a new PDF", run: () => run("doc:extract") }, { id: "dpg", label: "Delete pages (new PDF)", run: () => run("doc:delete") }, { id: "rot", label: "Rotate pages (new PDF)", run: () => run("doc:rotate") },
     { id: "mrg", label: "Merge another PDF", run: () => run("doc:merge") }, { id: "hdr", label: "Add header / footer / page numbers", run: () => run("doc:stamp") },
@@ -1988,6 +2009,7 @@ export function App() {
       {field("Label", <input value={sel.label} onChange={(e) => patchSel({ label: e.target.value })} />)}
       {field("Layer", <select value={sel.layerId} onChange={(e) => patchSel({ layerId: e.target.value })}>{t.layers.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select>)}
       {field("Color", <input type="color" value={colorOf(sel)} onChange={(e) => patchSel({ color: e.target.value })} />)}
+      {sel.kind === "count" && sel.symbol?.std && field("Turn", <span style={{ display: "inline-flex", gap: 4 }}><button className="btn" title="[" onClick={() => turnMarks(-90)}>⟲ 90°</button><button className="btn" title="]" onClick={() => turnMarks(90)}>⟳ 90°</button></span>)}
       {field("Line", <input type="number" min={1} max={12} value={sel.lineWidth ?? 2} onChange={(e) => patchSel({ lineWidth: Number(e.target.value) })} />)}
       {["text", "callout", "note", "cloud", "typewriter", "stamp"].includes(sel.shape ?? "") && field("Text", <textarea rows={3} value={sel.text ?? ""} onChange={(e) => patchSel({ text: e.target.value })} />)}
       {sel.shape === "link" && field("Goes to", <input value={sel.text ?? ""} placeholder="page 5, or www.example.com" onChange={(e) => patchSel({ text: e.target.value })} />)}
@@ -2518,9 +2540,26 @@ export function App() {
     }
     return classifyStamps(stamps, rows, (b) => { const c = crops.get(b); return c ? { a: c.a, w: c.w, h: c.h } : { a: new Float32Array(0), w: 0, h: 0 }; });
   };
-  const resi = useResi({ t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, drawings: pageDrawings, legendCount, embedded: !!parentOrigin(window, window, document.referrer), askAI, learnLabels, printedScale, printedArea: printedAreaOnSheet, applyPrintedScale, projectName: fileName.replace(/\.pdf$/i, ""), drawnSymbols });
+  const resi = useResi({ open: rightTab === "resi", t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, drawings: pageDrawings, legendCount, embedded: !!parentOrigin(window, window, document.referrer), askAI, learnLabels, printedScale, printedArea: printedAreaOnSheet, applyPrintedScale, projectName: fileName.replace(/\.pdf$/i, ""), drawnSymbols });
 
-  const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Overlay sheets" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : rightTab === "resi" ? "Residential layout" : "Keyboard shortcuts";
+  /** Rooms on a commercial sheet: the plan area is drawn in color (colored equipment is not wall) and read by wall thickness. A sheet with no text is read by OCR first. */
+  const readCommercial = async (o: { ft: number; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus: (s: string) => void }) => {
+    const boxes = await pageBoxes(page), p = await doc!.getPage(page), base = p.getViewport({ scale: 1 });
+    const draw = async (b: { x0: number; y0: number; x1: number; y1: number }, s: number) => {
+      const c = document.createElement("canvas"); c.width = Math.ceil((b.x1 - b.x0) * s); c.height = Math.ceil((b.y1 - b.y0) * s);
+      const cx = c.getContext("2d")!; cx.fillStyle = "#fff"; cx.fillRect(0, 0, c.width, c.height);
+      await p.render({ canvasContext: cx, viewport: p.getViewport({ scale: s }), transform: [1, 0, 0, 1, -b.x0 * s, -b.y0 * s] }).promise; return { c, cx };
+    };
+    let words = boxes.map((b) => ({ str: b.str, x: b.x, y: b.y, w: b.w, h: b.h }));
+    if (words.length < 12) { o.onStatus("This sheet has no text to read, so I'm reading its picture. This can take a minute…"); const s = Math.min(150 / 72, 5000 / Math.max(base.width, base.height)), { c } = await draw({ x0: 0, y0: 0, x1: base.width, y1: base.height }, s); words = (await ocrCanvas(c)).map((w) => ({ str: w.text, x: w.x0 / s, y: w.y0 / s, w: (w.x1 - w.x0) / s, h: (w.y1 - w.y0) / s })); }
+    const b = o.area ?? commArea(words, o.ft, { w: base.width, h: base.height }), s = commScale(b, o.ft), { c, cx } = await draw(b, s), im = cx.getImageData(0, 0, c.width, c.height);
+    const near = words.filter((w) => w.x < b.x1 && w.x + w.w > b.x0 && w.y < b.y1 && w.y + w.h > b.y0), rects = near.map((w) => ({ x: (w.x - b.x0) * s, y: (w.y - b.y0) * s, w: w.w * s, h: w.h * s }));
+    o.onStatus("Finding walls and doors…"); await new Promise((r) => setTimeout(r, 30));
+    return readCommRooms(eraseBoxes({ w: im.width, h: im.height, data: im.data }, rects), near.map((w, i) => ({ str: w.str, x: rects[i].x + rects[i].w / 2, y: rects[i].y + rects[i].h / 2, w: rects[i].w, h: rects[i].h })), o.ft / s, { x: b.x0 * o.ft, y: b.y0 * o.ft });
+  };
+  const comm = useComm({ open: rightTab === "comm", t, apply, page, fpu, zoom, svgRef: svg, tool, say, projectName: fileName.replace(/\.pdf$/i, ""), readRooms: readCommercial, printedScale, applyPrintedScale });
+
+  const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Overlay sheets" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : rightTab === "resi" ? "Residential layout" : rightTab === "comm" ? "Commercial layout" : "Keyboard shortcuts";
 
   return (
     <div className="app" onDragOver={(e) => { if (e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); if (!dropOn) setDropOn(true); } }}
@@ -2666,7 +2705,7 @@ export function App() {
                     if (eraseRef.current) { eraseAt(resolve(e, true).p); return; }
                     if (marqRef.current) { const q = marqRef.current, p = resolve(e, true).p; if (!q.moved && Math.hypot(p.x - q.a.x, p.y - q.a.y) * zoom < 4) return; q.moved = true; q.b = p; setMarq({ a: q.a, b: p }); return; }
                     if (penRef.current) { const q = resolve(e, true).p, last = penRef.current[penRef.current.length - 1]; if (dist(q, last) > 2 / zoom) { penRef.current = [...penRef.current, q]; setDraft(penRef.current); } return; }
-                    const r = resolve(e); setCursor(r.p); setSnapHit(r.hit); capturePointer(e, "move"); }}
+                    const r = resolve(e), wallMark = tool === "count" && mountsOnWall(preset?.symbol?.std); setCursor(wallMark ? resolve(e, true).p : r.p); setSnapHit(wallMark ? null : r.hit); capturePointer(e, "move"); }}
                   onPointerDown={(e) => {
                     if (tool === "eraser" && e.button === 0 && !spaceDown) { eraseRef.current = new Set(); svg.current?.setPointerCapture(e.pointerId); eraseAt(resolve(e, true).p); return; }
                     if (tool === "select" && e.button === 0 && !spaceDown && e.target === svg.current) { const p = resolve(e, true).p; marqRef.current = { a: p, b: p, add: e.shiftKey || e.ctrlKey || e.metaKey, moved: false }; svg.current?.setPointerCapture(e.pointerId); return; }
@@ -2698,7 +2737,7 @@ export function App() {
                     }
                     if (m.kind === "count") {
                       const p = mp[0];
-                      return <g key={m.id} onPointerDown={down} onClick={stop} style={gs}>{m.symbol ? <SymbolMark symbol={m.symbol} cx={p.x} cy={p.y} color={c} selected={isSel} /> : <circle cx={p.x} cy={p.y} r={6} fill={c} stroke={isSel ? "#000" : "none"} strokeWidth={2} vectorEffect="non-scaling-stroke" />}
+                      return <g key={m.id} onPointerDown={down} onClick={stop} style={gs}>{m.symbol ? <SymbolMark symbol={m.symbol} cx={p.x} cy={p.y} color={c} selected={isSel} rot={drag.current?.rot && drag.current.ids[0] === m.id ? drag.current.rot.v : m.rot} /> : <circle cx={p.x} cy={p.y} r={6} fill={c} stroke={isSel ? "#000" : "none"} strokeWidth={2} vectorEffect="non-scaling-stroke" />}
                         {showNums && <text x={p.x + (m.symbol?.size ?? 12) / 2 + 1} y={p.y - (m.symbol?.size ?? 12) / 2} fontSize={textSize(zoom) * 0.85} fontWeight={700} fill={c} stroke="#fff" strokeWidth={2.5} paintOrder="stroke" fontFamily="Arial, sans-serif" pointerEvents="none">{countNo.get(m.id)}</text>}</g>;
                     }
                     const live = mp === m.pts ? m : { ...m, pts: mp };
@@ -2722,10 +2761,11 @@ export function App() {
                     return <g pointerEvents="none"><ShapeView kind={def.kind} shape={def.shape} pts={pv} color={col} lw={2} zoom={zoom} text={def.ask === "text" ? "…" : undefined} preview />
                       {lab && an && def.kind !== "volume" && <MeasureLabel text={lab} pt={an.pt} angle={an.angle} onLine={an.onLine} zoom={zoom} color={col} />}</g>;
                   })()}
-                  {tool === "count" && cursor && preset?.symbol && <g opacity={0.5}><SymbolMark symbol={preset.symbol} cx={cursor.x} cy={cursor.y} color={preset.color} /></g>}
+                  {tool === "count" && cursor && preset?.symbol && <g opacity={0.5}>{(() => { const w = wallSpot(preset.symbol.std, preset.symbol.size, cursor), q = w?.at ?? cursor; return <SymbolMark symbol={preset.symbol} cx={q.x} cy={q.y} color={preset.color} rot={w ? w.rot : markRot} />; })()}</g>}
                   {hits.find((h) => h.page === page)?.rects.map((r, i) => <rect key={"hl" + i} x={r.x} y={r.y} width={r.w} height={r.h} fill="#facc15" fillOpacity={0.45} stroke="#ca8a04" strokeWidth={1} vectorEffect="non-scaling-stroke" pointerEvents="none" />)}
                   {auto && auto.ms.map((m, i) => m.score >= auto.thr && <rect key={"am" + i} x={m.cx - m.w / 2} y={m.cy - m.h / 2} width={m.w} height={m.h} fill="#16a34a22" stroke={m.off ? "#dc2626" : "#16a34a"} strokeWidth={2} strokeDasharray={m.off ? "4 3" : undefined} vectorEffect="non-scaling-stroke" style={{ cursor: "pointer", pointerEvents: "all" }} onClick={(e) => { e.stopPropagation(); setAuto({ ...auto, ms: auto.ms.map((x, j) => (j === i ? { ...x, off: !x.off } : x)) }); }}><title>{`match ${Math.round(m.score * 100)}%. Click to ${m.off ? "include" : "exclude"}`}</title></rect>)}
                   {resi.overlay}
+                  {comm.overlay}
                   {marq && <rect x={Math.min(marq.a.x, marq.b.x)} y={Math.min(marq.a.y, marq.b.y)} width={Math.abs(marq.b.x - marq.a.x)} height={Math.abs(marq.b.y - marq.a.y)} fill="#2563eb18" stroke="#2563eb" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" pointerEvents="none" />}
                   {capRect && <rect x={Math.min(capRect.a.x, capRect.b.x)} y={Math.min(capRect.a.y, capRect.b.y)} width={Math.abs(capRect.b.x - capRect.a.x)} height={Math.abs(capRect.b.y - capRect.a.y)} fill="#2563eb22" stroke="#2563eb" strokeDasharray="4" vectorEffect="non-scaling-stroke" />}
                   {snapHit && (TOOL_BY_ID[tool] != null || tool === "calibrate" || liveMods) && (() => {
@@ -2754,6 +2794,7 @@ export function App() {
               {rightTab === "pipe" && pipePanel}
               {rightTab === "autotk" && autoTakeoffPanel}
               {rightTab === "resi" && resi.panel}
+              {rightTab === "comm" && comm.panel}
               {rightTab === "keys" && <table><tbody>{SHORTCUT_HELP.map(([k, d]) => <tr key={k}><td style={{ paddingRight: 10, whiteSpace: "nowrap", verticalAlign: "top" }}><b>{k}</b></td><td>{d}</td></tr>)}</tbody></table>}
             </div>
           </div>)}
@@ -2762,7 +2803,8 @@ export function App() {
           {rail("calc", "Measurements and scale", rightTab === "qty", () => toggle(rightTab, "qty", setRightTab))}
           {rail("space", "Spaces (per room totals)", rightTab === "spaces", () => toggle(rightTab, "spaces", setRightTab))}
           {rail("compare", "Compare revisions", rightTab === "compare", () => toggle(rightTab, "compare", setRightTab))}
-          {rail("space", "Residential layout (rooms, devices, circuits, panel)", rightTab === "resi", () => toggle(rightTab, "resi", setRightTab))}
+          {rail("house", "Residential layout (rooms, devices, circuits, panel)", rightTab === "resi", () => toggle(rightTab, "resi", setRightTab))}
+          {rail("building", "Commercial layout (rooms, devices, three-phase panels, transformers, one-line)", rightTab === "comm", () => toggle(rightTab, "comm", setRightTab))}
           {rail("pipe", "Pipe footage", rightTab === "pipe", () => toggle(rightTab, "pipe", setRightTab))}
           {rail("count", "Counts", rightTab === "counts", () => toggle(rightTab, "counts", setRightTab))}
           {rail("list", "Markups list", rightTab === "markups", () => toggle(rightTab, "markups", setRightTab))}
