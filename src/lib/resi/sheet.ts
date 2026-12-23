@@ -1,3 +1,4 @@
+import { shutDoors, type Door } from "./doors";
 import type { Raster } from "../rasterfill";
 import { eraseBoxes, type TextBit } from "./detect";
 import { planArea, roomsFromSheet } from "./grow";
@@ -51,6 +52,8 @@ export async function readSheet(o: {
   /** Room labels read off the whole page another way (OCR), in page units: asked for only when the page's own text names no rooms,
    *  as on a sheet whose notes are real text but whose room names are drawn as lines. Used to find the plan area. */
   locate?: () => Promise<PageText[]>;
+  /** Doors drawn on the page (findDoors): shut on the picture before the rooms are read. */
+  doors?: Door[];
 }): Promise<SheetRead | null> {
   const { ft } = o;
   const asText = (b: PageText) => ({ str: b.str, x: b.x + b.w / 2, y: b.y + b.h / 2, w: b.w, h: b.h });
@@ -67,7 +70,7 @@ export async function readSheet(o: {
     const rects: Rect[] = inside.map((b) => ({ x: (b.x - x0) * s, y: (b.y - y0) * s, w: b.w * s, h: b.h * s }));
     const texts: TextBit[] = inside.map((b) => ({ str: b.str, x: (b.x + b.w / 2 - x0) * s, y: (b.y + b.h / 2 - y0) * s, w: b.w * s, h: b.h * s }));
     if (o.extra) await o.extra(im, texts, rects, s);
-    const clean = eraseBoxes(im, rects);
+    const clean = eraseBoxes(im, rects); if (o.doors?.length) shutDoors(clean, o.doors, x0, y0, s, ft);
     const hints: TextBit[] = (o.hints ?? []).filter((b) => b.x + b.w > x0 && b.x < x1 && b.y + b.h > y0 && b.y < y1)
       .map((b) => ({ str: b.str, x: (b.x + b.w / 2 - x0) * s, y: (b.y + b.h / 2 - y0) * s, w: b.w * s, h: b.h * s }));
     const r = roomsFromSheet(clean, texts, ft / s, { origin: { x: x0 * ft, y: y0 * ft }, prefs: o.prefs, hints, paperPx: 72 * s, anchor: o.anchor ? (c, hw, hh, push) => { const t = o.anchor!({ x: c.x / s + x0, y: c.y / s + y0 }, hw / s, hh / s, push / s); return t ? { x: (t.x - x0) * s, y: (t.y - y0) * s } : null; } : undefined });

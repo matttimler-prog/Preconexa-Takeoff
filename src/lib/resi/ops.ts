@@ -251,7 +251,7 @@ export function applyOps(start: Layout, ops: Op[]): ApplyResult {
       }
       case "wireArea": {
         // Devices picked by an area: one circuit per kind of load (receptacles, lighting, each dedicated load), cable running nearest to nearest from the panel.
-        const picked = [...new Set(o.deviceIds)].map(dev).filter((d): d is Device => !!d && d.kind !== "panel");
+        const picked = [...new Set(o.deviceIds)].map(dev).filter((d): d is Device => !!d && categoryOf(d, l.rooms, l.assumptions) !== null); // TV, data and thermostats have no branch circuit
         if (!picked.length) { fail("no devices to wire."); break; }
         const groups = new Map<string, { cat: ReturnType<typeof categoryOf>; ids: string[] }>();
         for (const d of picked) { const cat = categoryOf(d, l.rooms, l.assumptions); const key = !cat ? "other" : cat.kind === "dedicated" ? `ded:${d.id}` : `${cat.kind}:${cat.volts}`; const g = groups.get(key) ?? { cat, ids: [] }; g.ids.push(d.id); groups.set(key, g); }

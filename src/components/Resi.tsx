@@ -24,7 +24,7 @@ import { defaultEstSettings, estimateCsv, quickEstimate, type EstSettings } from
 import { DEVICE_LABEL, layoutOutputs, outputsCsv } from "../lib/resi/output";
 import { applyToTakeoff, isResi } from "../lib/resi/takeoffmap";
 import { buildMessages, parseReply, previewOps, type AiMessage, type Preview } from "../lib/resi/aiops";
-import { area } from "../lib/resi/geom";
+import { area, pointInPoly } from "../lib/resi/geom";
 import { panelOf } from "../lib/resi/circuits";
 import { unitLayouts } from "../lib/resi/units";
 import { canonicalScale } from "../lib/scaledetect";
@@ -304,9 +304,10 @@ export function useResi(a: ResiArgs) {
       const ids = layout.devices.filter((d) => d.kind !== "panel" && d.at.x >= x0 && d.at.x <= x1 && d.at.y >= y0 && d.at.y <= y1).map((d) => d.id);
       setMode({ k: "wirearea" });
       if (!ids.length) { say("No devices in that area. Click the first corner of another."); return; }
-      const before = layout.circuits.length;
+      const had = new Set(layout.circuits.map((c) => c.id));
       const nl = run([{ op: "wireArea", deviceIds: ids }]);
-      say(`Wired ${ids.length} devices in that area into ${nl ? Math.max(1, nl.circuits.length - before) : 1} circuit${(nl?.circuits.length ?? 0) - before > 1 ? "s" : ""}, one per kind of load, each running nearest to nearest. Select another area, or press Done.`); return;
+      const fresh = nl ? nl.circuits.filter((c) => !had.has(c.id)) : [], wired = fresh.reduce((t, c) => t + c.deviceIds.length, 0);
+      say(fresh.length ? `Wired ${wired} devices in that area into ${fresh.length} circuit${fresh.length > 1 ? "s" : ""}, one per kind of load, each running nearest to nearest. Select another area, or press Done.` : "Nothing in that area needs a branch circuit. Select another area, or press Done."); return;
     }
     if (mode.k === "room") { void addRoomAt(ft); return; }
     if (mode.k === "trace") {
@@ -356,7 +357,9 @@ export function useResi(a: ResiArgs) {
     return (
       <g>
         {layers.rooms && layout.rooms.map((rm) => {
-          const poly = vdrag?.id === rm.id ? rm.poly.map((p, i) => (i === vdrag.i ? vdrag.at : p)) : rm.poly, c = centroidOf(poly), col = roomColor(layout.rooms, rm.id), on = rm.id === selRoom;
+          const poly = vdrag?.id === rm.id ? rm.poly.map((p, i) => (i === vdrag.i ? vdrag.at : p)) : rm.poly, c0 = centroidOf(poly), col = roomColor(layout.rooms, rm.id), on = rm.id === selRoom;
+          // a little below the middle, clear of the plan's own room name and the ceiling light
+          const ys = poly.map((p) => p.y), low = { x: c0.x, y: c0.y + Math.min(2.5, (Math.max(...ys) - Math.min(...ys)) * 0.2) }, c = pointInPoly(low, poly) ? low : c0;
           return (<g key={rm.id}>
             <polygon pointerEvents="none" points={poly.map(pt).join(" ")} fill={col} fillOpacity={on ? 0.42 : 0.24} stroke={col} strokeWidth={(on ? 2.4 : 1.4) / zoom} strokeDasharray={rm.confirmed ? undefined : `${5 / zoom} ${3 / zoom}`} />
             <text x={c.x * k} y={c.y * k} fontSize={fs * 1.3} textAnchor="middle" fill="#111827" fontWeight={on ? 700 : 600} style={{ paintOrder: "stroke", cursor: mode.k === "none" ? "pointer" : "default" }} stroke="#fff" strokeWidth={2.4 / zoom} pointerEvents={mode.k === "none" && a.tool === "select" ? "all" : "none"} onClick={(e) => { e.stopPropagation(); setSelRoom(rm.id); }}>{rm.confirmed ? "✓ " : ""}{rm.name}</text>

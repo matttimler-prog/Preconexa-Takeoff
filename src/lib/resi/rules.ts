@@ -246,7 +246,8 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
       case "kitchen": {
         let counters = r.counters;
         if (!counters?.length) {
-          const e = longestEdge(r); counters = [{ edge: e, from: 0, to: edgeLen(r, e) }]; asm.kitchenCountersAssumed = true;
+          // the wall with the most unbroken run: cabinets do not stand in a wide opening to the next room
+          const clear = (q: number) => Math.max(0, ...wallRuns(r, q).map(([x, y]) => y - x)), e = r.poly.reduce((b, _, q) => (clear(q) > clear(b) + 0.3 ? q : b), 0); counters = [{ edge: e, from: 0, to: edgeLen(r, e) }]; asm.kitchenCountersAssumed = true;
           c.questions.push({ id: `${r.id}-counters`, text: `Where are the countertops in ${r.name}? I assumed the longest wall. Mark counter runs to replace this guess.`, assumptionKey: "counters" });
         }
         for (const k of counters) {
@@ -490,8 +491,14 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
   // Panel
   const panelRoom = rooms.find((r) => r.id === asm.panelRoomId) ?? rooms.find((r) => r.type === "utility") ?? rooms.find((r) => r.type === "garage") ?? rooms.find((r) => r.type === "basement");
   if (panelRoom) {
-    const e = longestEdge(panelRoom);
-    add(c, panelRoom, "panel", inset(panelRoom, edgePoint(panelRoom, e, edgeLen(panelRoom, e) * 0.2), 0.3), "Main panel: 30 in wide by 36 in deep clear, 6.5 ft high, not in a bathroom or clothes closet.", "110.26, 240.24(D)(E)", { assumed: !asm.panelRoomId, label: "Panel" });
+    // on the longest wall that has room for it: the 30 in working space clear of every door and opening
+    const half = 1.75, byLen = panelRoom.poly.map((_, q) => q).sort((x, y) => edgeLen(panelRoom, y) - edgeLen(panelRoom, x));
+    let e = longestEdge(panelRoom), at = edgeLen(panelRoom, e) * 0.2;
+    for (const q of byLen) {
+      const want = edgeLen(panelRoom, q) * 0.2, fits = wallRuns(panelRoom, q).filter(([x, y]) => y - x >= 2 * half).map(([x, y]) => Math.max(x + half, Math.min(y - half, want))).sort((x, y) => Math.abs(x - want) - Math.abs(y - want));
+      if (fits.length) { e = q; at = fits[0]; break; }
+    }
+    add(c, panelRoom, "panel", inset(panelRoom, edgePoint(panelRoom, e, at), 0.3), "Main panel: 30 in wide by 36 in deep clear, 6.5 ft high, not in a bathroom or clothes closet.", "110.26, 240.24(D)(E)", { assumed: !asm.panelRoomId, label: "Panel" });
   } else c.questions.push({ id: "panel", text: "Where should the panel go? No utility room, garage or basement was found.", assumptionKey: "panelRoomId" });
 
   if (asm.hvac.condenser && (ext[1] ?? ext[0])) { const x = ext[1] ?? ext[0]; add(c, x.room, "disconnect", lerp(x.at, centroid(x.room.poly), -0.25), "A/C condenser disconnect within sight of the unit (assumed outdoor at the rear).", "440.14, 210.63", { assumed: true, label: "A/C disc." }); }

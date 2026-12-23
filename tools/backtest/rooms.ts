@@ -13,6 +13,8 @@ import { roomLabelWords, nameLoneNumbers } from "../../src/lib/resi/ocrlabels";
 import { roomSeeds } from "../../src/lib/resi/grow";
 import type { TextBit } from "../../src/lib/resi/detect";
 import { readSheet, type Box, type Rect } from "../../src/lib/resi/sheet";
+import { extractGeometry } from "../../src/lib/pdfgeom";
+import { fillSwings, findDoors, tidyWalls, toFeet } from "../../src/lib/resi/doors";
 import { area } from "../../src/lib/resi/geom";
 import type { Room } from "../../src/lib/resi/types";
 import { looksLikeHouse, scoreRooms, type Truth } from "./roomscore";
@@ -46,7 +48,9 @@ export async function readPage(pdfPath: string, pg: number) {
     const [f, dpi = "200"] = process.env.BT_OCR.split("@"); const words: OcrWord[] = JSON.parse(readFileSync(f, "utf8")); ocrScale = +dpi / 72;
     if (!boxes.length) boxes = wordsToBoxes(words, ocrScale); else drawn = roomLabelWords(words);
   }
-  return { boxes, side, width: vp.width, height: vp.height, pages: doc.numPages, drawn, ocrScale };
+  let geo: { arcs: any[]; segs: any[] } = { arcs: [], segs: [] };
+  if (!process.env.BT_NODOORS) try { geo = extractGeometry((await p.getOperatorList({ annotationMode: 0 })) as any, pdfjs.OPS as any, vp.transform as any) as any; } catch { /* no vector lines */ }
+  return { geo, boxes, side, width: vp.width, height: vp.height, pages: doc.numPages, drawn, ocrScale };
 }
 
 /** Render part of a page (page units at scale 1) at `s` pixels per page unit to an RGBA raster with poppler. */
@@ -62,8 +66,9 @@ export function renderCrop(pdfPath: string, pg: number, box: { x0: number; y0: n
 }
 
 export async function detect(pdfPath: string, pg: number, feetPerPaperInch: number, forcedArea?: Box) {
-  const { boxes, side, width, height, drawn, ocrScale } = await readPage(pdfPath, pg);
+  const { geo, boxes, side, width, height, drawn, ocrScale } = await readPage(pdfPath, pg);
   const ft = feetPerPaperInch / 72; // feet per page unit
+  const doors = findDoors(geo.arcs, geo.segs, ft); console.log(`  ${doors.length} drawn doors at ${feetPerPaperInch} ft/in`);
   const k = ocrScale, inPage = drawn.map((w) => ({ str: w.text.trim(), x: w.x0 / k, y: w.y0 / k, w: (w.x1 - w.x0) / k, h: (w.y1 - w.y0) / k }));
   // as the app's extra step: drawn labels added where the page's own text named too few rooms, never over real text
   const extra = drawn.length ? async (_im: unknown, texts: TextBit[], rects: Rect[], s: number) => {
@@ -75,10 +80,10 @@ export async function detect(pdfPath: string, pg: number, feetPerPaperInch: numb
     nameLoneNumbers(texts);
   } : undefined;
   let area0 = { x0: 0, y0: 0, x1: 0, y1: 0 };
-  const r = await readSheet({ boxes, hints: side, page: { w: width, h: height }, ft, area: forcedArea, locate: drawn.length ? async () => inPage : undefined, extra,
+  const r = await readSheet({ boxes, hints: side, page: { w: width, h: height }, ft, area: forcedArea, locate: drawn.length ? async () => inPage : undefined, extra, doors,
     render: async (b, s) => { area0 = b; return renderCrop(pdfPath, pg, b, s); } });
   if (!r) return { rooms: [] as Room[], area: null, s: 0, labels: 0, ft, tries: 0 };
-  return { rooms: r.rooms, area: r.area, s: r.s, labels: r.labelled, im: r.im, texts: r.texts, ft, tries: r.tries };
+  return { rooms: doors.length ? tidyWalls(fillSwings(r.rooms, doors.map((d) => toFeet(d, ft)))) : r.rooms, area: r.area, s: r.s, labels: r.labelled, im: r.im, texts: r.texts, ft, tries: r.tries };
 }
 
 async function main() {

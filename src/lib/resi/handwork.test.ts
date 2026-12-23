@@ -162,3 +162,38 @@ describe("wire an area and auto-wire placed devices", () => {
     expect(applyOps(l, [{ op: "autoWirePlaced" }]).errors.length).toBe(1);
   });
 });
+
+describe("door swings", () => {
+  it("gives a room back the floor under a drawn door swing", async () => {
+    const { fillSwings } = await import("./doors");
+    // a 12 x 10 room whose lower-left corner is bitten off by a 3 ft door in the bottom wall, hinged at the corner
+    const poly = [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 10 }, { x: 3.1, y: 10 }, { x: 2.6, y: 8 }, { x: 0, y: 6.9 }];
+    const r: Room = { id: "a", name: "A", type: "bedroom", poly, openings: [{ edge: 1, offset: 3, width: 3, kind: "exterior" }] };
+    const [f] = fillSwings([r], [{ x: 1.5, y: 10, w: 3, ux: 1, uy: 0, sx: 0, sy: -1 }]);
+    expect(f.poly.length).toBe(4); expect(f.poly.some((p) => Math.abs(p.x) < 0.01 && Math.abs(p.y - 10) < 0.01)).toBe(true);
+    const o = f.openings[0], a = f.poly[o.edge], b = f.poly[(o.edge + 1) % 4]; expect([a.x, b.x]).toEqual([12, 12]);
+  });
+  it("does not wire a TV outlet onto a power circuit", () => {
+    const r0 = applyOps(layout(), [{ op: "addDevice", kind: "tv", at: { x: 5, y: 5 } }]), tv = r0.layout.devices.find((d) => d.kind === "tv" && d.id.startsWith("m-"))!, rec = r0.layout.devices.find((d) => d.kind === "receptacle")!;
+    const r = applyOps(r0.layout, [{ op: "wireArea", deviceIds: [tv.id, rec.id] }]); expect(r.layout.circuits.some((c) => c.deviceIds.includes(tv.id))).toBe(false);
+  });
+});
+
+describe("drawn doors", () => {
+  it("reads one door from a swing that also has its threshold drawn", async () => {
+    const { findDoors } = await import("./doors");
+    // hinge (100,100), 3 ft = 54 units, shut along x, open leaf up; a wall runs along y = 100 on both sides
+    const arc: [number, number, number, number][] = [[154, 100, 100, 46]], segs: [number, number, number, number][] = [[100, 100, 100, 46], [100, 100, 154, 100], [0, 100, 100, 100], [154, 100, 300, 100]];
+    const d = findDoors(arc, segs, 1 / 18); expect(d.length).toBe(1); expect([Math.round(d[0].x), Math.round(d[0].y), Math.abs(Math.round(d[0].ux))]).toEqual([127, 100, 1]);
+  });
+  it("takes a small notch out of a wall and keeps the opening on it", async () => {
+    const { tidyWalls } = await import("./doors");
+    const r: Room = { id: "a", name: "A", type: "bedroom", poly: [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 10 }, { x: 6, y: 10 }, { x: 5.9, y: 9.9 }, { x: 0, y: 9.9 }], openings: [{ edge: 0, offset: 4, width: 3, kind: "window" as never }] };
+    const [t] = tidyWalls([r]); expect(t.poly.length).toBe(4); expect(t.openings.length).toBe(1);
+  });
+  it("keeps the panel out of a doorway", async () => {
+    const { generate } = await import("./rules"); const base = layout();
+    const g: Room = { id: "g", name: "Garage", type: "garage", poly: [{ x: 0, y: 0 }, { x: 22, y: 0 }, { x: 22, y: 21 }, { x: 0, y: 21 }], openings: [{ edge: 0, offset: 3, width: 3, kind: "door" }] };
+    const p = generate([g], base.assumptions).devices.find((d) => d.kind === "panel")!; expect(p.at.y > 1 || p.at.x < 3 - 1.2 || p.at.x > 6 + 1.2).toBe(true);
+  });
+});

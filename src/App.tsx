@@ -12,7 +12,7 @@ import { commArea, commScale } from "./lib/comm/sheet";
 import { mountsOnWall, turn, wallPlace } from "./lib/markwall";
 import { classify, eraseBoxes } from "./lib/resi/detect";
 import { roomSeeds, roomsFromSheet } from "./lib/resi/grow";
-import { applyDoors, findDoors, toFeet } from "./lib/resi/doors";
+import { applyDoors, fillSwings, findDoors, tidyWalls, toFeet, type Door } from "./lib/resi/doors";
 import { findLeaders, tipFor } from "./lib/resi/leaders";
 import { nameLoneNumbers, roomLabelWords } from "./lib/resi/ocrlabels";
 import { readSheet } from "./lib/resi/sheet";
@@ -2377,7 +2377,7 @@ export function App() {
       const g = extractGeometry((await p.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, vt);
       const doors = findDoors(g.arcs, g.segs, ft).map((d) => toFeet(d, ft));
       if (!doors.length) return rooms;
-      const out = applyDoors(rooms, doors);
+      const out = applyDoors(tidyWalls(fillSwings(rooms, doors)), doors);
       say?.(`Read ${doors.length} doors from the drawn door swings.`);
       return out;
     } catch { return rooms; }
@@ -2479,13 +2479,15 @@ export function App() {
     } : undefined;
     // leader arrows from the sheet's drawn lines: a room name set outside its room points at it
     let anchor: ((c: { x: number; y: number }, hw: number, hh: number, push: number) => { x: number; y: number } | null) | undefined;
+    let doors: Door[] = [];
     try {
       const vt = p.getViewport({ scale: 1 }).transform as unknown as number[];
       const g = extractGeometry((await p.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE })) as unknown as OpList, pdfjs.OPS as unknown as OpsTable, vt);
+      doors = findDoors(g.arcs, g.segs, ft);
       const leaders = findLeaders(g.segs, 10, 160, 14, g.arcs);
       if (leaders.length) anchor = (c, hw, hh, push) => tipFor(leaders, c, hw, hh, push);
     } catch { /* no vector lines to read: names stay where they are */ }
-    const read = await readSheet({ boxes, hints: sideCache.current.get(page), page: { w: base.width, h: base.height }, ft, area: o?.area, prefs: loadPrefs(), render, extra, locate, anchor });
+    const read = await readSheet({ boxes, hints: sideCache.current.get(page), page: { w: base.width, h: base.height }, ft, area: o?.area, prefs: loadPrefs(), render, extra, locate, anchor, doors });
     if (read) {
       if (read.tries > 1) o?.onStatus?.("A room label sat near the edge of the plan area, so I widened the area and read it again.");
       lastSheet.current = { im: { w: read.im.w, h: read.im.h, data: new Uint8ClampedArray(read.im.data) }, texts: read.texts.map((t) => ({ str: t.str, x: t.x, y: t.y, w: t.w ?? 0, h: t.h ?? 0 })), s: read.s, x0: read.area.x0, y0: read.area.y0, ft };
