@@ -121,7 +121,7 @@ describe("directory pdf", () => {
   it("makes a readable PDF with the letterhead and every circuit", async () => {
     const l = layout();
     const s = buildSchedule(l, loadCalc(l).panelSpaces);
-    const bytes = await directoryPdf(s, { letterhead: { ...emptyLetterhead(), company: "Zepnick Electric", address: "1 Main St\nGreen Bay, WI", phone: "555-0100", license: "E-123" }, project: "Test house", circuits: l.circuits });
+    const bytes = await directoryPdf(s, { letterhead: { ...emptyLetterhead(), company: "Your Company Electric", address: "1 Main St\nGreen Bay, WI", phone: "555-0100", license: "E-123" }, project: "Test house", circuits: l.circuits });
     expect(String.fromCharCode(...bytes.slice(0, 5))).toBe("%PDF-");
     const { PDFDocument } = await import("pdf-lib");
     const d = await PDFDocument.load(bytes); expect(d.getPageCount()).toBeGreaterThanOrEqual(1);

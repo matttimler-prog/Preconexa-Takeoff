@@ -715,7 +715,7 @@ export function useResi(a: ResiArgs) {
   const letterheadEditor = (
     <details open={lhOpen} onToggle={(e) => setLhOpen((e.currentTarget as HTMLDetailsElement).open)} style={{ border: "1px solid var(--line)", borderRadius: 4, padding: "4px 8px", margin: "0 0 8px" }}>
       <summary style={{ cursor: "pointer" }}><b>Company letterhead</b> <span className="muted">for the directory PDF{lh.company ? ` · ${lh.company}` : ""}</span></summary>
-      {lhField("company", "Company", "Zepnick Electric")}
+      {lhField("company", "Company", "Your Company Electric")}
       {lhField("tagline", "Tagline", "Licensed and insured")}
       <div className="field"><label>Address</label><textarea rows={2} value={lh.address} placeholder={"123 Main St\nGreen Bay, WI 54301"} onChange={(e) => setLh({ ...lh, address: e.target.value })} /></div>
       {lhField("phone", "Phone", "(555) 555-0123")}
