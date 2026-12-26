@@ -17,7 +17,7 @@ export const RULES_SUMMARY = [
   "Receptacles: wall spaces get one so no point is more than 6 ft from one (210.52(A)); kitchen counters every 4 ft, GFCI (210.52(C), 210.8); bath within 3 ft of the basin (210.52(D)); laundry 20 A (210.52(F)); garage one per bay (210.52(G)); outdoor front and rear (210.52(E)); halls of 10 ft or more (210.52(H)); foyers over 60 sq ft (210.52(I)).",
   "Lighting: a switched lighting outlet in every room, in halls and at exterior doors (210.70); 3-way switches where a room has two doors.",
   "Circuits: two 20 A small-appliance circuits (210.11(C)(1)), one 20 A laundry (210.11(C)(2)), one 20 A per bath, one 20 A garage, dedicated circuits for range, dryer, water heater, dishwasher, disposal, microwave, refrigerator, furnace, A/C and EV.",
-  "Service: optional method for dwellings, 3 VA per sq ft plus 3000 VA small appliance plus 1500 VA laundry plus appliances, first 10 kVA at 100 percent and the rest at 40 percent (220.82).",
+  "Service: optional method for dwellings, 3 VA per sq ft plus 3000 VA small appliance plus 1500 VA laundry plus appliances, first 10 kVA at 100 percent and the rest at 40 percent, then the larger of cooling at 100 percent or electric heat at 65 percent added on top without the 40 percent (220.82).",
 ].join(" ");
 
 export const SYSTEM_PROMPT = `You help a licensed electrical contractor edit a residential electrical layout. You do not draw anything. You answer in JSON only:

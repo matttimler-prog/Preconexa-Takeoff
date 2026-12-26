@@ -93,7 +93,7 @@ describe("load calc", () => {
     expect(c.areaSf).toBe(Math.round(living));
     const expected = living * 3 + 3000 + 1500 + 12000 + 5000 + 4500 + 1200 + 900 + 1500 + 600 /* furnace fan */ + 4800 /* A/C */;
     expect(c.subtotalVA).toBe(Math.round(expected));
-    expect(c.demandVA).toBe(Math.round(10000 + (expected - 10000) * 0.4));
+    expect(c.demandVA).toBe(Math.round(10000 + (expected - 4800 - 10000) * 0.4 + 4800)); // cooling is added after the 40% step (220.82(C))
     expect(c.demandAmps).toBeCloseTo(c.demandVA / 240, 1);
     expect([100, 125, 150, 200, 225, 300, 400]).toContain(c.serviceAmps);
     expect(c.serviceAmps).toBeGreaterThanOrEqual(c.demandAmps);
@@ -112,6 +112,7 @@ describe("load calc", () => {
     const a = defaultAssumptions(); a.hvac.heatPumpOrElectricHeat = true; a.loads.heatKw = 15;
     const c = loadCalc(newLayout(rooms(), a));
     expect(c.hvacVA).toBe(15000 * 0.65);
+    const general = c.subtotalVA - c.hvacVA; expect(c.demandVA).toBe(Math.round(10000 + (general - 10000) * 0.4 + 15000 * 0.65));
   });
   it("counts spaces and picks a panel with 25 percent spare", () => {
     const lay = L(), c = loadCalc(lay);

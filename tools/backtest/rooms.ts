@@ -23,7 +23,7 @@ const args = process.argv.slice(2).filter((a) => a !== "--");
 const flag = (k: string) => { const i = args.indexOf(k); if (i < 0) return undefined; const v = args[i + 1]; args.splice(i, 2); return v; };
 const pngOut = flag("--png"), jsonOut = flag("--json"), truthFile = flag("--truth"), areaArg = flag("--area");
 const [file, pageArg, scaleArg = "auto"] = args;
-if (!file || !pageArg) { console.error("usage: rooms.ts <plan.pdf> <page> [feetPerPaperInch|auto]"); process.exit(2); }
+if (!process.env.BT_LIB && (!file || !pageArg)) { console.error("usage: rooms.ts <plan.pdf> <page> [feetPerPaperInch|auto]"); process.exit(2); }
 const pageNo = +pageArg;
 
 function readPgm(buf: Buffer): { w: number; h: number; gray: Uint8Array } {
@@ -80,7 +80,7 @@ export async function detect(pdfPath: string, pg: number, feetPerPaperInch: numb
     nameLoneNumbers(texts);
   } : undefined;
   let area0 = { x0: 0, y0: 0, x1: 0, y1: 0 };
-  const r = await readSheet({ boxes, hints: side, page: { w: width, h: height }, ft, area: forcedArea, locate: drawn.length ? async () => inPage : undefined, extra, doors,
+  const r = await readSheet({ boxes, hints: side, page: { w: width, h: height }, ft, area: forcedArea, locate: drawn.length ? async () => inPage : undefined, extra, doors, noBands: !!process.env.BT_NOBANDS,
     render: async (b, s) => { area0 = b; return renderCrop(pdfPath, pg, b, s); } });
   if (!r) return { rooms: [] as Room[], area: null, s: 0, labels: 0, ft, tries: 0 };
   return { rooms: doors.length ? tidyWalls(fillSwings(r.rooms, doors.map((d) => toFeet(d, ft)))) : r.rooms, area: r.area, s: r.s, labels: r.labelled, im: r.im, texts: r.texts, ft, tries: r.tries };

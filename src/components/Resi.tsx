@@ -641,8 +641,9 @@ export function useResi(a: ResiArgs) {
       <table className="qty"><tbody>
         {lc.lines.map((x) => <tr key={x.label} title={`${x.note} (${x.cite})`}><td>{x.label}</td><td style={{ textAlign: "right" }}>{x.va.toLocaleString()} VA</td></tr>)}
         <tr><td><b>Total connected</b></td><td style={{ textAlign: "right" }}><b>{lc.subtotalVA.toLocaleString()} VA</b></td></tr>
-        <tr><td>First 10 kVA at 100%</td><td style={{ textAlign: "right" }}>{lc.first10kVA.toLocaleString()}</td></tr>
+        <tr><td>First 10 kVA of general loads at 100%</td><td style={{ textAlign: "right" }}>{lc.first10kVA.toLocaleString()}</td></tr>
         <tr><td>Remainder at 40%</td><td style={{ textAlign: "right" }}>{Math.round(lc.remainderVA).toLocaleString()}</td></tr>
+        {lc.hvacVA > 0 && <tr><td>Heating or cooling, added in full</td><td style={{ textAlign: "right" }}>{Math.round(lc.hvacVA).toLocaleString()}</td></tr>}
         <tr><td><b>Demand</b></td><td style={{ textAlign: "right" }}><b>{lc.demandVA.toLocaleString()} VA = {lc.demandAmps} A</b></td></tr>
         <tr><td><b>Service size</b></td><td style={{ textAlign: "right" }}><b>{lc.serviceAmps} A</b></td></tr>
         <tr><td>Panel spaces</td><td style={{ textAlign: "right" }}>{lc.spacesUsed} used of {lc.panelSpaces}</td></tr>
@@ -822,7 +823,7 @@ export function useResi(a: ResiArgs) {
   const setupTab = !layout || !A ? <p className="muted">Find rooms first.</p> : (
     <div>
       <p className="muted">Every setting is an assumption. Change one and the layout, circuits, load and quantities update.</p>
-      {sel("edition", "NEC edition", A.edition, ["2023", "2020", "2017"])}
+      <p className="muted">Rules follow the 2023 NEC. If your area is on another edition, check the differences yourself.</p>
       {sel("range", "Range", A.range, ["electric", "gas", "none"])}{sel("dryer", "Dryer", A.dryer, ["electric", "gas", "none"])}{sel("waterHeater", "Water heater", A.waterHeater, ["electric", "gas", "heat-pump"])}
       {sel("generalAmps", "General circuits", String(A.generalAmps), ["15", "20"])}{sel("wire", "Cable", A.wire, ["nm", "mc"])}
       <div className="field"><label>Panel in</label><select value={A.panelRoomId ?? ""} onChange={(e) => setSet("panelRoomId", e.target.value)}><option value="">(automatic)</option>{layout.rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></div>

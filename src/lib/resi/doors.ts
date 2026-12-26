@@ -15,20 +15,20 @@ export function findDoors(arcs: Seg[], segs: Seg[], ft: number): Door[] {
   // 1. join arc pieces that meet end to end into chains
   const used = new Array(arcs.length).fill(false), chains: { s: Pt; e: Pt }[] = [];
   const near = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y) <= tol;
+  // curved lettering makes tens of thousands of arcs: look only at the ones that end close by
+  const ac = 8, ends = new Map<number, number[]>(), ek = (x: number, y: number) => Math.floor(x / ac) * 100003 + Math.floor(y / ac);
+  arcs.forEach((a, i) => { for (const k of new Set([ek(a[0], a[1]), ek(a[2], a[3])])) (ends.get(k) ?? ends.set(k, []).get(k)!).push(i); });
+  const joinAt = (p: Pt): Pt | null => {
+    for (let gx = Math.floor((p.x - tol) / ac); gx <= Math.floor((p.x + tol) / ac); gx++) for (let gy = Math.floor((p.y - tol) / ac); gy <= Math.floor((p.y + tol) / ac); gy++) for (const j of ends.get(gx * 100003 + gy) ?? []) {
+      if (used[j]) continue; const a: Pt = { x: arcs[j][0], y: arcs[j][1] }, b: Pt = { x: arcs[j][2], y: arcs[j][3] };
+      if (near(p, a)) { used[j] = true; return b; } if (near(p, b)) { used[j] = true; return a; }
+    }
+    return null;
+  };
   for (let i = 0; i < arcs.length; i++) {
     if (used[i]) continue; used[i] = true;
-    let s: Pt = { x: arcs[i][0], y: arcs[i][1] }, e: Pt = { x: arcs[i][2], y: arcs[i][3] }, grew = true, n = 1;
-    while (grew && n < 60) {
-      grew = false;
-      for (let j = 0; j < arcs.length; j++) {
-        if (used[j]) continue;
-        const a: Pt = { x: arcs[j][0], y: arcs[j][1] }, b: Pt = { x: arcs[j][2], y: arcs[j][3] };
-        if (near(e, a)) { e = b; used[j] = true; grew = true; n++; }
-        else if (near(e, b)) { e = a; used[j] = true; grew = true; n++; }
-        else if (near(s, b)) { s = a; used[j] = true; grew = true; n++; }
-        else if (near(s, a)) { s = b; used[j] = true; grew = true; n++; }
-      }
-    }
+    let s: Pt = { x: arcs[i][0], y: arcs[i][1] }, e: Pt = { x: arcs[i][2], y: arcs[i][3] };
+    for (let n = 1; n < 60; n++) { const q = joinAt(e); if (q) { e = q; continue; } const z = joinAt(s); if (z) { s = z; continue; } break; }
     chains.push({ s, e });
   }
   // 2. the straight lines, by where they start and end

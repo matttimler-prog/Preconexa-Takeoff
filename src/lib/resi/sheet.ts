@@ -1,5 +1,6 @@
 import { shutDoors, type Door } from "./doors";
 import type { Raster } from "../rasterfill";
+import { readBands } from "./bands";
 import { eraseBoxes, type TextBit } from "./detect";
 import { planArea, roomsFromSheet } from "./grow";
 import { area as polyArea } from "./geom";
@@ -54,6 +55,8 @@ export async function readSheet(o: {
   locate?: () => Promise<PageText[]>;
   /** Doors drawn on the page (findDoors): shut on the picture before the rooms are read. */
   doors?: Door[];
+  /** Skip the solid-wall reader (back-tests). */
+  noBands?: boolean;
 }): Promise<SheetRead | null> {
   const { ft } = o;
   const asText = (b: PageText) => ({ str: b.str, x: b.x + b.w / 2, y: b.y + b.h / 2, w: b.w, h: b.h });
@@ -70,6 +73,11 @@ export async function readSheet(o: {
     const rects: Rect[] = inside.map((b) => ({ x: (b.x - x0) * s, y: (b.y - y0) * s, w: b.w * s, h: b.h * s }));
     const texts: TextBit[] = inside.map((b) => ({ str: b.str, x: (b.x + b.w / 2 - x0) * s, y: (b.y + b.h / 2 - y0) * s, w: b.w * s, h: b.h * s }));
     if (o.extra) await o.extra(im, texts, rects, s);
+    // walls drawn as solid bands: read them straight off the picture, lettering and all. Quicker and squarer than growing from the labels.
+    if (!o.noBands) {
+      const shut = { w: im.w, h: im.h, data: new Uint8ClampedArray(im.data) }; if (o.doors?.length) shutDoors(shut, o.doors, x0, y0, s, ft);
+      const b = readBands(shut, texts, ft / s, { origin: { x: x0 * ft, y: y0 * ft }, prefs: o.prefs, doors: o.doors?.map((d) => ({ x: d.x * ft, y: d.y * ft })) }); if (b) return { rooms: b.rooms, labelled: b.labelled, area: box, s, im, texts, tries: t };
+    }
     const clean = eraseBoxes(im, rects); if (o.doors?.length) shutDoors(clean, o.doors, x0, y0, s, ft);
     const hints: TextBit[] = (o.hints ?? []).filter((b) => b.x + b.w > x0 && b.x < x1 && b.y + b.h > y0 && b.y < y1)
       .map((b) => ({ str: b.str, x: (b.x + b.w / 2 - x0) * s, y: (b.y + b.h / 2 - y0) * s, w: b.w * s, h: b.h * s }));

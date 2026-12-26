@@ -51,9 +51,11 @@ export function loadCalc(l: Pick<Layout, "rooms" | "assumptions" | "circuits" | 
   if (a.ev) { evVA = Math.max(7200, 0.8 * a.evAmps * 240); add("EV charger", evVA, "Larger of 7200 VA or nameplate (80% of the breaker size assumed).", "220.57"); }
 
   const subtotalVA = lines.reduce((s, x) => s + x.va, 0);
-  const first10kVA = Math.min(subtotalVA, 10000);
-  const remainderVA = Math.max(0, subtotalVA - 10000) * 0.4;
-  const demandVA = Math.round(first10kVA + remainderVA);
+  // 220.82(B): the first 10 kVA at 100% and the rest at 40% covers the general loads only. Heating or cooling is added after, at its own
+  // percentage from 220.82(C) (cooling 100%, electric heat 65%), and never takes the 40%.
+  const general = subtotalVA - Math.round(hvacVA), first10kVA = Math.min(general, 10000);
+  const remainderVA = Math.max(0, general - 10000) * 0.4;
+  const demandVA = Math.round(first10kVA + remainderVA + hvacVA);
   const demandAmps = Math.round((demandVA / 240) * 10) / 10;
   // The code minimum is the smallest service at or above the demand. Contractors leave room to grow: demand at no more than 80% of the
   // service, and 200 A for a new house of any size (as the contractor takeoffs price them).
@@ -62,6 +64,7 @@ export function loadCalc(l: Pick<Layout, "rooms" | "assumptions" | "circuits" | 
   const serviceAmps = o.unit ? codeMin : Math.max(SERVICES.find((s) => s >= demandAmps / 0.8) ?? 400, areaSf >= 1500 ? 200 : 0);
   if (demandAmps > 400) notes.push("Demand is above a 400 A service. This needs an engineered calculation.");
   if (serviceAmps > codeMin) notes.push(`The calculated demand needs at least a ${codeMin} A service. Priced at ${serviceAmps} A, leaving room to grow${o.unit ? "" : ", as most new homes are built"}. Change it if the job calls for less.`);
+  if (evVA > 0) notes.push("The EV charger is counted with the general loads, so it takes the 40% step. The optional method does not name EV chargers, and some inspectors want them at 100%: ask before you size the service.");
   notes.push("Verify against the adopted NEC edition, local amendments, and the utility's rules. Existing-load and demand rules differ for service upgrades.");
 
   const spacesUsed = l.circuits.reduce((s, c) => s + c.poles, 0);
