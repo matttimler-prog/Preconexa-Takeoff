@@ -1,0 +1,7 @@
+import { describe, expect, it } from "vitest";
+import { forTrade, TRADE_TOOLS, tradeChest, tradeFrom } from "./tradetools";
+describe("trades in Takeoff", () => {
+  it("stays the electrical tool unless told otherwise", () => { expect(tradeFrom("")).toBeNull(); expect(tradeFrom("?embed=1&trade=electrical")).toBeNull(); expect(tradeFrom("?trade=roofing")).toBe("roofing"); expect(tradeFrom("?trade=pools")).toBe("other"); expect(forTrade(null)("Commercial layout: rooms")).toBe(true); });
+  it("every trade has whole tools with their own names and tags", () => { for (const t of Object.keys(TRADE_TOOLS)) { const c = tradeChest(t), all = c.sets.flatMap((s) => s.tools); expect(c.sets).toHaveLength(4); for (const s of c.sets) expect(new Set(s.tools.map((x) => x.name)).size, t).toBe(s.tools.length); const tags = c.sets[0]!.tools.map((x) => x.symbol!.text); expect(new Set(tags).size, t).toBe(tags.length); expect(tags.every((x) => x && x.length <= 2), t).toBe(true); expect(new Set(all.map((x) => x.id)).size).toBe(all.length); } });
+  it("hides electrical commands, and strut where nobody hangs pipe", () => { const r = forTrade("roofing"), p = forTrade("plumbing"); for (const l of ["House", "Commercial", "Read the one-line", "Auto takeoff", "Residential layout: rooms"]) { expect(r(l)).toBe(false); expect(p(l)).toBe(false); } expect(r("Strut")).toBe(false); expect(p("Strut")).toBe(true); expect(p("Pipe footage")).toBe(true); expect(r("Room totals")).toBe(true); expect(r("Count by clicking")).toBe(true); });
+});

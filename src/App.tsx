@@ -99,6 +99,7 @@ import { MAX_PIXELS } from "./lib/vision/store";
 import { printedArea } from "./lib/resi/review";
 import { History, newHistory, push, redo as redoH, undo as undoH, canRedo, canUndo } from "./lib/history";
 import { Measurement, Takeoff, UNITS, MAX_LAYER_DEPTH, layerDepth, layerDescendants, layerItems, layerTree, layerVisible, nextSeq, deleteLayer, ensureLayer, costKey, extended, measureLabel, quantity, scaleFor, setScale, shapeOf, summarize, summaryCsv, toCsv } from "./lib/takeoff";
+import { forTrade, tradeChest, tradeFrom } from "./lib/tradetools";
 import { ToolChest, ToolPreset, addTool, defaultChest, newId, upgradeChest } from "./lib/toolchest";
 const SketchTool = lazy(() => import("./components/Sketch"));
 const CadTool = lazy(() => import("./components/Cad"));
@@ -108,7 +109,9 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 type Tool = string; // "select" | "pan" | "calibrate" | "capture" | a drawing tool id from lib/tools
 const COLORS = ["#e11d48", "#2563eb", "#16a34a", "#d97706", "#7c3aed", "#0891b2"];
 const EXIT_TAG = "EXIT (⊗)";
-const CHEST_KEY = "preconexa.chest.v1";
+const TRADE = tradeFrom(location.search), inTrade = forTrade(TRADE);
+// each trade keeps its own symbols, so switching companies never mixes them
+const CHEST_KEY = `preconexa.chest.v1${TRADE ? `.${TRADE}` : ""}`, freshChest = () => (TRADE ? tradeChest(TRADE) : defaultChest());
 const SNAP_KEY = "preconexa.snap.v1";
 const CLIP_KEY = "preconexa.clip.v1";
 const ASK_KEY = "preconexa.asklabel.v1";
@@ -184,7 +187,7 @@ export function App() {
   const [hist, setHist] = useState<History<Takeoff>>(() => newHistory(empty()));
   const [activeLayer, setActiveLayer] = useState("l1");
   const [selIds, setSelIds] = useState<string[]>([]);
-  const [chest, setChestState] = useState<ToolChest>(() => { const saved = store.get<ToolChest>(CHEST_KEY); const c = saved ? upgradeChest(saved) : defaultChest(); if (saved) store.set(CHEST_KEY, c); return c; });
+  const [chest, setChestState] = useState<ToolChest>(() => { const saved = store.get<ToolChest>(CHEST_KEY); const c = saved ? (TRADE ? saved : upgradeChest(saved)) : freshChest(); if (saved) store.set(CHEST_KEY, c); return c; });
   // "simple" shows the steps of a job with every button named; "full" is every tool at once, Bluebeam style
   const [ui, setUiState] = useState<"simple" | "full">(() => (store.get<string>("preconexa-takeoff:ui") === "full" ? "full" : "simple")), setUi = (v: "simple" | "full") => { setUiState(v); store.set("preconexa-takeoff:ui", v); }, simple = ui === "simple", [step, setStep] = useState("sheet");
   const [leftTab, setLeftTab] = useState<"pages" | "chest" | "layers" | "search" | "bookmarks" | null>(() => (window.innerWidth < 700 || store.get<string>("preconexa-takeoff:ui") !== "full" ? null : "pages"));
@@ -1949,7 +1952,7 @@ export function App() {
   );
   const toggle = <K,>(cur: K | null, v: K, set: (x: K | null) => void) => set(cur === v ? null : v);
 
-  const menus: Menu[] = [
+  const menus: Menu[] = ([
     { label: "File", items: [
       { label: "Open PDFs or pictures…", onClick: () => fileIn.current?.click() }, { label: "Turn a hand drawing into a plan (PDF, DXF)…", onClick: () => setSketchOpen(true) }, { label: "Drafting: draw and edit CAD files (DWG, DXF)…", onClick: () => setCadOpen(true) }, { label: "Load takeoff…", onClick: () => loadIn.current?.click() }, { sep: true, label: "" },
       { label: "Save takeoff (JSON)", shortcut: "Ctrl+S", disabled: !doc, onClick: () => run("save") },
@@ -2015,7 +2018,7 @@ export function App() {
     { label: "Tools", items: [
       { label: "Tool Chest", onClick: () => setLeftTab("chest") }, { label: "Layers", onClick: () => setLeftTab("layers") }, { label: "Bookmarks", onClick: () => setLeftTab("bookmarks") }, { label: "Spaces (per room totals)", onClick: () => setRightTab("spaces") }, { label: "Compare revisions", onClick: () => setRightTab("compare") }, { label: "Make links from printed web addresses", disabled: !doc, onClick: () => void makeUrlLinks() }, { label: "Page thumbnails", onClick: () => setLeftTab("pages") }, { label: "All markups", onClick: () => setRightTab("markups") } ] },
     { label: "Help", items: [{ label: "Search every command", shortcut: "Ctrl+K", onClick: () => run("palette") }, { label: "Keyboard shortcuts", onClick: () => setRightTab("keys") }] },
-  ];
+  ] as Menu[]).map((m) => ({ ...m, items: m.items.filter((i) => i.sep || inTrade(i.label)) }));
 
   const paletteOwn: PaletteItem[] = [
     ...TOOLS.map((x): PaletteItem => ({ id: `t-${x.id}`, label: `${x.group === "measure" ? "Measure" : "Draw"}: ${x.label}`, hint: tkey(x), run: () => run(`tool:${x.id}`) })),
@@ -2135,7 +2138,7 @@ export function App() {
             <td>{e == null ? "" : e.toFixed(2)}</td></tr>; })}
             {t.costs && Object.keys(t.costs).length > 0 && <tr><td colSpan={5}><b>Total</b></td><td><b>{summary.reduce((n, r) => n + (extended(t, r) ?? 0), 0).toFixed(2)}</b></td></tr>}</tbody></table>}
       <div style={{ marginTop: 8, display: "flex", gap: 6, flexWrap: "wrap" }}><button className="btn" disabled={!doc} onClick={() => download("takeoff-summary.csv", summaryCsv(t))}><Icon name="download" size={16} />Export CSV</button>
-        <button className="btn" disabled={!summary.length} onClick={fillStarterPrices}>Fill starter prices</button></div>
+        {!TRADE && <button className="btn" disabled={!summary.length} onClick={fillStarterPrices}>Fill starter prices</button>}</div>
     </>
   );
 
@@ -2643,7 +2646,7 @@ export function App() {
   // ---- the simple layout: one row of named tools for each step of a job ----
   const T = (id: string, label?: string): StepItem => { const d = TOOL_BY_ID[id]!; return { icon: d.icon as IconName, label: label ?? d.label, tip: `${d.label}: ${d.hint}`, on: tool === id, off: !doc, go: () => run(`tool:${id}` as Command) }; };
   const R = (icon: IconName, label: string, tab: NonNullable<typeof rightTab>, tip?: string): StepItem => ({ icon, label, tip, on: rightTab === tab, off: !doc, go: () => toggle(rightTab, tab, setRightTab) }), Lf = (icon: IconName, label: string, tab: NonNullable<typeof leftTab>, tip?: string): StepItem => ({ icon, label, tip, on: leftTab === tab, off: !doc, go: () => toggle(leftTab, tab, setLeftTab) }), C = (icon: IconName, label: string, cmd: string, tip?: string): StepItem => ({ icon, label, tip, off: !doc || busy, go: () => run(cmd as Command) });
-  const steps: Step[] = [
+  const steps: Step[] = ([
     { id: "sheet", label: "Sheet", main: [{ icon: "open", label: "Open a print", tip: "Open PDFs or pictures. Each opens in its own tab.", go: () => fileIn.current?.click() }, Lf("pages", "Pages", "pages", "Every sheet in this set"), { icon: "calibrate", label: "Set the scale", tip: "Click two points a known distance apart", on: tool === "calibrate", off: !doc, go: () => run("tool:calibrate") }, R("calc", "Pick a scale", "qty", "Choose the scale printed on the sheet, or let Takeoff find it"), Lf("searchdoc", "Find text", "search", "Search the words on the sheets"), R("compare", "Compare", "compare", "Lay one revision over another")],
       more: [Lf("layers", "Layers", "layers"), Lf("bookmark", "Bookmarks", "bookmarks"), T("viewport", "A detail at another scale"), C("capture", "Read a scanned sheet (OCR)", "ocr:page"), C("eye", "Bring in markups already in this PDF", "import:annots"), C("wheel", "Rotate pages", "doc:rotate"), C("export", "Copy pages to a new PDF", "doc:extract"), C("trash", "Delete pages", "doc:delete"), C("plus", "Add another PDF to the end", "doc:merge"), C("text", "Add headers, footers, page numbers", "doc:stamp")] },
     { id: "count", label: "Count", main: [T("count", "Count by clicking"), T("autocount", "Find all like this"), Lf("toolchest", "Symbols", "chest", "The Tool Chest: symbols ready to place and count"), { ...R("search", "Auto takeoff", "autotk", "Reads the legend, circuits, runs and specs") }, R("list", "Count totals", "counts")],
@@ -2656,9 +2659,9 @@ export function App() {
       more: [...["line", "polyline", "arc", "ellipse", "polygon", "cloudplus", "dimension", "note", "typewriter", "link", "snapshot", "cover", "hltext", "underline", "strike", "squiggly", "sketchrect", "sketchellipse"].map((id) => T(id)), { icon: "array", label: "Repeat the selected markup", off: !selected, go: () => run("array") }, R("list", "List of markups", "markups")] },
     { id: "finish", label: "Finish", main: [C("upload", "Send to Preconexa", "export:preconexa", "Counts and footage go to an estimate"), C("export", "Save marked-up PDF", "export:pdf"), { icon: "download", label: "Totals (spreadsheet)", off: !doc, go: () => download("takeoff-summary.csv", summaryCsv(t)) }, R("list", "List of markups", "markups"), C("save", "Save a copy", "save", "Saves this takeoff as a file. It also saves in this browser as you work.")],
       more: [{ icon: "open", label: "Open a saved takeoff", go: () => loadIn.current?.click() }, C("layers", "Save PDF with layers you can switch", "export:pdflayers"), { icon: "download", label: "Every markup (spreadsheet)", off: !doc, go: () => download("takeoff-detail.csv", toCsv(t)) }, C("download", "Save a Preconexa file", "export:preconexa-file"), { icon: "calc", label: "Fill in starter prices", off: !doc, go: fillStarterPrices }] },
-  ];
+  ] as Step[]).map((x) => ({ ...x, main: x.main.filter((i) => inTrade(i.label)), more: x.more?.filter((i) => inTrade(i.label)) }));
   // search reaches everything: the steps by the names on their buttons, then every menu
-  const seenLabels = new Set(paletteOwn.map((x) => x.label.toLowerCase())), paletteItems: PaletteItem[] = [...steps.flatMap((x) => [...x.main, ...(x.more ?? [])].filter((i) => !i.off).map((i): PaletteItem => ({ id: `s-${x.id}-${i.label}`, label: i.label, hint: x.label, run: () => { if (simple) setStep(x.id); i.go(); } }))), ...paletteOwn, ...menus.flatMap((m) => m.items.filter((i) => !i.sep && !i.disabled && i.onClick && !seenLabels.has(i.label.toLowerCase()) && !TOOLS.some((q) => q.label === i.label)).map((i): PaletteItem => ({ id: `m-${m.label}-${i.label}`, label: i.label.replace(/…$/, ""), hint: i.shortcut ?? m.label, run: i.onClick! })))];
+  const seenLabels = new Set(paletteOwn.map((x) => x.label.toLowerCase())), paletteItems: PaletteItem[] = [...steps.flatMap((x) => [...x.main, ...(x.more ?? [])].filter((i) => !i.off).map((i): PaletteItem => ({ id: `s-${x.id}-${i.label}`, label: i.label, hint: x.label, run: () => { if (simple) setStep(x.id); i.go(); } }))), ...paletteOwn.filter((x) => inTrade(x.label)), ...menus.flatMap((m) => m.items.filter((i) => !i.sep && !i.disabled && i.onClick && !seenLabels.has(i.label.toLowerCase()) && !TOOLS.some((q) => q.label === i.label)).map((i): PaletteItem => ({ id: `m-${m.label}-${i.label}`, label: i.label.replace(/…$/, ""), hint: i.shortcut ?? m.label, run: i.onClick! })))];
   const shownMenus = simple ? menus.filter((m) => ["File", "Edit", "View", "Help"].includes(m.label)).map((m) => m.label === "File" ? { ...m, items: m.items.filter((i) => /^(Open PDFs|Turn a hand|Drafting|Load takeoff|Save takeoff|Export PDF with markups|Send to Preconexa|Close this tab|Next tab|Previous tab|Auto count beta)/.test(i.label) || i.sep) } : m) : menus;
   return (
     <div className={`app${simple ? " simple" : ""}`} onDragOver={(e) => { if (e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); if (!dropOn) setDropOn(true); } }}
@@ -2746,7 +2749,7 @@ export function App() {
             <div className="side-head">{leftTitle}<button className="tbtn" title="Close panel" onClick={() => setLeftTab(null)}><Icon name="close" size={16} /></button></div>
             <div className="side-body">
               {leftTab === "pages" && <Thumbs doc={doc} page={page} onPick={goPage} />}
-              {leftTab === "chest" && <ToolChestPanel chest={chest} setChest={setChest} activeId={preset?.id ?? null} onArm={arm} onCapture={() => run("tool:capture")} onReset={() => setChest(defaultChest())} download={download} />}
+              {leftTab === "chest" && <ToolChestPanel chest={chest} setChest={setChest} activeId={preset?.id ?? null} onArm={arm} onCapture={() => run("tool:capture")} onReset={() => setChest(freshChest())} download={download} />}
               {leftTab === "layers" && layersPanel}
               {leftTab === "search" && searchPanel}
               {leftTab === "bookmarks" && bookmarksPanel}
@@ -2914,10 +2917,10 @@ export function App() {
           {rail("calc", "Measurements and scale", rightTab === "qty", () => toggle(rightTab, "qty", setRightTab))}
           {rail("space", "Spaces (per room totals)", rightTab === "spaces", () => toggle(rightTab, "spaces", setRightTab))}
           {rail("compare", "Compare revisions", rightTab === "compare", () => toggle(rightTab, "compare", setRightTab))}
-          {rail("house", "Residential layout (rooms, devices, circuits, panel)", rightTab === "resi", () => toggle(rightTab, "resi", setRightTab))}
-          {rail("building", "Commercial layout (rooms, devices, three-phase panels, transformers, one-line)", rightTab === "comm", () => toggle(rightTab, "comm", setRightTab))}
-          {rail("strut", "Strut assemblies (trapezes, racks, stands, cut list)", rightTab === "strut", () => toggle(rightTab, "strut", setRightTab))}
-          {rail("pipe", "Pipe footage", rightTab === "pipe", () => toggle(rightTab, "pipe", setRightTab))}
+          {inTrade("Residential layout") && rail("house", "Residential layout (rooms, devices, circuits, panel)", rightTab === "resi", () => toggle(rightTab, "resi", setRightTab))}
+          {inTrade("Commercial layout") && rail("building", "Commercial layout (rooms, devices, three-phase panels, transformers, one-line)", rightTab === "comm", () => toggle(rightTab, "comm", setRightTab))}
+          {inTrade("Strut assemblies") && rail("strut", "Strut assemblies (trapezes, racks, stands, cut list)", rightTab === "strut", () => toggle(rightTab, "strut", setRightTab))}
+          {inTrade("Pipe footage") && rail("pipe", "Pipe footage", rightTab === "pipe", () => toggle(rightTab, "pipe", setRightTab))}
           {rail("count", "Counts", rightTab === "counts", () => toggle(rightTab, "counts", setRightTab))}
           {rail("list", "Markups list", rightTab === "markups", () => toggle(rightTab, "markups", setRightTab))}
           {rail("keys", "Keyboard shortcuts", rightTab === "keys", () => toggle(rightTab, "keys", setRightTab))}
