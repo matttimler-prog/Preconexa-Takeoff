@@ -21,12 +21,14 @@ const isNum = (v: unknown): v is Record<string, number> => !!v && typeof v === "
 export const capFor = (project: string) => { const n = read<Record<string, number>>(CAP, isNum, {})[project]; return Number.isInteger(n) && n! >= 0 ? n! : DEFAULT_CAP; };
 export function setCap(project: string, n: number) { const all = read<Record<string, number>>(CAP, isNum, {}); write(CAP, { ...all, [project]: Math.max(0, Math.min(1000, Math.round(n) || 0)) }); }
 
-/** What one look is likely to cost, in dollars. From this company's own recorded costs once there are three, else worked out from the picture's size at the included AI's price ($1 and $5 a million tokens in and out). */
+/** What one look is likely to cost, in dollars. From this company's own recorded costs once there are three, else worked out from the picture's size at Claude Opus's price ($4 and $20 a million tokens in and out). Looks made with an earlier model are left out. */
+/** Pictures over this many pixels are shrunk on arrival (4,784 patches of 28 x 28), so nothing bigger is sent. */
+export const MAX_PIXELS = 3_700_000;
 export function estimate(px: { w: number; h: number }, log = loadLog()): { low: number; high: number; from: "recorded" | "guess" } {
-  const real = log.map((l) => l.costUsd).filter((c): c is number => c !== null && c > 0).slice(-20);
+  const real = log.filter((l) => !/haiku/i.test(l.model ?? "")).map((l) => l.costUsd).filter((c): c is number => c !== null && c > 0).slice(-20);
   if (real.length >= 3) return { low: Math.min(...real), high: Math.max(...real), from: "recorded" };
-  const inTok = (px.w * px.h) / 750 + 900;
-  return { low: (inTok + 1000 * 5) / 1e6, high: (inTok * 1.3 + 4000 * 5) / 1e6, from: "guess" };
+  const inTok = Math.ceil(px.w / 28) * Math.ceil(px.h / 28) + 900;
+  return { low: (inTok * 4 + 1500 * 20) / 1e6, high: (inTok * 4 + 10000 * 20) / 1e6, from: "guess" };
 }
 export const cents = (usd: number) => (usd >= 1 ? `$${usd.toFixed(2)}` : usd >= 0.0995 ? `${Math.round(usd * 100)}¢` : `${(usd * 100).toFixed(1)}¢`);
 

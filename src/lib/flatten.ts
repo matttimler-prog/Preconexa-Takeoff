@@ -208,6 +208,7 @@ function drawStd(ops: Op[], spec: string, c: Pt, r: number, rot: number, color: 
   if (base === "panel") box(0.8, 1.2, color); else if (wide[base]) box(...wide[base]); else if (base === "tri" || base === "trif") poly([[0, -1.05], [1.05, 0.85], [-1.05, 0.85]], true, base === "trif" ? color : undefined);
   else if (base === "hex") poly([0, 1, 2, 3, 4, 5].map((i): [number, number] => [1.1 * Math.cos((i * Math.PI) / 3), 1.1 * Math.sin((i * Math.PI) / 3)]), true);
   else if (base === "gnd") for (const [w, y] of [[0.9, 0], [0.6, 0.4], [0.3, 0.8]]) poly([[-w, y], [w, y]], false);
+  else if (base === "strut") { box(1.9, 0.3); for (const x of [-1.55, 1.55]) { const q = at(x, 0); ops.push({ t: "ellipse", cx: q.x, cy: q.y, rx: r * 0.24, ry: r * 0.24, stroke: color, width: 0.5, fill: color }); } }
   else if (base !== "none") ops.push({ t: "ellipse", cx: c.x, cy: c.y, rx: r, ry: r, stroke: color, width: 1.2, fill: "#ffffff" });
   if (["1", "2", "4"].includes(inner)) for (const x of inner === "1" ? [0] : inner === "2" ? [-0.3, 0.3] : [-0.6, -0.2, 0.2, 0.6]) poly([[x, -0.75], [x, 1.7]], false);
   else if (inner === "x" || inner === "lens" || inner === "burst" || base === "highbay") { poly([[-0.7, -0.7], [0.7, 0.7]], false); poly([[-0.7, 0.7], [0.7, -0.7]], false); }

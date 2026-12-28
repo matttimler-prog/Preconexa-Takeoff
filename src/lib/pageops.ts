@@ -27,6 +27,11 @@ export async function mergePdfs(a: Uint8Array, b: Uint8Array): Promise<Uint8Arra
   }
   return out.save();
 }
+/** Adds b's pages after a's, keeping everything else in a (layers, links, bookmarks). */
+export async function appendPdf(a: Uint8Array, b: Uint8Array): Promise<Uint8Array> {
+  const { PDFDocument } = await import("pdf-lib"), out = await PDFDocument.load(a, { ignoreEncryption: true }), src = await PDFDocument.load(b);
+  (await out.copyPages(src, src.getPageIndices())).forEach((p) => out.addPage(p)); return out.save();
+}
 /** Header/footer text and page numbers on the chosen pages. Tokens: {n} page number, {total} page count. */
 export async function stampPages(bytes: Uint8Array, pages: number[], opts: { header?: string; footer?: string }): Promise<Uint8Array> {
   const { PDFDocument, StandardFonts, rgb } = await import("pdf-lib");

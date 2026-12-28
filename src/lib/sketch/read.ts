@@ -46,7 +46,7 @@ export async function readOffline(g: Gray, paper: number | null, onStep: (t: str
 
 /** With the AI connection. Sends one picture of the straightened drawing. */
 export async function readWithAi(g: Gray, paper: number | null, onStep: (t: string) => void): Promise<ReadResult> {
-  onStep("Asking the AI to read the drawing"); const { askVision } = await import("../vision/client"), k = Math.min(1, 1600 / Math.max(g.w, g.h)), c = canvasOf(Math.round(g.w * k), Math.round(g.h * k)); c.getContext("2d")!.drawImage(grayCanvas(g), 0, 0, c.width, c.height);
+  onStep("Asking the AI to read the drawing"); const { askVision } = await import("../vision/client"), k = Math.min(1, 2576 / Math.max(g.w, g.h), Math.sqrt(3_700_000 / (g.w * g.h))), c = canvasOf(Math.round(g.w * k), Math.round(g.h * k)); c.getContext("2d")!.drawImage(grayCanvas(g), 0, 0, c.width, c.height);
   const { data } = await askVision({ purpose: "sketch", images: [{ mime: "image/jpeg", base64: c.toDataURL("image/jpeg", 0.85).split(",")[1]! }], prompt: SKETCH_PROMPT, maxTokens: 8000, parse: (j) => parseVision(j, g.w, g.h) });
   const notes = ["Read by AI. Check every wall and size against the drawing."]; if (data.dropped) notes.push(`${data.dropped} item${data.dropped > 1 ? "s" : ""} in the AI's answer made no sense and ${data.dropped > 1 ? "were" : "was"} dropped.`); return finish(data, data.scale, paper, notes);
 }

@@ -3,6 +3,7 @@
  * We only ever post to an origin on the allow-list, never "*".
  */
 import type { Takeoff } from "./takeoff";
+import { cleanAssemblies } from "./strut";
 
 export const EMBED_MESSAGE = "preconexa-takeoff:export";
 
@@ -56,6 +57,7 @@ export function acceptOpenMessage(ev: { origin: string; source: unknown; data: u
   const file = f && typeof f === "object" && typeof f["name"] === "string" && typeof f["size"] === "number" ? { name: (f["name"] as string).slice(0, 300), size: f["size"] as number } : null;
   const j = d["job"] as Record<string, unknown> | null;
   const job = j && typeof j === "object" && typeof j["id"] === "string" && typeof j["name"] === "string" ? { id: j["id"] as string, name: (j["name"] as string).slice(0, 200) } : null;
+  if (t["strut"]) { const st = t["strut"] as Record<string, unknown>; t["strut"] = { assemblies: cleanAssemblies(st["assemblies"]), addToPdf: st["addToPdf"] !== false }; }
   return { takeoff: t as unknown as OpenRequest["takeoff"], file, job };
 }
 

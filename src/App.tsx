@@ -7,6 +7,9 @@ import { Icon } from "./components/Icons";
 import type { IconName } from "./components/Icons";
 import { useResi } from "./components/Resi";
 import { useComm } from "./components/Comm";
+import { loadLetterhead } from "./lib/resi/directorypdf";
+import { cleanAssemblies } from "./lib/strut";
+import { useStrut } from "./components/Strut";
 import { readCommRooms } from "./lib/comm/read";
 import { commArea, commScale } from "./lib/comm/sheet";
 import { mountsOnWall, turn, wallPlace } from "./lib/markwall";
@@ -91,6 +94,7 @@ import { spaceReport, spacesCsv } from "./lib/spaces";
 import { legendRows, legendSize } from "./lib/legend";
 import { parsePages } from "./lib/pagesel";
 import { tintInk, tintMatrix } from "./lib/imagepdf";
+import { MAX_PIXELS } from "./lib/vision/store";
 import { printedArea } from "./lib/resi/review";
 import { History, newHistory, push, redo as redoH, undo as undoH, canRedo, canUndo } from "./lib/history";
 import { Measurement, Takeoff, UNITS, MAX_LAYER_DEPTH, layerDepth, layerDescendants, layerItems, layerTree, layerVisible, nextSeq, deleteLayer, ensureLayer, costKey, extended, measureLabel, quantity, scaleFor, setScale, shapeOf, summarize, summaryCsv, toCsv } from "./lib/takeoff";
@@ -180,7 +184,7 @@ export function App() {
   const [selIds, setSelIds] = useState<string[]>([]);
   const [chest, setChestState] = useState<ToolChest>(() => { const saved = store.get<ToolChest>(CHEST_KEY); const c = saved ? upgradeChest(saved) : defaultChest(); if (saved) store.set(CHEST_KEY, c); return c; });
   const [leftTab, setLeftTab] = useState<"pages" | "chest" | "layers" | "search" | "bookmarks" | null>(() => (window.innerWidth < 700 ? null : "pages"));
-  const [rightTab, setRightTab] = useState<"props" | "qty" | "markups" | "keys" | "counts" | "spaces" | "compare" | "pipe" | "autotk" | "resi" | "comm" | null>(() => (window.innerWidth < 700 ? null : "props")); // on a phone the side panels would cover the start screen
+  const [rightTab, setRightTab] = useState<"props" | "qty" | "markups" | "keys" | "counts" | "spaces" | "compare" | "pipe" | "autotk" | "resi" | "comm" | "strut" | null>(() => (window.innerWidth < 700 ? null : "props")); // on a phone the side panels would cover the start screen
   const fileIn = useRef<HTMLInputElement>(null);
   const loadIn = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState("");
@@ -1100,6 +1104,7 @@ export function App() {
   const onSvgClick = (e: React.MouseEvent<SVGSVGElement>) => {
     if (panStart.current?.moved || performance.now() - justDragged.current < 300) return;
     if (auto) return;
+    if (strut.active) { strut.onPlanClick(resolve(e).p); return; }
     if (comm.active) { comm.onPlanClick(resolve(e, true).p); return; }
     if (resi.active) { resi.onPlanClick(resolve(e, true).p); return; }
     if (tool === "select") { setSelIds([]); return; }
@@ -1301,8 +1306,13 @@ export function App() {
     try {
       const { exportMarkedUpPdf } = await import("./lib/exportpdf");
       const r = await exportMarkedUpPdf(pdfBytes.current, t, { labels: showLabels, dropNative: annotsImported, layers });
+      let strutPages = false;
+      if (t.strut && t.strut.addToPdf !== false && t.measurements.some((m) => m.strutId)) {
+        const [{ strutPdf }, { appendPdf }] = await Promise.all([import("./lib/strutpdf"), import("./lib/pageops")]);
+        r.bytes = await appendPdf(r.bytes, await strutPdf(t, { letterhead: loadLetterhead(), project: fileName.replace(/\.pdf$/i, "") })); strutPages = true;
+      }
       downloadBlob(fileName.replace(/\.pdf$/i, "") + (layers ? " (marked up, layers).pdf" : " (marked up).pdf"), new Blob([r.bytes as BlobPart], { type: "application/pdf" }));
-      say(layers ? "Exported. Each layer is a real PDF layer: open the Layers panel in Acrobat, Bluebeam or Edge to switch them on and off. Layers that were hidden here start switched off." : "Exported. The markups are now part of the PDF pages.");
+      say(layers ? "Exported. Each layer is a real PDF layer: open the Layers panel in Acrobat, Bluebeam or Edge to switch them on and off. Layers that were hidden here start switched off." : "Exported. The markups are now part of the PDF pages." + (strutPages ? " The strut details and cut list are at the end." : ""));
     } catch (err) { say("Couldn't build the PDF: " + (err instanceof Error ? err.message : "unknown error")); }
     setBusy(false);
   };
@@ -1754,6 +1764,7 @@ export function App() {
       case "autotakeoff": setRightTab("autotk"); break;
       case "resi": setRightTab("resi"); break;
       case "comm": setRightTab("comm"); break;
+      case "strut": setRightTab("strut"); break;
       case "import:annots": void importAnnots(); break;
       case "export:preconexa": exportPreconexa(); break;
       case "export:preconexa-file": exportPreconexaFile(); break;
@@ -1842,7 +1853,7 @@ export function App() {
     try {
       const o = JSON.parse(await f.text()) as Partial<Takeoff>;
       if (!Array.isArray(o.layers) || !o.layers.length || !Array.isArray(o.measurements) || typeof o.feetPerUnit !== "object" || !o.feetPerUnit) throw new Error("bad");
-      const next = o as Takeoff;
+      const next = o as Takeoff; if (next.strut) next.strut = { assemblies: cleanAssemblies(next.strut.assemblies), addToPdf: next.strut.addToPdf !== false };
       apply(() => next); setActiveLayer(next.layers[0].id); setSelected(null);
     } catch { alert("That file isn't a Preconexa takeoff (.json) file."); }
   };
@@ -1926,6 +1937,7 @@ export function App() {
       { label: "Auto takeoff: legend symbols, circuits, runs and specs…", disabled: !doc, onClick: () => run("autotakeoff") },
       { label: "Residential layout: rooms, devices, circuits, panel…", disabled: !doc, onClick: () => run("resi") },
       { label: "Commercial layout: rooms, devices, three-phase panels, transformers…", disabled: !doc, onClick: () => run("comm") },
+      { label: "Strut assemblies: trapezes, racks, stands, frames…", disabled: !doc, onClick: () => run("strut") },
       { label: "Auto-count tags from the sheet text…", disabled: !doc || busy, onClick: () => run("autotags") },
       { label: "Count round symbols on this sheet", disabled: !doc || busy, onClick: () => run("roundsyms") },
       { label: "Read the one-line on this sheet (breakers, feeders, loads)", disabled: !doc || busy, onClick: () => run("oneline") },
@@ -2001,7 +2013,7 @@ export function App() {
     { id: "xpc", label: "Send to Preconexa", run: () => run("export:preconexa") },
     { id: "xpf", label: "Save Preconexa file (JSON)", run: () => run("export:preconexa-file") },
     { id: "ocr", label: "Read this scanned sheet (OCR)", run: () => run("ocr:page") },
-    { id: "autotakeoff", label: "Auto takeoff: legend symbols, circuits, runs and specs", run: () => run("autotakeoff") }, { id: "sketch", label: "Turn a hand drawing into a plan (PDF, DXF for AutoCAD)", run: () => setSketchOpen(true) }, { id: "resi", label: "Residential layout: rooms, devices, circuits, panel", run: () => run("resi") }, { id: "comm", label: "Commercial layout: rooms, devices, three-phase panels, transformers, one-line", run: () => run("comm") }, { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "roundsyms", label: "Count round symbols on this sheet (receptacles, J-boxes, rough-ins)", run: () => run("roundsyms") }, { id: "oneline", label: "Read the one-line: breakers, feeders and loads", run: () => run("oneline") }, { id: "panels", label: "Read panel schedules: breakers and circuits", run: () => run("panels") }, { id: "idlabels", label: "Label measured runs with IDs and lengths", run: () => run("idlabels") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
+    { id: "autotakeoff", label: "Auto takeoff: legend symbols, circuits, runs and specs", run: () => run("autotakeoff") }, { id: "strut", label: "Strut assemblies: trapeze hangers, wall racks, floor stands, frames, cut list", run: () => run("strut") }, { id: "sketch", label: "Turn a hand drawing into a plan (PDF, DXF for AutoCAD)", run: () => setSketchOpen(true) }, { id: "resi", label: "Residential layout: rooms, devices, circuits, panel", run: () => run("resi") }, { id: "comm", label: "Commercial layout: rooms, devices, three-phase panels, transformers, one-line", run: () => run("comm") }, { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "roundsyms", label: "Count round symbols on this sheet (receptacles, J-boxes, rough-ins)", run: () => run("roundsyms") }, { id: "oneline", label: "Read the one-line: breakers, feeders and loads", run: () => run("oneline") }, { id: "panels", label: "Read panel schedules: breakers and circuits", run: () => run("panels") }, { id: "idlabels", label: "Label measured runs with IDs and lengths", run: () => run("idlabels") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
     { id: "cp", label: "Copy selected markups to other pages (same spot)", run: () => run("copy:pages") }, { id: "cmp", label: "Overlay sheets (compare revisions)", run: () => setRightTab("compare") },
     { id: "ext", label: "Extract pages to a new PDF", run: () => run("doc:extract") }, { id: "dpg", label: "Delete pages (new PDF)", run: () => run("doc:delete") }, { id: "rot", label: "Rotate pages (new PDF)", run: () => run("doc:rotate") },
     { id: "mrg", label: "Merge another PDF", run: () => run("doc:merge") }, { id: "hdr", label: "Add header / footer / page numbers", run: () => run("doc:stamp") },
@@ -2569,7 +2581,7 @@ export function App() {
   };
   /** A picture of part of the page (page units), longest side `side` pixels, as a JPEG small enough to send. */
   const planPicture = async (b: { x0: number; y0: number; x1: number; y1: number }, side: number) => {
-    const p = await doc!.getPage(page), s = Math.min(4, side / Math.max(b.x1 - b.x0, b.y1 - b.y0)), c = document.createElement("canvas");
+    const p = await doc!.getPage(page), s = Math.min(4, side / Math.max(b.x1 - b.x0, b.y1 - b.y0), Math.sqrt(MAX_PIXELS / Math.max(1, (b.x1 - b.x0) * (b.y1 - b.y0)))), c = document.createElement("canvas");
     c.width = Math.max(1, Math.round((b.x1 - b.x0) * s)); c.height = Math.max(1, Math.round((b.y1 - b.y0) * s));
     const cx = c.getContext("2d"); if (!cx) throw new Error("no canvas"); cx.fillStyle = "#fff"; cx.fillRect(0, 0, c.width, c.height);
     await p.render({ canvasContext: cx, viewport: p.getViewport({ scale: s }), transform: [1, 0, 0, 1, -b.x0 * s, -b.y0 * s] }).promise;
@@ -2603,8 +2615,9 @@ export function App() {
     return readCommRooms(eraseBoxes({ w: im.width, h: im.height, data: im.data }, rects), near.map((w, i) => ({ str: w.str, x: rects[i].x + rects[i].w / 2, y: rects[i].y + rects[i].h / 2, w: rects[i].w, h: rects[i].h })), o.ft / s, { x: b.x0 * o.ft, y: b.y0 * o.ft });
   };
   const comm = useComm({ open: rightTab === "comm", t, apply, page, fpu, zoom, svgRef: svg, tool, say, projectName: fileName.replace(/\.pdf$/i, ""), readRooms: readCommercial, printedScale, applyPrintedScale });
+  const strut = useStrut({ t, apply, page, pageSize, fpu, zoom, open: rightTab === "strut", say, selIds, projectName: fileName.replace(/\.pdf$/i, "") });
 
-  const rightTitle = rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Overlay sheets" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : rightTab === "resi" ? "Residential layout" : rightTab === "comm" ? "Commercial layout" : "Keyboard shortcuts";
+  const rightTitle = rightTab === "strut" ? "Strut assemblies" : rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Overlay sheets" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : rightTab === "resi" ? "Residential layout" : rightTab === "comm" ? "Commercial layout" : "Keyboard shortcuts";
 
   return (
     <div className="app" onDragOver={(e) => { if (e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); if (!dropOn) setDropOn(true); } }}
@@ -2812,6 +2825,7 @@ export function App() {
                   {auto && auto.ms.map((m, i) => m.score >= auto.thr && <rect key={"am" + i} x={m.cx - m.w / 2} y={m.cy - m.h / 2} width={m.w} height={m.h} fill="#16a34a22" stroke={m.off ? "#dc2626" : "#16a34a"} strokeWidth={2} strokeDasharray={m.off ? "4 3" : undefined} vectorEffect="non-scaling-stroke" style={{ cursor: "pointer", pointerEvents: "all" }} onClick={(e) => { e.stopPropagation(); setAuto({ ...auto, ms: auto.ms.map((x, j) => (j === i ? { ...x, off: !x.off } : x)) }); }}><title>{`match ${Math.round(m.score * 100)}%. Click to ${m.off ? "include" : "exclude"}`}</title></rect>)}
                   {resi.overlay}
                   {comm.overlay}
+                  {strut.overlay}
                   {marq && <rect x={Math.min(marq.a.x, marq.b.x)} y={Math.min(marq.a.y, marq.b.y)} width={Math.abs(marq.b.x - marq.a.x)} height={Math.abs(marq.b.y - marq.a.y)} fill="#2563eb18" stroke="#2563eb" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" pointerEvents="none" />}
                   {capRect && <rect x={Math.min(capRect.a.x, capRect.b.x)} y={Math.min(capRect.a.y, capRect.b.y)} width={Math.abs(capRect.b.x - capRect.a.x)} height={Math.abs(capRect.b.y - capRect.a.y)} fill="#2563eb22" stroke="#2563eb" strokeDasharray="4" vectorEffect="non-scaling-stroke" />}
                   {snapHit && (TOOL_BY_ID[tool] != null || tool === "calibrate" || liveMods) && (() => {
@@ -2841,6 +2855,7 @@ export function App() {
               {rightTab === "autotk" && autoTakeoffPanel}
               {rightTab === "resi" && resi.panel}
               {rightTab === "comm" && comm.panel}
+              {rightTab === "strut" && strut.panel}
               {rightTab === "keys" && <table><tbody>{SHORTCUT_HELP.map(([k, d]) => <tr key={k}><td style={{ paddingRight: 10, whiteSpace: "nowrap", verticalAlign: "top" }}><b>{k}</b></td><td>{d}</td></tr>)}</tbody></table>}
             </div>
           </div>)}
@@ -2851,6 +2866,7 @@ export function App() {
           {rail("compare", "Compare revisions", rightTab === "compare", () => toggle(rightTab, "compare", setRightTab))}
           {rail("house", "Residential layout (rooms, devices, circuits, panel)", rightTab === "resi", () => toggle(rightTab, "resi", setRightTab))}
           {rail("building", "Commercial layout (rooms, devices, three-phase panels, transformers, one-line)", rightTab === "comm", () => toggle(rightTab, "comm", setRightTab))}
+          {rail("strut", "Strut assemblies (trapezes, racks, stands, cut list)", rightTab === "strut", () => toggle(rightTab, "strut", setRightTab))}
           {rail("pipe", "Pipe footage", rightTab === "pipe", () => toggle(rightTab, "pipe", setRightTab))}
           {rail("count", "Counts", rightTab === "counts", () => toggle(rightTab, "counts", setRightTab))}
           {rail("list", "Markups list", rightTab === "markups", () => toggle(rightTab, "markups", setRightTab))}

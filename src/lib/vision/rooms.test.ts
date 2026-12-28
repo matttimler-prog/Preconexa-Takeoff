@@ -88,7 +88,7 @@ describe("what is kept", () => {
   it("counts looks and real cost by project, with a limit that can be changed", () => {
     for (const c of [0.01, 0.02, null]) logLook({ at: "", project: "p", page: 1, purpose: "rooms", costUsd: c, model: null }); logLook({ at: "", project: "q", page: 1, purpose: "rooms", costUsd: 1, model: null });
     expect(pagesUsed("p")).toBe(3); expect(spent("p")).toEqual({ usd: 0.03, unknown: 1 }); expect(capFor("p")).toBe(DEFAULT_CAP); setCap("p", 5); expect(capFor("p")).toBe(5); expect(capFor("q")).toBe(30);
-    expect(estimate({ w: 1568, h: 1200 })).toEqual({ low: 0.01, high: 1, from: "recorded" }); expect(estimate({ w: 1568, h: 1200 }, []).from).toBe("guess"); expect(estimate({ w: 1568, h: 1200 }, []).high).toBeLessThan(0.05);
+    expect(estimate({ w: 1568, h: 1200 })).toEqual({ low: 0.01, high: 1, from: "recorded" }); expect(estimate({ w: 1568, h: 1200 }, []).from).toBe("guess"); expect(estimate({ w: 1568, h: 1200 }, []).high).toBeLessThan(0.3);
   });
   it("keeps an answer and the checked rooms for the same page", () => {
     const a = readAnswerFile(springview as string)!; expect(a.source).toBe("hand-written"); expect(parseRooms(jsonFrom(a.text))).toHaveLength(16);

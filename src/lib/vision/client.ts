@@ -113,7 +113,7 @@ export async function askVision<T>(o: AskVision<T>): Promise<{ data: T; costUsd:
   const r = await exchange(h, {
     type: VISION_REQUEST, purpose: o.purpose.slice(0, 40), prompt: o.prompt, images: o.images.map((i) => ({ mime: i.mime, base64: i.base64 })),
     maxTokens: Math.min(MAX_ANSWER_TOKENS, Math.max(200, Math.round(o.maxTokens ?? 4000))),
-  }, VISION_REPLY, o.timeoutMs ?? 120_000);
+  }, VISION_REPLY, o.timeoutMs ?? 180_000);
   if (!r) throw new VisionError("timeout", "The AI took too long to answer. Try again.");
   const costUsd = num(r["costUsd"]);
   if (typeof r["error"] === "string") {

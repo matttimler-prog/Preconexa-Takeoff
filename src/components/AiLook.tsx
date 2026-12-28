@@ -9,7 +9,7 @@ import { pickView, type Box, type PageKind } from "../lib/vision/pages";
 import type { SavedAnswer } from "../lib/vision/read";
 import { canonicalScale } from "../lib/scaledetect";
 import { parseRooms, ROOMS_PROMPT, scaleOrder, worthALook, type VisionRoom } from "../lib/vision/rooms";
-import { capFor, cents, checkedFor, estimate, keepAnswer, keepChecked, logLook, pagesUsed, savedAnswer, setCap, spent } from "../lib/vision/store";
+import { MAX_PIXELS, capFor, cents, checkedFor, estimate, keepAnswer, keepChecked, logLook, pagesUsed, savedAnswer, setCap, spent } from "../lib/vision/store";
 import { RoomConfirm, type ConfirmStart } from "./RoomConfirm";
 
 /** What the app gives this screen about the open print. Boxes are in page units. */
@@ -26,7 +26,7 @@ type Args = {
   learnLabels: (r: Room[]) => number; looksLikeHouse: (r: Room[]) => boolean; onLearned: () => void; accept: (rooms: Room[], ft: number) => Promise<string | null>;
 };
 /** The longest side of the picture sent. Bigger is shrunk on arrival by the provider, so it would only slow things down. */
-const SIDE = 1568;
+const SIDE = 2576;
 
 export function useAiLook(o: Args) {
   const { plan, page, say } = o;
@@ -119,7 +119,7 @@ export function useAiLook(o: Args) {
 }
 
 export function AiLook({ look }: { look: ReturnType<typeof useAiLook> }) {
-  const { args: o, status, have, pages } = look, project = o.plan.project, used = pagesUsed(project), cap = capFor(project), sum = spent(project), why = o.rooms ? worthALook(o.rooms) : null, est = estimate({ w: SIDE, h: 1200 });
+  const { args: o, status, have, pages } = look, project = o.plan.project, used = pagesUsed(project), cap = capFor(project), sum = spent(project), why = o.rooms ? worthALook(o.rooms) : null, est = estimate({ w: SIDE, h: Math.round(MAX_PIXELS / SIDE) });
   const can = !!status?.ready, others = pages.filter((p) => p.page !== o.page);
   return (
     <div style={{ border: `1px solid ${why && can ? "#f59e0b" : "#cbd5e1"}`, borderRadius: 4, padding: 8, margin: "8px 0", background: why && can ? "#fffbeb" : "#f8fafc", display: "grid", gap: 6 }}>

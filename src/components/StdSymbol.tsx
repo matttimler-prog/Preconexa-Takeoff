@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 
-const WIDE: Record<string, number> = { rect: 1.25, xf: 1.4, troffer24: 1.7, strip: 1.8, swbd: 1.8, polelight: 2, wallpack: 1.3 };
+const WIDE: Record<string, number> = { rect: 1.25, xf: 1.4, troffer24: 1.7, strip: 1.8, swbd: 1.8, polelight: 2, wallpack: 1.3, strut: 2 };
 
 /**
  * Standard electrical plan symbols, drawn (not letters in a circle), centred on 0,0 with `r` as the body radius.
@@ -49,6 +49,7 @@ export function StdSymbol({ spec, r, color, sw, rot = 0 }: { spec: string; r: nu
     case "xfbox": body = <g><rect x={-r * 1.1} y={-r * 1.1} width={r * 2.2} height={r * 2.2} {...st} /><polygon points={`0,${-r * 0.7} ${r * 0.75},${r * 0.6} ${-r * 0.75},${r * 0.6}`} {...st} strokeLinejoin="round" />{tx("T", 0, r * 0.2, r * 0.75)}</g>; break;
     case "hornstrobe": body = <g><rect x={-r} y={-r} width={r * 2} height={r * 2} {...st} />{tx("F", -r * 0.42, 0, r * 0.95)}<path d={`M ${r * 0.1} ${-r * 0.25} L ${r * 0.4} ${-r * 0.25} L ${r * 0.8} ${-r * 0.65} L ${r * 0.8} ${r * 0.65} L ${r * 0.4} ${r * 0.25} L ${r * 0.1} ${r * 0.25} Z`} fill={color} /></g>; break;
     case "camera": body = <g><rect x={-r * 0.9} y={-r * 0.55} width={r * 1.3} height={r * 1.1} {...st} fill={color} /><polygon points={`${r * 0.4},0 ${r * 1.1},${-r * 0.6} ${r * 1.1},${r * 0.6}`} {...st} /></g>; break;
+    case "strut": body = <g><rect x={-r * 1.9} y={-r * 0.3} width={r * 3.8} height={r * 0.6} {...st} /><circle cx={-r * 1.55} r={r * 0.24} fill={color} /><circle cx={r * 1.55} r={r * 0.24} fill={color} /></g>; break;
     case "none": body = <g />; break;
     default: body = <circle r={r} {...st} />;
   }
