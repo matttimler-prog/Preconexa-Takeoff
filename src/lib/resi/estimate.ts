@@ -40,6 +40,8 @@ export function starterUnit(r: Pick<OutRow, "section" | "label">): Unit | null {
   if (r.section === "Panel" && /meter socket/.test(r.label)) { const amps = +(r.label.match(/^(\d+)/)?.[1] ?? 200); return { mat: amps > 200 ? 450 : amps >= 200 ? 120 : 80, hrs: 2 }; }
   if (r.section === "Panel" && /meter pedestal/.test(r.label)) { const n = +(r.label.match(/(\d+) positions/)?.[1] ?? 2); return { mat: 250 + 160 * n, hrs: 2 + 1.5 * n }; }
   if (r.section === "Panel" && /entrance cable/.test(r.label)) { const big = /kcmil/.test(r.label), mid = /4\/0/.test(r.label); return { mat: big ? 12 : mid ? 6 : 3, hrs: 0.06 }; }
+  if (r.section === "Panel" && /outdoor (service|emergency) disconnect/.test(r.label)) return +(r.label.match(/^(\d+)/)?.[1] ?? 200) > 200 ? { mat: 650, hrs: 3 } : { mat: 220, hrs: 2 };
+  if (r.section === "Panel" && /surge protector/.test(r.label)) return { mat: 90, hrs: 0.75 };
   if (r.section === "Panel" && /ground rod/i.test(r.label)) return { mat: 25, hrs: 0.75 };
   if (r.section === "Panel" && /electrode conductor/.test(r.label)) { const m = r.label.match(/#(\d)/); return { mat: m ? ({ 2: 4.5, 4: 3, 6: 1.8, 8: 1.1 } as Record<string, number>)[m[1]] ?? 3 : 7, hrs: 0.02 }; }
   if (r.section === "Panel" && /bonding/.test(r.label)) return { mat: 30, hrs: 1 };

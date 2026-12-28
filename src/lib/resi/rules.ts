@@ -3,6 +3,7 @@ import type { Assumptions, Device, DeviceKind, Layout, Pt, Question, Room, RoomT
 import { isLowerLevel } from "./types";
 import { area, centerOf, centroid, dist, distToRoom, edgeLen, edgePoint, inset, inwardNormal, lerp, openBoundaries, pointInPoly, wallRuns } from "./geom";
 import { autoCircuits } from "./circuits";
+import { islandCount, loadCite, rulesFor } from "./editions";
 import { assignUnits, unitOfRoom, unitsOf } from "./units";
 
 /**
@@ -263,7 +264,10 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
           const run = [...counters].sort((x, y) => (y.to - y.from) - (x.to - x.from))[0], mid = edgePoint(r, run.edge, (run.from + run.to) / 2), nn = inwardNormal(r, run.edge);
           const spot = [5.5, 4.5, 3.5].map((d) => ({ x: mid.x + nn.x * d, y: mid.y + nn.y * d })).find((q) => pointInPoly(q, r.poly));
           const cc = spot ?? centroid(r.poly);
-          add(c, r, "receptacle-gfci", cc, r.islandFt ? "Island or peninsula of 12 in by 24 in or more needs at least one receptacle." : "Island receptacle (an island is assumed in a kitchen this size; delete it if there is none).", "210.52(C)(2)", { assumed: true });
+          // The plan gives the island's length at most, so its top is taken as 3 ft deep, and 6 ft long when the island itself is a guess.
+          const ed = rulesFor(asm), len = r.islandFt ?? 6, top = Math.round(len * 3), n = islandCount(top, ed), guess = r.islandFt ? "" : " An island is assumed in a kitchen this size; delete this if there is none.";
+          const why = ed.island === "provisions" ? "Island: a receptacle is not required, but provisions to add one are. One is drawn because most are still installed." : ed.island === "by-area" ? `Island: one receptacle for the first 9 sq ft of top and one per 18 sq ft after that (${top} sq ft assumed at 3 ft deep).` : "Island or peninsula of 12 in by 24 in or more needs at least one receptacle.";
+          for (let k = 0; k < n; k++) add(c, r, "receptacle-gfci", { x: cc.x + (k - (n - 1) / 2) * Math.min(3, (len - 1) / Math.max(1, n - 1)), y: cc.y }, why + guess, "210.52(C)(2)", { assumed: true });
           if (sf >= 300) for (const dx of [-3, 0, 3]) add(c, r, "light", { x: cc.x + dx, y: cc.y + 1.5 }, "Pendant over the island (assumed).", "210.70(A)(1)", { assumed: true, label: "Pendant" });
         }
         // An open kitchen and great room: the walls away from the counters are living space and follow the general wall-space rule.
@@ -277,7 +281,7 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
         if (c.a.ceilingFans && sf >= 750) secondFan(c, r);
         if (mainKitchens.has(r.id)) {
         if (asm.range === "electric") add(c, r, "receptacle-240", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.5), 0.8), "Electric range, 240 V, 40 or 50 A. Location is a guess; move it to the range.", "210.19(A)(3), 422.10", { amps: 50, volts: 240, assumed: true, label: "Range" });
-        if (asm.dishwasher) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.3), 0.8), "Dishwasher on its own circuit (assumed). Move it to the sink cabinet.", "422.10, 210.8(D)", { amps: 20, volts: 120, assumed: true, label: "Dishwasher" });
+        if (asm.dishwasher) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.3), 0.8), "Dishwasher on its own circuit (assumed). Move it to the sink cabinet.", `422.10, ${rulesFor(asm).dishwasherCite}`, { amps: 20, volts: 120, assumed: true, label: "Dishwasher" });
         if (asm.disposal) add(c, r, "switch", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.38), 0.5), "Disposal switch at the counter beside the sink (assumed).", "422.31(B)", { assumed: true, label: "Disposal" });
         if (asm.disposal) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.35), 0.8), "Disposal (assumed), under the sink.", "422.10", { amps: 20, volts: 120, assumed: true, label: "Disposal" });
         if (asm.microwave) add(c, r, "receptacle-dedicated", inset(r, edgePoint(r, longestEdge(r), edgeLen(r, longestEdge(r)) * 0.6), 0.8), "Microwave or hood (assumed) on its own circuit.", "422.10", { amps: 20, volts: 120, assumed: true, label: "Microwave" });
@@ -316,7 +320,7 @@ export function generate(rooms: Room[], a: Assumptions): { devices: Device[]; qu
       case "laundry": {
         const e = longestEdge(r);
         add(c, r, "receptacle-gfci", inset(r, edgePoint(r, e, edgeLen(r, e) * 0.25), 0.5), "Laundry receptacle on a dedicated 20 A circuit.", "210.52(F), 210.11(C)(2)", { amps: 20, volts: 120 });
-        if (asm.dryer === "electric") add(c, r, "receptacle-240", inset(r, edgePoint(r, e, edgeLen(r, e) * 0.75), 0.6), "Electric dryer, 240 V, 30 A.", "210.11, 220.54", { amps: 30, volts: 240, label: "Dryer", assumed: true });
+        if (asm.dryer === "electric") add(c, r, "receptacle-240", inset(r, edgePoint(r, e, edgeLen(r, e) * 0.75), 0.6), "Electric dryer, 240 V, 30 A.", loadCite("210.11, 220.54", asm), { amps: 30, volts: 240, label: "Dryer", assumed: true });
         else if (asm.dryer === "gas") add(c, r, "receptacle", inset(r, edgePoint(r, e, edgeLen(r, e) * 0.75), 0.6), "Gas dryer needs a 120 V receptacle.", "210.52(F)", { assumed: true });
         break;
       }

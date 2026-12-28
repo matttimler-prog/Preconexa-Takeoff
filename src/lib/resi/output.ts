@@ -3,6 +3,7 @@ import { loadCalc } from "./loadcalc";
 import { buildDirectory } from "./directory";
 import { circuitUnit, manhattan, panelOf, panelPoint } from "./circuits";
 import { unitLayouts } from "./units";
+import { rulesFor } from "./editions";
 
 /** Labels match the Takeoff tool chest where one exists, so rows land on the same pricebook items. */
 export const DEVICE_LABEL: Record<DeviceKind, string> = {
@@ -89,6 +90,10 @@ export function layoutOutputs(l: Layout): Outputs {
   const top = Math.max(...svcs.map((x) => x.lc.serviceAmps)), svc = SERVICE_GEAR[top] ?? SERVICE_GEAR[200], n = svcs.length;
   if (multi) rows.push({ section: "Panel", label: `Group meter pedestal, ${n} positions`, qty: 1, unit: "EA", note: `One meter per unit (${svcs.map((x) => `unit ${x.unit} ${x.lc.serviceAmps} A`).join(", ")}). The house service and who supplies the pedestal go by the utility's rules.` });
   else rows.push({ section: "Panel", label: `${top} A meter socket`, qty: 1, unit: "EA", note: "Overhead or underground and who supplies it go by the utility's rules (assumed contractor-furnished)." });
+  const ed = rulesFor(a);
+  // One- and two-family dwellings only; a bigger building's service disconnects follow its own rules.
+  if (ed.disconnect !== "none" && n <= 2) rows.push({ section: "Panel", label: `${top} A outdoor ${ed.disconnect === "service" ? "service" : "emergency"} disconnect`, qty: n, unit: "EA", note: `Readily accessible outside, marked as the emergency disconnect (${ed.disconnect === "service" ? "230.70(A)(1)" : "230.85"}). A meter-main covers it: delete the price here if you use one.` });
+  if (ed.surge) rows.push({ section: "Panel", label: "Whole-house surge protector", qty: n, unit: "EA", note: "Type 1 or 2, in or next to the service equipment (230.67)." });
   rows.push({ section: "Panel", label: `Service entrance cable ${svc.ser}`, qty: 25 * n, unit: "LF", note: `Meter to panel, 25 ft allowance${multi ? " per unit" : ""}. Change it to the actual run.` });
   rows.push({ section: "Panel", label: "Ground rod 5/8 in x 8 ft with clamp", qty: 2 * n, unit: "EA", note: `Two rods${multi ? " per unit" : ""} unless one tests at 25 ohms or less (250.53(A)(2)).` });
   rows.push({ section: "Panel", label: `Grounding electrode conductor ${svc.gec}`, qty: 30 * n, unit: "LF", note: "Sized from the service conductors (250.66). 30 ft allowance each." });

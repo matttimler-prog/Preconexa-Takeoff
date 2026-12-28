@@ -1,6 +1,8 @@
 import type { Assumptions, Circuit, CircuitKind, Device, Layout, Protection, Pt, Room } from "./types";
 import { centroid } from "./geom";
 import { unitOfRoom, unitsOf } from "./units";
+import { isLowerLevel } from "./types";
+import { editionOf, needsGfci, rulesFor } from "./editions";
 
 /** Branch circuit rules of thumb. Paraphrased and editable; verify against the adopted code edition and the AHJ. */
 export const manhattan = (a: Pt, b: Pt) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
@@ -91,19 +93,13 @@ export function chainOrder(ids: string[], devs: Map<string, Device>, start: Pt, 
   return out;
 }
 
-/**
- * Appliances whose outlet or circuit needs GFCI under the 2023 NEC: the 210.8(D) list (sump pump, dishwasher, range, wall oven, cooktop,
- * dryer, microwave, all at 60 A or less), plus receptacles that sit in a kitchen or garage (210.8(A)): disposal, refrigerator, door opener.
- */
-const GFCI_LOADS = /^(dishwasher|sump|range|oven|wall oven|cooktop|dryer|microwave|disposal|fridge|refrigerator|opener)\b/i;
-const needsGfci = (d: Device) => !d.kind.startsWith("switch") && (d.label === "EV" || (GFCI_LOADS.test(d.label ?? "") && (d.amps ?? 20) <= 60));
-
-function protectionOf(c: Pick<Circuit, "kind" | "deviceIds" | "volts" | "amps">, devs: Map<string, Device>): Protection {
+function protectionOf(c: Pick<Circuit, "kind" | "deviceIds" | "volts" | "amps">, devs: Map<string, Device>, l: Pick<Layout, "rooms" | "assumptions">): Protection {
   const ds = c.deviceIds.map((i) => devs.get(i)).filter(Boolean) as Device[];
+  const below = isLowerLevel(l.rooms);
   // AFCI protection applies to 120 V, 15 and 20 A branch circuits only.
   const afciPossible = c.volts === 120 && c.amps <= 20;
   const afci = afciPossible && (ds.some((d) => d.afci) || ds.some((d) => d.label === "Dishwasher"));
-  const gfci = ds.some((d) => d.gfci || needsGfci(d));
+  const gfci = ds.some((d) => d.gfci || needsGfci(d, l.assumptions, below));
   return afci && gfci ? "AFCI/GFCI" : afci ? "AFCI" : gfci ? "GFCI" : "Standard";
 }
 
@@ -128,7 +124,7 @@ export function refreshCircuit(c: Circuit, l: Pick<Layout, "devices" | "rooms" |
   const first = deviceIds.length ? devs.get(deviceIds[0])! : undefined;
   const ded = first?.label ? DEDICATED[first.label] : undefined;
   const wire = wireFor(c.amps, c.volts, !!ded?.neutral, l.assumptions.wire);
-  const next: Circuit = { ...c, deviceIds, homeRunDeviceId: homeRun, wire, protection: protectionOf({ kind: c.kind, deviceIds, volts: c.volts, amps: c.amps }, devs) };
+  const next: Circuit = { ...c, deviceIds, homeRunDeviceId: homeRun, wire, protection: protectionOf({ kind: c.kind, deviceIds, volts: c.volts, amps: c.amps }, devs, l) };
   next.lengthFt = Math.round(circuitLength(next, devs, panel, l.assumptions) * 10) / 10;
   const w: string[] = [];
   const loads = sumLoadsOnly(deviceIds, devs);
@@ -139,6 +135,8 @@ export function refreshCircuit(c: Circuit, l: Pick<Layout, "devices" | "rooms" |
   for (let i = 1; i < deviceIds.length; i++) { cum += manhattan(devs.get(deviceIds[i - 1])!.at, devs.get(deviceIds[i])!.at); far = Math.max(far, cum); }
   const vdLimit = c.volts === 240 ? 200 : c.amps >= 20 ? 150 : 100;
   if (far > vdLimit) w.push(`Farthest device is about ${Math.round(far)} ft of cable from the panel. Check voltage drop at the actual load; a larger wire may be needed.`);
+  const outdoor = rulesFor(l.assumptions).outdoorOutletAmps;
+  if (outdoor && !l.assumptions.acGfci && c.amps <= outdoor && /^a\/c/i.test(first?.label ?? "")) w.push(`The ${editionOf(l.assumptions)} NEC calls for GFCI on outdoor A/C circuits, and many states have amended that. Ask the inspector, then turn it on in Settings if it applies (210.8(F)).`);
   if (!panelOf(l)) w.push("No panel placed, so lengths use a guess for the panel location.");
   next.warnings = w;
   return next;

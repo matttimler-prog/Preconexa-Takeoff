@@ -4,6 +4,7 @@ import { roomFlags } from "./review";
 import { GFCI_ROOMS, NO_AFCI, generateAll } from "./rules";
 import { attachDevice, autoCircuits, categoryOf, chainOrder, maxDevices, nextCircuitId, panelPoint, reconcileCircuits, refreshCircuit } from "./circuits";
 import { area, centroid } from "./geom";
+import { EDITIONS } from "./editions";
 import { normDeg, orientToWall } from "./snap";
 
 /** Every change to a layout, by a click or by a prompt, is one of these. The AI can only produce these, and each is validated. */
@@ -38,7 +39,7 @@ export const ROOM_TYPES: RoomType[] = ["bedroom", "living", "family", "dining", 
 
 type Rule = { t: "enum"; v: string[] } | { t: "bool" } | { t: "num"; min: number; max: number } | { t: "room" };
 const ASSUMPTION_KEYS: Record<string, Rule> = {
-  edition: { t: "enum", v: ["2023", "2020", "2017"] }, panelRoomId: { t: "room" },
+  nec: { t: "enum", v: [...EDITIONS] }, acGfci: { t: "bool" }, panelRoomId: { t: "room" },
   range: { t: "enum", v: ["electric", "gas", "none"] }, dryer: { t: "enum", v: ["electric", "gas", "none"] }, waterHeater: { t: "enum", v: ["electric", "gas", "heat-pump"] },
   "hvac.condenser": { t: "bool" }, "hvac.furnace": { t: "bool" }, "hvac.heatPumpOrElectricHeat": { t: "bool" },
   ev: { t: "bool" }, dishwasher: { t: "bool" }, disposal: { t: "bool" }, microwave: { t: "bool" }, sumpPump: { t: "bool" }, recessedKitchen: { t: "bool" }, canLights: { t: "bool" }, allCans: { t: "bool" }, ceilingFans: { t: "bool" }, bedroomFans: { t: "bool" }, lowVoltage: { t: "bool" },

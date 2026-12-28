@@ -19,6 +19,8 @@ export type DirectoryPdfOptions = {
   letterhead: Letterhead; title?: string; project?: string; unit?: string; circuits?: Circuit[]; date?: Date;
   /** Per-circuit detail table after the directory. */
   detail?: boolean;
+  /** A line such as "Laid out to the 2023 NEC". */
+  code?: string;
 };
 
 const hex = (h: string): [number, number, number] => { const m = /^#?([0-9a-f]{6})$/i.exec(h.trim()); const n = m ? parseInt(m[1], 16) : 0x1f4f8b; return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
@@ -138,7 +140,7 @@ export async function directoryPdf(sch: Schedule, o: DirectoryPdfOptions): Promi
     const left = fit([lh.footer || lh.company, `Prepared ${date}`].filter(Boolean).join("  |  "), reg, 7.5, 380);
     p.drawText(left, { x: M, y: M - 18, size: 7.5, font: reg, color: grey });
     const pg = `Page ${i + 1} of ${pages.length}`; p.drawText(pg, { x: R - reg.widthOfTextAtSize(pg, 7.5), y: M - 18, size: 7.5, font: reg, color: grey });
-    if (i === pages.length - 1) p.drawText("Planning document from the takeoff. Verify against the installed panel and the adopted code.", { x: M, y: M - 29, size: 6.5, font: ital, color: grey });
+    if (i === pages.length - 1) p.drawText(`${o.code ? `${safe(o.code)}. ` : ""}Planning document from the takeoff. Verify against the installed panel and the adopted code.`, { x: M, y: M - 29, size: 6.5, font: ital, color: grey });
   });
   return doc.save();
 }

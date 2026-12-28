@@ -23,7 +23,10 @@ export type Room = {
 };
 
 export type Assumptions = {
-  edition: "2023" | "2020" | "2017";
+  nec?: "2017" | "2020" | "2023" | "2026"; // the job's NEC edition; see editions.ts
+  /** From a menu that never did anything. Ignored; `nec` replaced it. */
+  edition?: string;
+  acGfci?: boolean;                // GFCI on the outdoor A/C circuit (210.8(F)); states differ, so it is a choice
   panelRoomId?: string; // where the panel goes; if missing the engine picks a utility, garage or basement room
   range: "electric" | "gas" | "none";
   dryer: "electric" | "gas" | "none";
@@ -96,7 +99,7 @@ export const isEntryLevel = (rooms: Room[]): boolean => rooms.some((r) => ["kitc
 export const isLowerLevel = (rooms: Room[]): boolean => !isEntryLevel(rooms) && rooms.some((r) => r.type === "utility" || r.type === "basement");
 
 export const defaultAssumptions = (): Assumptions => ({
-  edition: "2023", range: "electric", dryer: "electric", waterHeater: "electric",
+  nec: "2023", range: "electric", dryer: "electric", waterHeater: "electric",
   hvac: { condenser: true, furnace: true, heatPumpOrElectricHeat: false },
   bedroomFans: true, ev: false, dishwasher: true, disposal: true, microwave: true, sumpPump: false, lowVoltage: true,
   ceilingFt: 8, outdoorReceptacles: { front: true, rear: true }, kitchenCountersAssumed: false, recessedKitchen: false,

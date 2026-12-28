@@ -14,6 +14,7 @@ import { kindOfDesc, layoutFromCounts, layoutFromDrawn, type DrawnResult } from 
 import { applyOps, ASSUMPTION_PATHS, DEVICE_KINDS, ROOM_TYPES, unassigned, type Op } from "../lib/resi/ops";
 import { loadCalc } from "../lib/resi/loadcalc";
 import { emptyPrefs, learnIgnore, learnType, loadPrefs, prefCount, savePrefs } from "../lib/resi/labelmemory";
+import { EDITIONS, editionOf, rulesFor } from "../lib/resi/editions";
 import { directoryText } from "../lib/resi/directory";
 import { isWallKind, normDeg, wallSnap } from "../lib/resi/snap";
 import { categoryOf, chainOrder } from "../lib/resi/circuits";
@@ -641,9 +642,9 @@ export function useResi(a: ResiArgs) {
       <table className="qty"><tbody>
         {lc.lines.map((x) => <tr key={x.label} title={`${x.note} (${x.cite})`}><td>{x.label}</td><td style={{ textAlign: "right" }}>{x.va.toLocaleString()} VA</td></tr>)}
         <tr><td><b>Total connected</b></td><td style={{ textAlign: "right" }}><b>{lc.subtotalVA.toLocaleString()} VA</b></td></tr>
-        <tr><td>First 10 kVA of general loads at 100%</td><td style={{ textAlign: "right" }}>{lc.first10kVA.toLocaleString()}</td></tr>
+        <tr><td>First {lc.firstKva} kVA of general loads at 100%</td><td style={{ textAlign: "right" }}>{lc.firstVA.toLocaleString()}</td></tr>
         <tr><td>Remainder at 40%</td><td style={{ textAlign: "right" }}>{Math.round(lc.remainderVA).toLocaleString()}</td></tr>
-        {lc.hvacVA > 0 && <tr><td>Heating or cooling, added in full</td><td style={{ textAlign: "right" }}>{Math.round(lc.hvacVA).toLocaleString()}</td></tr>}
+        {lc.hvacVA + (lc.firstKva < 10 ? lc.evVA : 0) > 0 && <tr><td>{`Heating or cooling${lc.firstKva < 10 && lc.evVA > 0 ? " and EV charger" : ""}, added in full`}</td><td style={{ textAlign: "right" }}>{Math.round(lc.hvacVA + (lc.firstKva < 10 ? lc.evVA : 0)).toLocaleString()}</td></tr>}
         <tr><td><b>Demand</b></td><td style={{ textAlign: "right" }}><b>{lc.demandVA.toLocaleString()} VA = {lc.demandAmps} A</b></td></tr>
         <tr><td><b>Service size</b></td><td style={{ textAlign: "right" }}><b>{lc.serviceAmps} A</b></td></tr>
         <tr><td>Panel spaces</td><td style={{ textAlign: "right" }}>{lc.spacesUsed} used of {lc.panelSpaces}</td></tr>
@@ -666,7 +667,7 @@ export function useResi(a: ResiArgs) {
     const cellOf = (s: (typeof dir.slots)[number]) => s.circuitId ? (s.continued ? "↓ 2-pole" : `${s.amps}A ${s.label}${s.protection !== "Standard" ? ` [${s.protection}]` : ""}`) : "SPARE";
     const savePdf = async (preview: boolean) => {
       try {
-        const bytes = await directoryPdf(dir, { letterhead: lh, project: a.projectName || undefined, unit: unit ? `Unit ${unit}` : undefined, circuits: layout.circuits, title: "Panel Directory" });
+        const bytes = await directoryPdf(dir, { letterhead: lh, project: a.projectName || undefined, unit: unit ? `Unit ${unit}` : undefined, circuits: layout.circuits, title: "Panel Directory", code: `Laid out to the ${editionOf(layout.assumptions)} NEC` });
         const u = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
         if (preview) window.open(u, "_blank");
         else { const el = document.createElement("a"); el.href = u; el.download = `${name}-panel-directory.pdf`; el.click(); }
@@ -823,7 +824,9 @@ export function useResi(a: ResiArgs) {
   const setupTab = !layout || !A ? <p className="muted">Find rooms first.</p> : (
     <div>
       <p className="muted">Every setting is an assumption. Change one and the layout, circuits, load and quantities update.</p>
-      <p className="muted">Rules follow the 2023 NEC. If your area is on another edition, check the differences yourself.</p>
+      <div className="field"><label>NEC edition for this job</label><select value={editionOf(A)} onChange={(e) => setSet("nec", e.target.value)}>{EDITIONS.map((o) => <option key={o}>{o}</option>)}</select></div>
+      <div className="muted" style={{ margin: "2px 0 8px" }}>What the {editionOf(A)} edition means here:<ul style={{ margin: "4px 0 4px 16px", padding: 0 }}>{rulesFor(A).changes.map((x) => <li key={x}>{x}</li>)}</ul>Your state or city may have changed these. Check local amendments with your inspector. The EV charger outlet is marked GFCI on every edition.</div>
+      {rulesFor(A).outdoorOutletAmps > 0 && chk("acGfci", "GFCI on the outdoor A/C circuit", !!A.acGfci)}
       {sel("range", "Range", A.range, ["electric", "gas", "none"])}{sel("dryer", "Dryer", A.dryer, ["electric", "gas", "none"])}{sel("waterHeater", "Water heater", A.waterHeater, ["electric", "gas", "heat-pump"])}
       {sel("generalAmps", "General circuits", String(A.generalAmps), ["15", "20"])}{sel("wire", "Cable", A.wire, ["nm", "mc"])}
       <div className="field"><label>Panel in</label><select value={A.panelRoomId ?? ""} onChange={(e) => setSet("panelRoomId", e.target.value)}><option value="">(automatic)</option>{layout.rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></div>
