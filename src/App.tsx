@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as pdfjs from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { SymbolMark } from "./components/SymbolMark";
@@ -90,6 +90,7 @@ import { printedArea } from "./lib/resi/review";
 import { History, newHistory, push, redo as redoH, undo as undoH, canRedo, canUndo } from "./lib/history";
 import { Measurement, Takeoff, UNITS, MAX_LAYER_DEPTH, layerDepth, layerDescendants, layerItems, layerTree, layerVisible, nextSeq, deleteLayer, ensureLayer, costKey, extended, measureLabel, quantity, scaleFor, setScale, shapeOf, summarize, summaryCsv, toCsv } from "./lib/takeoff";
 import { ToolChest, ToolPreset, addTool, defaultChest, newId, upgradeChest } from "./lib/toolchest";
+const SketchTool = lazy(() => import("./components/Sketch"));
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -173,8 +174,8 @@ export function App() {
   const [activeLayer, setActiveLayer] = useState("l1");
   const [selIds, setSelIds] = useState<string[]>([]);
   const [chest, setChestState] = useState<ToolChest>(() => { const saved = store.get<ToolChest>(CHEST_KEY); const c = saved ? upgradeChest(saved) : defaultChest(); if (saved) store.set(CHEST_KEY, c); return c; });
-  const [leftTab, setLeftTab] = useState<"pages" | "chest" | "layers" | "search" | "bookmarks" | null>("pages");
-  const [rightTab, setRightTab] = useState<"props" | "qty" | "markups" | "keys" | "counts" | "spaces" | "compare" | "pipe" | "autotk" | "resi" | "comm" | null>("props");
+  const [leftTab, setLeftTab] = useState<"pages" | "chest" | "layers" | "search" | "bookmarks" | null>(() => (window.innerWidth < 700 ? null : "pages"));
+  const [rightTab, setRightTab] = useState<"props" | "qty" | "markups" | "keys" | "counts" | "spaces" | "compare" | "pipe" | "autotk" | "resi" | "comm" | null>(() => (window.innerWidth < 700 ? null : "props")); // on a phone the side panels would cover the start screen
   const fileIn = useRef<HTMLInputElement>(null);
   const loadIn = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState("");
@@ -271,6 +272,7 @@ export function App() {
   const liveRef = useRef<Record<string, Pt[]> | null>(null);
   const justDragged = useRef(0);
   const autoTried = useRef(new Set<string>());
+  const [sketchOpen, setSketchOpen] = useState(false);
 
   const apply = useCallback((fn: (x: Takeoff) => Takeoff) => setHist((h) => push(h, fn(h.present))), []);
   const setChest = (c: ToolChest) => { setChestState(c); store.set(CHEST_KEY, c); };
@@ -364,6 +366,16 @@ export function App() {
       } catch { say(`Couldn't open ${f.name}.`); }
     }
     if (n > 1) say(`Opened ${n} files, each in its own tab.`);
+  };
+  /** A sheet as a picture for the hand-drawing tool, with its real size: 200 dots per inch, less on very large sheets. */
+  const pageForSketch = async (d: pdfjs.PDFDocumentProxy, n: number, name: string) => {
+    const p = await d.getPage(n), b = p.getViewport({ scale: 1 }), z = Math.min(200 / 72, 4400 / Math.max(b.width, b.height)), vp = p.getViewport({ scale: z }), c = document.createElement("canvas"); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    const cx = c.getContext("2d")!; cx.fillStyle = "#fff"; cx.fillRect(0, 0, c.width, c.height); await p.render({ canvasContext: cx, viewport: vp }).promise; return { name, canvas: c, paper: z * 72 };
+  };
+  /** Open a plan made from a hand drawing, with its scale already set. */
+  const openSketchPlan = async (name: string, bytes: Uint8Array, feetPerPaperInch: number, rooms: Takeoff["resi"]) => {
+    const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer; void savePdf(keyFor(name, bytes.length), bytes.slice()).then((ok) => { if (ok) void askToKeep(); });
+    await openBytes(name, bytes.length, ab, { takeoff: { ...empty(), feetPerUnit: { 1: presetFeetPerUnit(feetPerPaperInch) }, resi: rooms }, job: null }); setSketchOpen(false); say("Opened the plan with its scale set. Rooms, devices and circuits work on it like any print.");
   };
   /** Open something from the start screen's list: from this browser if the print is saved, otherwise ask for the PDF. */
   const openSaved = async (e: SavedEntry) => {
@@ -1902,7 +1914,7 @@ export function App() {
 
   const menus: Menu[] = [
     { label: "File", items: [
-      { label: "Open PDFs or pictures…", onClick: () => fileIn.current?.click() }, { label: "Load takeoff…", onClick: () => loadIn.current?.click() }, { sep: true, label: "" },
+      { label: "Open PDFs or pictures…", onClick: () => fileIn.current?.click() }, { label: "Turn a hand drawing into a plan (PDF, DXF)…", onClick: () => setSketchOpen(true) }, { label: "Load takeoff…", onClick: () => loadIn.current?.click() }, { sep: true, label: "" },
       { label: "Save takeoff (JSON)", shortcut: "Ctrl+S", disabled: !doc, onClick: () => run("save") },
       { label: "Export PDF with markups…", disabled: !doc || busy, onClick: () => run("export:pdf") },
       { label: "Export PDF with switchable layers…", disabled: !doc || busy, onClick: () => run("export:pdflayers") },
@@ -1984,7 +1996,7 @@ export function App() {
     { id: "xpc", label: "Send to Preconexa", run: () => run("export:preconexa") },
     { id: "xpf", label: "Save Preconexa file (JSON)", run: () => run("export:preconexa-file") },
     { id: "ocr", label: "Read this scanned sheet (OCR)", run: () => run("ocr:page") },
-    { id: "autotakeoff", label: "Auto takeoff: legend symbols, circuits, runs and specs", run: () => run("autotakeoff") }, { id: "resi", label: "Residential layout: rooms, devices, circuits, panel", run: () => run("resi") }, { id: "comm", label: "Commercial layout: rooms, devices, three-phase panels, transformers, one-line", run: () => run("comm") }, { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "roundsyms", label: "Count round symbols on this sheet (receptacles, J-boxes, rough-ins)", run: () => run("roundsyms") }, { id: "oneline", label: "Read the one-line: breakers, feeders and loads", run: () => run("oneline") }, { id: "panels", label: "Read panel schedules: breakers and circuits", run: () => run("panels") }, { id: "idlabels", label: "Label measured runs with IDs and lengths", run: () => run("idlabels") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
+    { id: "autotakeoff", label: "Auto takeoff: legend symbols, circuits, runs and specs", run: () => run("autotakeoff") }, { id: "sketch", label: "Turn a hand drawing into a plan (PDF, DXF for AutoCAD)", run: () => setSketchOpen(true) }, { id: "resi", label: "Residential layout: rooms, devices, circuits, panel", run: () => run("resi") }, { id: "comm", label: "Commercial layout: rooms, devices, three-phase panels, transformers, one-line", run: () => run("comm") }, { id: "autotags", label: "Auto-count tags from the sheet text", run: () => run("autotags") }, { id: "roundsyms", label: "Count round symbols on this sheet (receptacles, J-boxes, rough-ins)", run: () => run("roundsyms") }, { id: "oneline", label: "Read the one-line: breakers, feeders and loads", run: () => run("oneline") }, { id: "panels", label: "Read panel schedules: breakers and circuits", run: () => run("panels") }, { id: "idlabels", label: "Label measured runs with IDs and lengths", run: () => run("idlabels") }, { id: "pdflayers", label: "Export PDF with switchable layers", run: () => run("export:pdflayers") }, { id: "pipe", label: "Project pipe footage", run: () => setRightTab("pipe") },
     { id: "cp", label: "Copy selected markups to other pages (same spot)", run: () => run("copy:pages") }, { id: "cmp", label: "Overlay sheets (compare revisions)", run: () => setRightTab("compare") },
     { id: "ext", label: "Extract pages to a new PDF", run: () => run("doc:extract") }, { id: "dpg", label: "Delete pages (new PDF)", run: () => run("doc:delete") }, { id: "rot", label: "Rotate pages (new PDF)", run: () => run("doc:rotate") },
     { id: "mrg", label: "Merge another PDF", run: () => run("doc:merge") }, { id: "hdr", label: "Add header / footer / page numbers", run: () => run("doc:stamp") },
@@ -2676,6 +2688,7 @@ export function App() {
               style={{ position: "absolute", inset: 0, overflow: "auto", background: "#c9d1dc", cursor: cursorStyle, touchAction: "none" }}>
               {!doc && <div style={{ padding: 32, maxWidth: 640 }}><h3 style={{ marginTop: 0 }}>Open a drawing to start</h3>
                 <button className="btn" onClick={() => fileIn.current?.click()}><Icon name="open" size={16} />Open PDFs or pictures…</button>
+                <button className="btn" onClick={() => setSketchOpen(true)}>Turn a hand drawing into a plan…</button>
                 <p className="muted">You can pick several at once, or drag files onto this window. Each opens in its own tab. Scroll to zoom. Press <b>W</b> to make the wheel change pages. Press the wheel and drag (or hold Space and drag) to move the page.</p>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", margin: "10px 0" }}>
                   <button className="btn" onClick={() => void backupAll(false)} title="Takeoffs only, small file">Back up takeoffs</button>
@@ -2822,6 +2835,8 @@ export function App() {
         <span>Layer: <b>{layerOf(activeLayer)?.name ?? "–"}</b></span>
         <span>Page <b>{doc ? `${page} / ${pageCount}` : "–"}</b></span><span><b>{Math.round(zoom * 100)}%</b></span>
       </div>
+      {sketchOpen && <Suspense fallback={null}><SketchTool onClose={() => setSketchOpen(false)} current={doc ? () => pageForSketch(doc, page, fileName) : null} onOpen={(n, b, f, r) => void openSketchPlan(n, b, f, r)}
+        renderPdf={async (f, n) => { const d = await pdfjs.getDocument({ data: await f.arrayBuffer() }).promise; return { src: await pageForSketch(d, n, f.name), pages: d.numPages }; }} /></Suspense>}
       {arrayOpen && <ArrayDialog feetPerUnit={fpu} onApply={doArray} onClose={() => setArrayOpen(false)} />}
       {palette && <CommandPalette items={paletteItems} onClose={() => setPalette(false)} />}
       {ctx && <ContextMenu x={ctx.x} y={ctx.y} items={ctx.items} onClose={() => setCtx(null)} />}
