@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import type { CtxItem } from "./ContextMenu";
 import type { ReactNode, RefObject } from "react";
 import type { Takeoff } from "../lib/takeoff";
 import { StdSymbol } from "./StdSymbol";
@@ -257,5 +258,15 @@ export function useComm(a: CommArgs) {
     {layout && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", fontSize: 12, margin: "0 0 8px", padding: "4px 6px", background: "#f1f5f9", borderRadius: 4 }}><b>Show</b>{([["rooms", "Rooms"], ["lighting", "Lighting"], ["power", "Power"], ["low", "Fire alarm and data"]] as const).map(([k, n]) => <label key={k}><input type="checkbox" checked={layers[k]} onChange={(e) => setLayers({ ...layers, [k]: e.target.checked })} /> {n}</label>)}<select value={layers.wires} title="Circuit runs" onChange={(e) => setLayers({ ...layers, wires: e.target.value as "all" })}><option value="selected">Selected circuit's wiring</option><option value="all">All wiring</option><option value="none">No wiring</option></select></div>}
     {modeBar}{{ rooms: roomsTab, devices: devicesTab, circuits: circuitsTab, panels: panelsTab, oneline: onelineTab, qty: qtyTab, setup: setupTab }[tab]()}
   </div>;
-  return { panel, overlay, active, onPlanClick, layout, rooms: layout?.rooms ?? null };
+  const doing = mode.k === "add" ? `Adding ${KINDS[mode.kind].label}: click where each one goes.` : mode.k === "wire" ? (mode.circuitId ? `Wiring ${mode.circuitId}: click each device it feeds. Click one again to take it off.` : "Click the first device of the circuit.") : null;
+  /** Right-click on a device. Null when no device is there. */
+  const menuAt = (at: Pt): CtxItem[] | null => {
+    if (!layout || !fpu) return null; const p = { x: at.x * fpu, y: at.y * fpu }, r = Math.max(tol(14), 0.8), d = layout.devices.filter(shown).reduce<(typeof layout.devices)[number] | null>((b, x) => (dist(x.at, p) <= r && (!b || dist(x.at, p) < dist(b.at, p)) ? x : b), null); if (!d) return null;
+    const c = circuitOf(d.id), name = KINDS[d.kind].label; setSelDev(d.id); setSelC(c?.id ?? null); setSelPanel(null);
+    return [{ label: `${name}${c ? `, circuit ${c.id}` : ""}`, header: true }, { label: "Add more of these", onClick: () => { setMode({ k: "add", kind: d.kind }); say(`Click where each ${name.toLowerCase()} goes.`); } },
+      ...(supplyOf(d, layout.assumptions) ? [{ label: c ? `Continue circuit ${c.id} from here` : "Start a circuit here", onClick: () => { const id = c?.id ?? run({ op: "addCircuit", deviceIds: [d.id] })?.made; if (id) { setMode({ k: "wire", circuitId: id }); setSelC(id); say(`Circuit ${id}: click each device it feeds. Click one again to take it off.`); } } } as CtxItem] : []),
+      ...(c ? [{ label: `Take it off circuit ${c.id}`, onClick: () => { run({ op: "takeOff", deviceId: d.id }); } } as CtxItem] : []),
+      { label: "Turn it a quarter turn", onClick: () => { run({ op: "updateDevice", id: d.id, patch: { rot: normDeg((d.rot ?? 0) + 90) } }); } }, { sep: true, label: "" }, { label: "Delete", onClick: () => { run({ op: "deleteDevice", id: d.id }); setSelDev(null); say(`${name} deleted. Undo (Ctrl+Z) brings it back.`); } }];
+  };
+  return { panel, overlay, active, doing, menuAt, cancel: () => setMode({ k: "none" }), onPlanClick, layout, rooms: layout?.rooms ?? null };
 }

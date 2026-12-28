@@ -941,7 +941,7 @@ export function App() {
       setSelIds(selIds.includes(m.id) ? selIds.filter((i) => !g.includes(i)) : [...selIds.filter((i) => !g.includes(i)), ...g]);
       return;
     }
-    setRightTab((r) => r ?? "props");
+    if (window.innerWidth >= 700) setRightTab((r) => r ?? "props"); // on a phone the panel would cover the sheet: Details or the menu opens it
     let ids = selIds;
     if (idx != null) { if (selIds.length !== 1 || selIds[0] !== m.id) { ids = [m.id]; setSelIds(ids); } }
     else if (!selIds.includes(m.id)) { ids = groupOf(m); setSelIds(ids); }
@@ -1020,7 +1020,9 @@ export function App() {
     e.preventDefault();
     if (!doc || panStart.current?.moved) return;
     const at = { x: e.clientX, y: e.clientY };
-    const p = resolve(e, true).p;
+    const p = resolve(e, true).p, dev = draft.length ? null : comm.menuAt(p) ?? resi.menuAt(p);
+    // a device, in a house or commercial layout: add more, carry on its circuit, or delete it right there
+    if (dev || resi.doing || comm.doing || resi.active || comm.active) { const stop = resi.doing || comm.doing || resi.active || comm.active ? [{ label: "Done", shortcut: "Esc", onClick: () => { resi.cancel(); comm.cancel(); } } as CtxItem] : []; setCtx({ ...at, items: [...(dev ?? []), ...(dev && stop.length ? [{ sep: true, label: "" } as CtxItem] : []), ...stop] }); return; }
     if (draft.length && tool !== "select") {
       setCtx({ ...at, items: [
         { label: "Finish", shortcut: "Enter", onClick: finish }, { label: "Remove last point", shortcut: "Backspace", onClick: () => run("backspace-point") },
@@ -1030,6 +1032,7 @@ export function App() {
     const h = hitTest(p);
     if (!h) {
       setCtx({ ...at, items: [
+        ...(tool !== "select" && tool !== "pan" ? [{ label: preset ? `Stop placing ${preset.name}` : "Done with this tool", shortcut: "Esc", onClick: () => { setPreset(null); countLabel.current = null; run("tool:select"); } } as CtxItem, { sep: true, label: "" } as CtxItem] : []),
         { label: "Select", shortcut: "V", checked: tool === "select", onClick: () => run("tool:select") }, { label: "Pan", shortcut: "Shift+V", checked: tool === "pan", onClick: () => run("tool:pan") },
         { sep: true, label: "" }, { label: "Paste here", shortcut: "Ctrl+V", onClick: () => pasteAt(p) }, { label: "Select all on this page", shortcut: "Ctrl+A", onClick: () => run("select:all") },
         { sep: true, label: "" }, { label: "Fit width", shortcut: "Ctrl+0", onClick: () => run("zoom:fit") },
@@ -1050,7 +1053,11 @@ export function App() {
         { sep: true, label: "" }, { label: "Delete", shortcut: "Del", onClick: () => removeIds(selIds) }] });
       return;
     }
+    // a counted device: the three things people want first
+    const same = m.kind === "count" ? t.measurements.filter((y) => y.kind === "count" && y.page === m.page && y.label === m.label && y.layerId === m.layerId && !y.locked) : [], here = same.reduce((n, y) => n + y.pts.length, 0);
     const items: CtxItem[] = [
+      ...(m.kind === "count" ? [{ label: m.label || "Count", header: true }, { label: "Add more of these", onClick: () => armCount(m) }, { label: "Count something else", onClick: () => run("tool:count") },
+        { label: "Delete this one", shortcut: "Del", disabled: lk, onClick: () => { const r = m.pts.length > 1 && vertex != null ? m.pts.filter((_, i) => i !== vertex) : null; if (r) patchM(m.id, { pts: r }); else { removeIds([m.id]); } } }, ...(here > 1 ? [{ label: `Delete all ${here} on this page`, onClick: () => { removeIds(same.map((y) => y.id)); say(`Deleted ${here}. Undo (Ctrl+Z) brings them back.`); } }] : []), { sep: true, label: "" }] as CtxItem[] : []),
       { label: "Properties", onClick: () => { setSelected(m.id); setRightTab("props"); } },
       ...(sh === "link" ? [{ label: "Open link", onClick: () => openLink(m) } as CtxItem] : []),
       { label: lk ? "Unlock" : "Lock", shortcut: "Ctrl+L", onClick: () => toggleLock(m.id) },
@@ -1074,9 +1081,16 @@ export function App() {
     if (m.kind === "area") items.push({ label: m.isSpace ? "Unmark as space" : "Make this a space (room/zone)", onClick: () => patchM(m.id, { isSpace: !m.isSpace }) });
     items.push({ label: "Copy to other pages…", onClick: () => { setSelected(m.id); setTimeout(copyToPages, 0); } });
     if (m.kind !== "count" && m.kind !== "markup") items.push({ label: m.hideLabel ? "Show measurement text" : "Hide measurement text", onClick: () => patchM(m.id, { hideLabel: !m.hideLabel }) });
-    items.push({ sep: true, label: "" }, { label: "Delete", shortcut: "Del", disabled: lk, onClick: () => removeM(m) });
+    if (m.kind !== "count") items.push({ sep: true, label: "" }, { label: "Delete", shortcut: "Del", disabled: lk, onClick: () => removeM(m) });
     setCtx({ ...at, items });
   };
+
+  // Holding a finger still opens the same menu a right-click does. iPhones send no right-click of their own.
+  const hold = useRef<{ x: number; y: number; t: number; fired: boolean } | null>(null);
+  const holdStart = (e: React.TouchEvent<SVGSVGElement>) => { if (hold.current) clearTimeout(hold.current.t); hold.current = null; const q = e.touches[0]; if (e.touches.length !== 1 || !q || draft.length) return; const at = { clientX: q.clientX, clientY: q.clientY, preventDefault() {}, stopPropagation() {} }; const h = { x: q.clientX, y: q.clientY, fired: false, t: 0 }; h.t = window.setTimeout(() => { h.fired = true; if (panStart.current) panStart.current.moved = false; openCtxRef.current(at as unknown as React.MouseEvent<SVGSVGElement>); }, 550); hold.current = h; };
+  const holdMove = (e: React.TouchEvent) => { const h = hold.current, q = e.touches[0]; if (h && !h.fired && q && Math.hypot(q.clientX - h.x, q.clientY - h.y) > 9) { clearTimeout(h.t); hold.current = null; } };
+  const holdEnd = (e: React.TouchEvent) => { const h = hold.current; if (!h) return; clearTimeout(h.t); hold.current = null; if (h.fired && e.cancelable) e.preventDefault(); };
+  const openCtxRef = useRef(openCtx); openCtxRef.current = openCtx;
 
   // ---- Dynamic Fill: click inside a closed room and trace it from the rendered sheet ----
   const runDynFill = async (p: Pt) => {
@@ -1790,7 +1804,7 @@ export function App() {
       case "lock:toggle": toggleLock(null); break;
       case "backspace-point": setDraft((d) => d.slice(0, -1)); break;
       case "finish": finish(); break;
-      case "cancel": if (ctx) setCtx(null); else if (drag.current) dragCancel(); else if (draft.length || capRect) { setDraft([]); setCapRect(null); } else if (auto) { setAuto(null); autoRef.current = null; } else if (selIds.length && tool === "select") setSelIds([]); else { setTool("select"); setPreset(null); countLabel.current = null; } break;
+      case "cancel": if (ctx) setCtx(null); else if (resi.doing || comm.doing) { resi.cancel(); comm.cancel(); } else if (drag.current) dragCancel(); else if (draft.length || capRect) { setDraft([]); setCapRect(null); } else if (auto) { setAuto(null); autoRef.current = null; } else if (selIds.length && tool === "select") setSelIds([]); else { setTool("select"); setPreset(null); countLabel.current = null; } break;
     }
   };
   const arm = (p: ToolPreset) => { setPreset(p); setTool(toolForPreset(p.kind, p.shape).id); setDraft([]); };
@@ -2661,8 +2675,11 @@ export function App() {
       </div>}
       {simple && <><StepBar steps={steps} step={step} setStep={setStep} needsPrint={!doc} />
         {doc && tool === "stamp" ? <div className="step-guide quiet"><span>Pick a stamp, then click where it goes.</span><select className="btn" value={stampId} aria-label="Which stamp" onChange={(e) => setStampId(e.target.value)}>{STAMPS.map((x) => <option key={x.id} value={x.id}>{x.text}</option>)}<option value={CUSTOM_STAMP}>Custom text…</option></select><label><input type="checkbox" checked={stampDated} onChange={(e) => setStampDated(e.target.checked)} /> add date</label><button className="btn primary" onClick={() => run("tool:select")}>Done</button></div>
+          : doc && (resi.doing || comm.doing) ? <Guide quiet text={(resi.doing ?? comm.doing)!} action={{ label: "Done", go: () => { resi.cancel(); comm.cancel(); } }} />
           : doc && tool !== "select" && tool !== "pan" ? <Guide quiet text={`${preset ? preset.name : TOOL_BY_ID[tool]?.label ?? "Set the scale"}: ${hintFor(tool)}`} action={{ label: "Done", go: () => { if (draft.length) finish(); run("tool:select"); } }} />
-          : doc && !fpu ? <Guide text="This sheet has no scale yet. Set it before you measure." action={{ label: "Pick a scale", go: () => setRightTab("qty") }} /> : null}</>}
+          : doc && !fpu ? <Guide text="This sheet has no scale yet. Set it before you measure." action={{ label: "Pick a scale", go: () => setRightTab("qty") }} />
+          // the strip stays when nothing is going on, so the sheet doesn't jump under the pointer when a tool is put down
+          : doc ? <Guide quiet text={matchMedia("(pointer: coarse)").matches ? "Press and hold a device or mark for its menu." : "Right-click any device or mark to add more, carry on, or delete it."} /> : null}</>}
       <div className="toolbar" hidden={simple}>
         <div className="tb-group">
           {tb("open", "Open PDFs or pictures (each opens in its own tab)", () => fileIn.current?.click())}
@@ -2791,7 +2808,7 @@ export function App() {
                 {cmp && cmp.base !== "orig" && <svg width={0} height={0} style={{ position: "absolute" }}><filter id="baseTint" colorInterpolationFilters="sRGB"><feColorMatrix type="matrix" values={tintMatrix(OVERLAY_RGB[cmp.base])} /></filter></svg>}
                 {cmp && <canvas ref={cmpCanvas} style={{ position: "absolute", left: 0, top: 0, pointerEvents: "none", display: cmp.vis ? "block" : "none", mixBlendMode: cmp.blend, opacity: cmp.op, transformOrigin: "0 0", transform: `translate(${cmp.dx * zoom}px, ${cmp.dy * zoom}px) scale(${cmp.sc})` }} />}
                 <svg ref={svg} width={pageSize.w * zoom} height={pageSize.h * zoom} viewBox={`0 0 ${pageSize.w} ${pageSize.h}`}
-                  style={{ position: "absolute", inset: 0 }} onClick={onSvgClick} onDoubleClick={(e) => { if (tool === "select") { const h = hitTest(resolve(e, true).p); if (h && shapeOf(h.m) === "link") openLink(h.m); return; } if (tool === "polylength" || tool === "area") finish(); }} onContextMenu={openCtx}
+                  style={{ position: "absolute", inset: 0 }} onClick={onSvgClick} onDoubleClick={(e) => { if (tool === "select") { const h = hitTest(resolve(e, true).p); if (h && shapeOf(h.m) === "link") openLink(h.m); return; } if (tool === "polylength" || tool === "area") finish(); }} onContextMenu={openCtx} onTouchStart={holdStart} onTouchMove={holdMove} onTouchEnd={holdEnd} onTouchCancel={holdEnd}
                   onPointerMove={(e) => {
                     if (drag.current) { dragMove(e); return; }
                     if (eraseRef.current) { eraseAt(resolve(e, true).p); return; }

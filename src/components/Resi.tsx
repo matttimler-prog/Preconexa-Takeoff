@@ -3,6 +3,7 @@ import type { ReactNode, RefObject } from "react";
 import type { Takeoff } from "../lib/takeoff";
 import type { Pt } from "../lib/measure";
 import { ElecSymbol, SymbolIcon } from "./ElecSymbol";
+import type { CtxItem } from "./ContextMenu";
 import { scoreRooms } from "../lib/resi/scorecard";
 import { areaCheck, removeVertex, roomColor, roomFlags, splitEdge } from "../lib/resi/review";
 import type { Circuit, DeviceKind, Layout, Opening, Room, RoomType } from "../lib/resi/types";
@@ -862,7 +863,21 @@ export function useResi(a: ResiArgs) {
     </div>
   );
 
-  return { panel, overlay, onPlanClick, active, hasLayout: !!layout, cancel: () => setMode({ k: "none" }), mode };
+  /** What the next click does, for the strip above the sheet. */
+  const doing = mode.k === "add" ? `Adding ${DEVICE_LABEL[mode.kind]}: click where each one goes.` : mode.k === "wire" ? (mode.circuitId ? `Wiring circuit ${mode.circuitId}: click each next device in cable order. Click one again to take it off.` : "Click the first device of the circuit.") : mode.k === "homerun" ? "Click the device the home run lands on." : mode.k === "tie" ? "Click the device to move, then the one it ties in after." : null;
+  /** Right-click on a device: everything you'd do to it, without going to the panel. Null when no device is there. */
+  const menuAt = (p: Pt): CtxItem[] | null => {
+    if (!layout || !fpu || !layers.devices) return null; const ft = pageToFt(p), r = Math.max(tolFt(14), 0.6), d = layout.devices.filter((x) => !(x as { page?: number }).page || (x as { page?: number }).page === page).reduce<(typeof layout.devices)[number] | null>((b, x) => (dist(x.at, ft) <= r && (!b || dist(x.at, ft) < dist(b.at, ft)) ? x : b), null); if (!d) return null;
+    const c = layout.circuits.find((x) => x.deviceIds.includes(d.id)), name = DEVICE_LABEL[d.kind], cat = categoryOf(d, layout.rooms, layout.assumptions); setSelDev(d.id); setSelCircuit(c?.id ?? null);
+    const go = () => { if (c) { setMode({ k: "wire", circuitId: c.id }); say(`Circuit ${c.id}: click each next device in cable order. Click one again to take it off.`); return; } const had = new Set(layout.circuits.map((x) => x.id)), nl = run([{ op: "addCircuit", deviceIds: [d.id], ...(cat ? { amps: cat.amps, volts: cat.volts, kind: cat.kind } : {}) }]), made = nl?.circuits.find((x) => !had.has(x.id) && x.deviceIds.includes(d.id)); if (made) { setMode({ k: "wire", circuitId: made.id }); setSelCircuit(made.id); say(`Circuit ${made.id} started here: this is the home run end. Click each next device.`); } };
+    return [{ label: `${name}${c ? `, circuit ${c.id}` : ""}`, header: true },
+      { label: "Add more of these", onClick: () => { setMode({ k: "add", kind: d.kind }); say(`Click where each ${name.toLowerCase()} goes.`); } },
+      ...(d.kind === "panel" ? [] : [{ label: c ? `Continue circuit ${c.id} from here` : "Start a circuit here", onClick: go } as CtxItem]),
+      ...(c && c.homeRunDeviceId !== d.id ? [{ label: "Land the home run here", onClick: () => { run([{ op: "setHomeRun", circuitId: c.id, deviceId: d.id }]); say("Home run set."); } } as CtxItem] : []),
+      ...(c ? [{ label: `Take it off circuit ${c.id}`, onClick: () => { run([{ op: "removeFromCircuit", circuitId: c.id, deviceId: d.id }]); say(`Took it off ${c.id}.`); } } as CtxItem] : []),
+      { label: "Turn it a quarter turn", shortcut: "]", onClick: () => { run([{ op: "rotateDevice", id: d.id, by: 90 }]); } }, { sep: true, label: "" }, { label: "Delete", onClick: () => { run([{ op: "deleteDevice", id: d.id }]); setSelDev(null); say(`${name} deleted. Undo (Ctrl+Z) brings it back.`); } }];
+  };
+  return { panel, overlay, onPlanClick, active, doing, menuAt, hasLayout: !!layout, cancel: () => setMode({ k: "none" }), mode };
 }
 
 function CircuitRow({ c, layout, sel, onSel, run, setMode, mode, setSelDev }: { c: Circuit; layout: Layout; sel: boolean; onSel: () => void; run: (o: Op[]) => Layout | null; setMode: (m: Mode) => void; mode: Mode; setSelDev: (id: string | null) => void }) {
