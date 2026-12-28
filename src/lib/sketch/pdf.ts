@@ -8,7 +8,7 @@ import type { Pt, Sketch } from "./model";
 import type { Plan } from "./plan";
 import type { Solved } from "./solve";
 
-export const SHEETS = [{ id: "letter", label: 'Letter, 11 x 8 1/2"', w: 11, h: 8.5 }, { id: "tabloid", label: 'Tabloid, 17 x 11"', w: 17, h: 11 }, { id: "archb", label: 'Arch B, 18 x 12"', w: 18, h: 12 }, { id: "archc", label: 'Arch C, 24 x 18"', w: 24, h: 18 }, { id: "archd", label: 'Arch D, 36 x 24"', w: 36, h: 24 }] as const;
+export const SHEETS = [{ id: "letter", label: 'Letter, 11 x 8 1/2"', w: 11, h: 8.5 }, { id: "tabloid", label: 'Tabloid, 17 x 11"', w: 17, h: 11 }, { id: "archb", label: 'Arch B, 18 x 12"', w: 18, h: 12 }, { id: "archc", label: 'Arch C, 24 x 18"', w: 24, h: 18 }, { id: "archd", label: 'Arch D, 36 x 24"', w: 36, h: 24 }, { id: "ansid", label: 'ANSI D, 34 x 22"', w: 34, h: 22 }, { id: "arche1", label: 'Arch E1, 42 x 30"', w: 42, h: 30 }, { id: "arche", label: 'Arch E, 48 x 36"', w: 48, h: 36 }] as const;
 export type Sheet = (typeof SHEETS)[number];
 export const SCALES = SCALE_PRESETS.filter((p) => p.label.includes("1'-0") && p.feetPerPaperInch >= 1.9);
 const M = 0.4, foot = (s: Sheet) => (s.w > 20 ? 1.5 : 1.15);
@@ -16,7 +16,7 @@ const M = 0.4, foot = (s: Sheet) => (s.w > 20 ? 1.5 : 1.15);
 /** Whether the plan fits a sheet at a scale (feet per paper inch), and the largest scale that does. */
 export function fits(plan: Plan, sheet: Sheet, fpi: number): boolean { const k = fpi * 12; return (plan.box.x1 - plan.box.x0) / k + PAPER.all <= sheet.w - 2 * M - 0.2 && (plan.box.y1 - plan.box.y0) / k + PAPER.all <= sheet.h - 2 * M - foot(sheet) - 0.2; }
 export function bestScale(plan: Plan, sheet: Sheet): number | null { return [...SCALES].sort((a, b) => a.feetPerPaperInch - b.feetPerPaperInch).find((s) => fits(plan, sheet, s.feetPerPaperInch))?.feetPerPaperInch ?? null; }
-export function bestSheet(plan: Plan): { sheet: Sheet; fpi: number } { for (const min of [4, 8, 16]) for (const sheet of SHEETS) { const f = bestScale(plan, sheet); if (f && f <= min + 0.01) return { sheet, fpi: f }; } return { sheet: SHEETS[4], fpi: 16 }; }
+export function bestSheet(plan: Plan): { sheet: Sheet; fpi: number } { for (const min of [4, 8, 16]) for (const sheet of SHEETS.slice(0, 5)) { const f = bestScale(plan, sheet); if (f && f <= min + 0.01) return { sheet, fpi: f }; } return { sheet: SHEETS[4], fpi: 16 }; }
 
 /** Real inches to PDF points (y up) for a plan centered in the drawing area of its sheet. */
 export function placeOn(plan: Plan, sheet: Sheet, fpi: number): (p: Pt) => Pt {

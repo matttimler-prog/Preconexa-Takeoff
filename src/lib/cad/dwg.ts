@@ -6,6 +6,8 @@ import { extents, LTS, LTYPES, norm, polar, shapes, type Block, type Drawing, ty
 import { cadText, cleanName, deep, namedBlocks, symbolBlocks, symbolShapes, toAci } from "./dxf";
 import { PATTERNS, type Pat } from "./hatch";
 import { START } from "./dwgstart";
+import { MEDIA, WINDOWS, sheetParts, tabNames, type SheetInfo } from "./layout";
+import { SHEETS } from "../sketch/pdf";
 
 const un64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const TAB = Uint16Array.from({ length: 256 }, (_, i) => { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? (c >> 1) ^ 0xa001 : c >> 1; return c; });
@@ -41,7 +43,8 @@ const RAD = Math.PI / 180, ok = (s: Shape) => { if (s.k === "fill") return s.loo
 /** Blue that reads on AutoCAD's dark screen. */
 const color = (hex: string) => { const c = toAci(hex); return c === 160 ? 140 : c; };
 
-export function writeDwg(d: Drawing, fmt: (n: number) => string): Uint8Array {
+/** `info` fills the title blocks of the sheets, which become layout tabs. */
+export function writeDwg(d: Drawing, fmt: (n: number) => string, info?: SheetInfo): Uint8Array {
   const id = START.ids, objs = new Map<number, Uint8Array>(START.objs.filter(([h]) => h !== id.layer0).map(([h, b]) => [h, un64(b)])); let next = id.next;
   // dash patterns: the starter drawing has only the solid one. 2 is their list; 36 and 37 are its "by block" and "by layer".
   const ltAt = new Map<LType | "", number>([["", id.ltype]]), lts = d.lts ?? LTS, wanted = new Set<LType>(); for (const l of d.layers) if (l.lt) wanted.add(l.lt); const everything = deep(d.ents); for (const e of everything) if (e.lt) wanted.add(e.lt);
@@ -96,11 +99,38 @@ export function writeDwg(d: Drawing, fmt: (n: number) => string): Uint8Array {
   next += all.length; all.forEach((m, i) => entity(start + i, m, id.model, i === 0, i === all.length - 1));
   for (const b of blockAt.values()) header(b.h, b.name, b.first, b.last, b.begin, b.end, b.used, 0);
   header(id.model, "*Model_Space", all.length ? start : 0, all.length ? start + all.length - 1 : 0, id.msBlock, id.msEnd, [], id.msLayout);
-  objs.set(id.blocks, record(48, id.blocks, (w) => { w.bl(0); w.bl(blockAt.size); }, (w) => { w.h(4, 0); w.h(3, 0); for (const b of blockAt.values()) w.h(2, b.h); w.h(3, id.model); w.h(3, id.paper); }));
+  // sheets: each is a layout tab with its own paper, title block and scaled windows. The tab AutoCAD thinks of as current keeps the starter's records, whose window links
+  // are known good for one window; so it holds a sheet with one view, or stays as the plain Layout1 when no sheet has just one.
+  const extraPapers: number[] = [], fresh = new Set<number>(), sheets = d.sheets ?? [];
+  if (sheets.length) {
+    const PAPER = { layout: 0x1e, begin: 0x1c, end: 0x1d, main: 0x31, view: 0x32, list: 0x0d, vxMain: 0x37, vxView: 0x38 }, names = tabNames(sheets), home = sheets.findIndex((q) => q.views.length === 1), tabs: [string, number][] = [["Model", id.msLayout]], about: SheetInfo = info ?? { head: null, name: "", scaleOf: (f) => `1" = ${+f.toFixed(2)}'` };
+    const windows = next++; extra.push(windows); objs.set(windows, record(51, windows, (w) => { w.bl(0); w.tv(WINDOWS); w.bit(1); w.bs(0); w.bit(0); w.bs(31 << 5); w.bs(8); }, (w) => { w.h(4, id.layers); w.h(3, 0); w.h(5, 0); w.h(5, id.plot); w.h(5, id.ltype); })); // window edges show on screen but don't plot
+    objs.set(id.layers, record(50, id.layers, (w) => { w.bl(0); w.bl(2 + extra.length); }, (w) => { w.h(4, 0); w.h(3, 0); for (const h of [id.layer0, id.defpoints, ...extra]) w.h(2, h); }));
+    const tab = (h: number, name: string, order: number, block: number, main: number, pw: number, ph: number, media: string) => { fresh.add(h); objs.set(h, record(514, h, (w) => {
+      w.bl(1); w.tv(""); w.tv("DWG To PDF.pc3"); w.bs(688); for (let k = 0; k < 4; k++) w.bd(0); w.bd(pw * 25.4); w.bd(ph * 25.4); w.tv(media); w.bd(0); w.bd(0); w.bs(0); w.bs(0); w.bs(5); for (let k = 0; k < 4; k++) w.bd(0); w.tv(""); w.bd(1); w.bd(1); w.tv(""); w.bs(16); w.bd(1 / 25.4); w.bd(0); w.bd(0);
+      w.tv(name); w.bl(order); w.bs(1); for (let k = 0; k < 3; k++) w.bd(0); w.rd(0); w.rd(0); w.rd(pw); w.rd(ph); for (const v of [0, 0, 0, 1, 0, 0, 0, 1, 0, 0]) w.bd(v); w.bs(0); for (const v of [0, 0, 0, pw, ph, 0]) w.bd(v);
+    }, (w) => { w.h(4, PAPER.list); w.h(4, PAPER.list); w.h(3, 0); w.h(4, block); w.h(4, main); w.h(5, 0); w.h(5, 0); })); };
+    sheets.forEach((q, i) => {
+      const size = SHEETS.find((z) => z.id === q.size) ?? SHEETS[4]!, here = i === home, block = here ? id.paper : next++, layout = here ? PAPER.layout : next++, begin = here ? PAPER.begin : next++, parts = sheetParts(q, size, about).flatMap((e) => shapes(e, fmt)).filter(ok).map((x) => draw(x, id.layer0)), n = 1 + q.views.length + parts.length, first = next; next += n; const end = here ? PAPER.end : next++;
+      const put1 = (h: number, k: number, type: number, on: number, data: (w: Bits) => void, more: number[], vx: number) => { const alone = k === 0 || k === n - 1; fresh.add(h); objs.set(h, record(type, h, (w) => { w.bit(0); w.bits(here ? 1 : 0, 2); w.bl(0); w.bit(alone ? 0 : 1); w.bs(256); w.bd(1); w.bits(0, 2); w.bits(0, 2); w.bs(0); w.rc(29); data(w); }, (w) => { if (!here) w.h(4, block); w.h(3, 0); if (alone) { w.h(4, k === 0 ? 0 : h - 1); w.h(4, k === n - 1 ? 0 : h + 1); } w.h(5, on); for (const m of more) w.h(5, m); if (type === 34) { w.h(5, 0); w.h(5, vx); w.h(5, 0); w.h(5, 0); } })); };
+      const pane = (h: number, k: number, c: Pt, ww: number, hh: number, at: Pt, tall: number, flags: number, vx: number) => put1(h, k, 34, windows, (w) => {
+        w.bd(c.x); w.bd(c.y); w.bd(0); w.bd(ww); w.bd(hh); for (const v of [0, 0, 0, 0, 0, 1, 0, tall, 50, 0, 0, 0]) w.bd(v); for (const v of [at.x, at.y, 0, 0, 0.5, 0.5, 0.5, 0.5]) w.rd(v); w.bs(1000); w.bl(0); w.bl(flags); w.tv(""); w.rc(0); w.bit(0); w.bit(1); for (const v of [0, 0, 0, 1, 0, 0, 0, 1, 0, 0]) w.bd(v); w.bs(0); }, [], vx);
+      const mid = { x: size.w / 2, y: size.h / 2 }; pane(first, 0, mid, size.w * 1.2, size.h * 1.2, mid, size.h * 1.2, 0x88020, here ? PAPER.vxMain : 0);
+      q.views.forEach((v, j) => pane(first + 1 + j, 1 + j, { x: v.x + v.w / 2, y: v.y + v.h / 2 }, v.w, v.h, v.c, v.h * v.fpi * 12, 0xc020, here ? PAPER.vxView : 0)); // locked, so zooming inside one can't change its scale
+      parts.forEach((m, j) => put1(first + 1 + q.views.length + j, 1 + q.views.length + j, m.type, m.on, m.data, m.ref ? [m.ref] : [], 0));
+      if (here) { for (const h of [PAPER.main, PAPER.view]) objs.delete(h); objs.set(PAPER.vxView, record(71, PAPER.vxView, (w) => { w.bl(0); w.tv("1"); w.bit(1); w.bs(0); w.bit(0); w.bit(1); }, (w) => { w.h(4, 0x36); w.h(3, 0); w.h(5, 0); w.h(4, first); w.h(5, 0); })); }
+      else { extraPapers.push(block); const edge = (type: number, h: number, t: string | null) => objs.set(h, record(type, h, (w) => { w.bit(0); w.bits(0, 2); w.bl(0); w.bit(0); w.bs(256); w.bd(1); w.bits(0, 2); w.bits(0, 2); w.bs(0); w.rc(29); if (t !== null) w.tv(t); }, (w) => { w.h(4, block); w.h(3, 0); w.h(4, 0); w.h(4, 0); w.h(5, id.layer0); })); edge(4, begin, `*Paper_Space${extraPapers.length - 1}`); edge(5, end, null); }
+      header(block, "*Paper_Space", first, first + n - 1, begin, end, [], layout); tabs.push([names[i]!, layout]);
+      tab(layout, names[i]!, i + 1, block, first, size.w, size.h, MEDIA[size.id] ?? "");
+    });
+    if (home < 0) { let spare = "Layout1"; while (names.some((q) => q.toLowerCase() === spare.toLowerCase())) spare += "-"; tab(PAPER.layout, spare, sheets.length + 1, id.paper, PAPER.main, 11, 8.5, MEDIA.letter!); tabs.push([spare, PAPER.layout]); }
+    objs.set(PAPER.list, record(42, PAPER.list, (w) => { w.bl(1); w.bl(tabs.length); w.bs(1); w.rc(0); for (const [q] of tabs) w.tv(q); }, (w) => { w.h(4, 0x0a); w.h(4, 0x0a); w.h(3, 0); for (const [, h] of tabs) w.h(2, h); }));
+  }
+  objs.set(id.blocks, record(48, id.blocks, (w) => { w.bl(0); w.bl(blockAt.size + extraPapers.length); }, (w) => { w.h(4, 0); w.h(3, 0); for (const b of blockAt.values()) w.h(2, b.h); for (const h of extraPapers) w.h(2, h); w.h(3, id.model); w.h(3, id.paper); }));
 
   // where the drawing is, so it opens zoomed to it on both tabs
-  const z = extents(d.ents) ?? { x0: 0, y0: 0, x1: 120, y1: 120 }, W = Math.max(1, z.x1 - z.x0), H = Math.max(1, z.y1 - z.y0), vh = Math.max(H, W / 1.8) * 1.1, val: Record<string, number> = { ...z, cx: (z.x0 + z.x1) / 2, cy: (z.y0 + z.y1) / 2, vh, vw: vh * 1.34, sh: Math.max(H, W * 0.75) * 1.08 }, vars = un64(START.vars);
-  for (const [h, at, k] of START.patch) { const p = new Bits(); if (k === "seed") for (let i = 3; i >= 0; i--) p.rc((next >>> (8 * i)) & 255); else p.rd(val[k]!); put(h === "H" ? vars : objs.get(h)!, at, p.done(), p.n); }
+  const z = extents(d.ents) ?? { x0: 0, y0: 0, x1: 120, y1: 120 }, W = Math.max(1, z.x1 - z.x0), H = Math.max(1, z.y1 - z.y0), vh = Math.max(H, W / 1.8) * 1.1, val: Record<string, number> = { ...z, cx: (z.x0 + z.x1) / 2, cy: (z.y0 + z.y1) / 2, vh, vw: vh * 1.34, sh: Math.max(H, W * 0.75) * 1.08 }, vars = un64(START.vars); vars[131 >> 3]! &= ~(128 >> (131 & 7)); // PSLTSCALE off: dashes are sized for the drawing, so windows must not size them again
+  for (const [h, at, k] of START.patch) { if (h !== "H" && (fresh.has(h) || !objs.has(h))) continue; const p = new Bits(); if (k === "seed") for (let i = 3; i >= 0; i--) p.rc((next >>> (8 * i)) & 255); else p.rd(val[k]!); put(h === "H" ? vars : objs.get(h)!, at, p.done(), p.n); }
 
   // the file: header, settings, classes, records, the index of where each record is, then the odds and ends
   const parts: Uint8Array[] = [], size = (b: Uint8Array[]) => b.reduce((s, x) => s + x.length, 0), le = (v: number, k: number) => Uint8Array.from({ length: k }, (_, i) => (v >>> (8 * i)) & 255), join = (b: Uint8Array[]) => { const o = new Uint8Array(size(b)); let q = 0; for (const x of b) { o.set(x, q); q += x.length; } return o; };

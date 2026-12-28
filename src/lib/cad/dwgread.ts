@@ -1,9 +1,11 @@
 /**
- * Reads DWG drawings saved by AutoCAD 2000, 2004, 2010, 2013 and 2018 and everything between that uses those formats. Runs in the browser; nothing is uploaded.
+ * Reads DWG drawings saved by AutoCAD 2000, 2004, 2007, 2010, 2013 and 2018 and everything between that uses those formats. Runs in the browser; nothing is uploaded.
  * Written from the published Open Design Specification for .dwg files. Each object is turned into the same numbered values a DXF holds, so both kinds of file are drawn by the same code.
  */
-import { buildDrawing, DxfError, fromAci, ltNamed, type DxfRead, type G, type Raw, type RawFile } from "./dxf";
+import { buildDrawing, unitOf, DxfError, fromAci, ltNamed, type DxfRead, type G, type Raw, type RawFile } from "./dxf";
 import type { LayerDef, Pt } from "./model";
+import { parts2007 } from "./dwg2007";
+import { sheetsFrom, WINDOWS, type RawLayout, type RawPane } from "./layout";
 
 const cp1252 = new TextDecoder("windows-1252"), DEG = 180 / Math.PI;
 type P3 = [number, number, number];
@@ -57,6 +59,9 @@ function parts2004(f: Uint8Array): Parts {
     const size = u32(sm, p), count = u32(sm, p + 8), max = u32(sm, p + 12), packed = u32(sm, p + 20) === 2, name = String.fromCharCode(...sm.subarray(p + 32, p + 96)).replace(/\0.*$/s, ""); p += 96; const want = /^AcDb:(Handles|AcDbObjects|Header|Classes)$/.test(name); if (size > 6e8) throw new DxfError("That drawing is too big to open here."); const o = want ? new Uint8Array(size) : null;
     for (let k = 0; k < count; k++, p += 16) { if (!o) continue; const at = page.get(u32(sm, p)), start = u32(sm, p + 8); if (at === undefined) continue; const mask = (0x4164536b ^ at) >>> 0, z = (u32(f, at + 8) ^ mask) >>> 0, raw = f.subarray(at + 32, at + 32 + z), d = packed ? unpack(raw, max) : raw; o.set(d.subarray(0, Math.max(0, Math.min(d.length, size - start))), start); } if (o) out.set(name, o);
   }
+  return named(out);
+}
+function named(out: Map<string, Uint8Array>): Parts {
   const objects = out.get("AcDb:AcDbObjects"), handles = out.get("AcDb:Handles"); if (!objects || !handles) throw new DxfError("That DWG is damaged: its objects are missing."); return { objects, handles, header: out.get("AcDb:Header") ?? null, classes: out.get("AcDb:Classes") ?? null, base: 0 };
 }
 function index(h: Uint8Array): Map<number, number> {
@@ -85,10 +90,10 @@ function noteWithLeaders(q: Bits, H: Bits, own: number, ver: number): Raw[] {
 
 type Rec = { raw: Raw | null; owner: number; mode: number; layer: number; lt: number | "solid" | null; block?: number; hidden: boolean; name: string };
 export function readDwg(f: Uint8Array): DxfRead {
-  const tag = String.fromCharCode(...f.slice(0, 6)), ver = ({ AC1015: 2000, AC1018: 2004, AC1024: 2010, AC1027: 2013, AC1032: 2018 } as Record<string, number>)[tag];
-  if (!ver) throw new DxfError(tag === "AC1021" ? "That DWG is in the AutoCAD 2007 format, which can't be opened here yet. In AutoCAD, use Save As and pick 2018 or 2000, or save a DXF." : /^AC10/.test(tag) ? "That DWG is from before AutoCAD 2000. Save it again in a newer format, then open it here." : "That file isn't a DWG drawing.");
-  let part: Parts; try { part = ver === 2000 ? parts2000(f) : parts2004(f); } catch (e) { throw e instanceof DxfError ? e : new DxfError("That DWG is damaged and couldn't be read."); }
-  const b = part.objects, at = index(part.handles), cls = classNames(part.classes, ver), vars = part.header ? settings(part.header, ver) : new Map<string, string>(), skipped: Record<string, number> = {}, recs = new Map<number, Rec>(), layers = new Map<number, LayerDef>(), layerLt = new Map<number, number>(), ltypes = new Map<number, string>(), heads = new Map<number, { name: string; base: Pt }>(); let bad = 0;
+  const tag = String.fromCharCode(...f.slice(0, 6)), ver = ({ AC1015: 2000, AC1018: 2004, AC1021: 2007, AC1024: 2010, AC1027: 2013, AC1032: 2018 } as Record<string, number>)[tag];
+  if (!ver) throw new DxfError(/^AC10/.test(tag) ? "That DWG is from before AutoCAD 2000. Save it again in a newer format, then open it here." : "That file isn't a DWG drawing.");
+  let part: Parts; try { part = ver === 2000 ? parts2000(f) : ver === 2007 ? named(parts2007(f)) : parts2004(f); } catch (e) { throw e instanceof DxfError ? e : new DxfError("That DWG is damaged and couldn't be read."); }
+  const b = part.objects, at = index(part.handles), cls = classNames(part.classes, ver), vars = part.header ? settings(part.header, ver) : new Map<string, string>(), skipped: Record<string, number> = {}, recs = new Map<number, Rec>(), layers = new Map<number, LayerDef>(), layerLt = new Map<number, number>(), ltypes = new Map<number, string>(), heads = new Map<number, { name: string; base: Pt }>(), tabs: RawLayout[] = [], panes: RawPane[] = []; let bad = 0;
   const say = (n: string) => { skipped[n] = (skipped[n] ?? 0) + 1; };
   for (const [h, pos] of at) {
     try {
@@ -101,7 +106,14 @@ export function readDwg(f: Uint8Array): DxfRead {
         else { const v = q.bs(), c = q.cmc(), hex = typeof c === "string" ? c : fromAci(c); H.h(own); if (ver >= 2007) H.h(own); layerLt.set(h, H.h(own)); layers.set(h, { name: name || "0", color: hex, on: !(v & 3), ...(v & 8 ? { locked: true } : {}) }); }
         continue;
       }
-      const cn = type >= 500 ? cls.get(type) ?? "" : "", drawn = (type >= 1 && type <= 41) || (type >= 44 && type <= 47) || type === 77 || type === 78 || /^(MULTILEADER|IMAGE|WIPEOUT|ACAD_TABLE|MESH|HELIX|PDFUNDERLAY|DGNUNDERLAY|DWFUNDERLAY|OLE2FRAME|ACAD_PROXY_ENTITY|SURFACE|.*SURFACE)$/.test(cn) || type === 74; if (!drawn) continue;
+      const cn = type >= 500 ? cls.get(type) ?? "" : "";
+      if (cn === "LAYOUT" || type === 82) {
+        try { // a layout tab: its paper, its name and which block holds what is on it
+          const nr = q.bl(), nox = ver >= 2004 ? q.bit() : 0; if (ver >= 2013) q.bit(); q.t(); q.t(); q.bs(); const left = q.bd(), low = q.bd(); q.bd(); q.bd(); const pw = q.bd(), ph = q.bd(); q.t(); q.bd(); q.bd(); const mm = q.bs() === 1, turn = q.bs(); q.bs(); for (let i = 0; i < 4; i++) q.bd(); if (ver < 2004) q.t(); q.bd(); q.bd(); q.t(); q.bs(); q.bd(); q.bd(); q.bd(); if (ver >= 2004) { q.bs(); q.bs(); q.bs(); }
+          const name = q.t(), order = q.bl(); H.h(own); for (let i = 0; i < nr; i++) H.h(own); if (!nox) H.h(own); if (ver >= 2004) H.h(own); if (ver >= 2007) H.h(own); tabs.push({ name, order, w: (turn & 1 ? ph : pw) / 25.4, h: (turn & 1 ? pw : ph) / 25.4, left: left / 25.4, low: low / 25.4, mm, block: H.h(own) });
+        } catch { /* the drawing itself still opens */ } continue;
+      }
+      const drawn = (type >= 1 && type <= 41) || (type >= 44 && type <= 47) || type === 77 || type === 78 || /^(MULTILEADER|IMAGE|WIPEOUT|ACAD_TABLE|MESH|HELIX|PDFUNDERLAY|DGNUNDERLAY|DWFUNDERLAY|OLE2FRAME|ACAD_PROXY_ENTITY|SURFACE|.*SURFACE)$/.test(cn) || type === 74; if (!drawn) continue;
       if (q.bit()) { const n = ver >= 2010 ? q.bll() : q.rl(); q.p += n * 8; } const mode = q.bb(), nr = q.bl(), nox = ver >= 2004 ? q.bit() : 0; if (ver >= 2013) q.bit(); const nolinks = ver < 2004 ? q.bit() : 1; let ch = false; const ci = q.bs(); if (ver >= 2004) { if (ci & 0x8000) q.bl(); if (ci & 0x4000) ch = true; if (ci & 0x2000) q.bl(); } q.bd(); const lf = q.bb(); q.bb(); if (ver >= 2007) { q.bb(); q.rc(); } if (ver >= 2010) { q.bit(); q.bit(); q.bit(); } const hidden = (q.bs() & 1) === 1; q.rc();
       const owner = mode === 0 ? H.h(own) : 0; for (let i = 0; i < nr; i++) H.h(own); if (!nox) H.h(own); if (!nolinks) { H.h(own); H.h(own); } if (ch) H.h(own); const layer = H.h(own), lt = lf === 3 ? H.h(own) : lf === 2 ? "solid" : null;
       const g: G[] = [], n = (c: number, v: number) => { g.push([c, String(v)]); }, pt = (v: P3 | Pt, c = 10) => { const [x, y, z] = Array.isArray(v) ? v : [v.x, v.y, 0]; n(c, x); n(c + 10, y); if (z) n(c + 20, z); }, ext = (e: P3) => { if (e[2] < 0) n(230, -1); }, out = (name: string, block?: number): Rec => ({ raw: { type: name, g, kids: [] }, owner, mode, layer, lt, block, hidden, name });
@@ -117,7 +129,8 @@ export function readDwg(f: Uint8Array): DxfRead {
         case 17: case 18: { pt(q.bd3()); n(40, q.bd()); const th = q.bt(); if (th) n(39, th); ext(q.be()); if (type === 17) { n(50, q.bd() * DEG); n(51, q.bd() * DEG); } r = out(type === 17 ? "ARC" : "CIRCLE"); break; }
         case 19: { const fl = q.bit(), x0 = q.rd(), x1 = q.dd(x0), y0 = q.rd(), y1 = q.dd(y0); let z0 = 0, z1 = 0; if (!fl) { z0 = q.rd(); z1 = q.dd(z0); } const th = q.bt(); pt([x0, y0, z0]); pt([x1, y1, z1], 11); if (th) n(39, th); r = out("LINE"); break; }
         case 20: case 21: case 22: case 23: case 24: case 25: case 26: { H.h(own); r = out("DIMENSION", H.h(own)); break; }
-        case 27: case 34: case 40: case 41: break; // points, viewports and endless lines
+        case 34: { const c = q.bd3(), w2 = q.bd(), h2 = q.bd(), to = q.bd3(), dir = q.bd3(), twist = q.bd(), tall = q.bd(); for (let i = 0; i < 4; i++) q.bd(); const at = q.rd2(); panes.push({ h, block: mode === 0 ? owner : -1, c: { x: c[0], y: c[1] }, w: w2, hh: h2, at: { x: at.x + to[0], y: at.y + to[1] }, tall, flat: Math.abs(dir[0]) + Math.abs(dir[1]) < 1e-9 && dir[2] > 0 && Math.abs(twist) < 1e-9 }); break; }
+        case 27: case 40: case 41: break; // points and endless lines
         case 28: { const flag = q.bit(), zz = q.bit(), a: P3 = [q.rd(), q.rd(), zz ? 0 : q.rd()], P = [a]; for (let i = 0; i < 3; i++) { const w2 = P[P.length - 1]!; P.push([q.dd(w2[0]), q.dd(w2[1]), q.dd(w2[2])]); } void flag; n(70, 1); P.forEach((v) => { n(10, v[0]); n(20, v[1]); }); r = out("LWPOLYLINE"); break; }
         case 31: case 32: { q.bt(); q.bd(); const P = [q.rd2(), q.rd2(), q.rd2(), q.rd2()]; P.forEach((v, i) => pt(v, 10 + i)); ext(q.be()); r = out("SOLID"); break; }
         case 35: { pt(q.bd3()); pt(q.bd3(), 11); const e = q.bd3(); n(40, q.bd()); n(41, q.bd()); n(42, q.bd()); ext(e); r = out("ELLIPSE"); break; }
@@ -131,7 +144,7 @@ export function readDwg(f: Uint8Array): DxfRead {
           q.bs(); q.bs(); if (!solid) { n(52, q.bd() * DEG); n(41, q.bd()); } ext(e); r = out("HATCH"); break;
         }
         case 29: case 30: r = out("POLYMESH"); break;
-        default: if (cn === "MULTILEADER") { r = out("GROUP"); r.raw!.kids = noteWithLeaders(q, H, own, ver); break; } if (cn === "ACAD_TABLE" && ver < 2010) { pt(q.bd3()); const k = q.bb(); if (k === 0) { const x = q.rd(); q.dd(x); q.dd(x); } else if (k === 1) { q.dd(1); q.dd(1); } else if (k === 2) q.rd(); n(50, q.bd() * DEG); r = out("INSERT", H.h(own)); break; }
+        default: if (cn === "MULTILEADER") { r = out("GROUP"); r.raw!.kids = noteWithLeaders(q, H, own, ver); break; } if (cn === "ACAD_TABLE") { pt(q.bd3()); const k = q.bb(); if (k === 0) { const x = q.rd(); q.dd(x); q.dd(x); } else if (k === 1) { q.dd(1); q.dd(1); } else if (k === 2) q.rd(); n(50, q.bd() * DEG); r = out("INSERT", H.h(own)); break; }
           r = out(({ 33: "shape", 37: "region", 38: "3d solid", 39: "3d body", 46: "tolerance", 47: "multiline", 74: "embedded object" } as Record<number, string>)[type] ?? ({ MULTILEADER: "multileader", ACAD_TABLE: "table", IMAGE: "picture" } as Record<string, string>)[cn] ?? (cn.toLowerCase().replace(/_/g, " ") || "other object"));
       }
       if (r) recs.set(h, r);
@@ -144,5 +157,5 @@ export function readDwg(f: Uint8Array): DxfRead {
     if (!r.raw || r.hidden) continue; const { raw } = r; raw.g.push([8, layers.get(r.layer)?.name ?? "0"]); if (r.lt === "solid") raw.g.push([6, "CONTINUOUS"]); else if (r.lt !== null) { const k = ltypes.get(r.lt); if (k) raw.g.push([6, k]); } for (const k of raw.type === "GROUP" ? raw.kids : []) k.g.push([8, layers.get(r.layer)?.name ?? "0"]); if (r.block !== undefined) raw.g.push([2, nameOf.get(r.block) ?? ""]); void h;
     if (r.mode === 2) { main.push(raw); continue; } if (r.mode === 1) continue; const up = recs.get(r.owner); if (up?.raw && up.raw !== raw) { up.raw.kids.push(raw); continue; } const hd = heads.get(r.owner); if (!hd) continue; if (/^\*MODEL_SPACE$/i.test(hd.name)) main.push(raw); else blocks.get(nameOf.get(r.owner)!)?.ents.push(raw);
   }
-  if (bad) skipped["damaged or unknown"] = bad; void say; return buildDrawing({ vars, layers: [...layers.values()], blocks, main, skipped });
+  if (bad) skipped["damaged or unknown"] = bad; void say; const ours = [...layers].find(([, l]) => l.name === WINDOWS); if (ours) layers.delete(ours[0]); const papers = new Set(tabs.map((t) => t.block)), notes = !ours ? undefined : [...recs.values()].filter((r) => r.name === "TEXT" && r.raw && (r.mode === 1 || papers.has(r.owner))).map((r) => { const v = (c: number) => r.raw!.g.find((x) => x[0] === c)?.[1] ?? "0"; return { block: r.mode === 1 ? -1 : r.owner, at: { x: Number(v(10)), y: Number(v(20)) }, s: v(1) }; }); const done = buildDrawing({ vars, layers: [...layers.values()], blocks, main, skipped }), sheets = sheetsFrom(tabs, panes, unitOf(vars), new Set(tabs.map((t) => t.block).filter((k) => !panes.some((q) => q.block === k))), notes); if (sheets.length) done.drawing.sheets = sheets; return done;
 }

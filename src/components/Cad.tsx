@@ -7,11 +7,12 @@ import { lookOf, paint as paintList } from "../lib/cad/render";
 import { COMMANDS, findCommand, parseLen, parsePoint, type Act, type Tool } from "../lib/cad/input";
 import { DxfError, readDxf, writeDxf } from "../lib/cad/dxf";
 import { writeDwg } from "../lib/cad/dwg";
+import { loadLetterhead } from "../lib/resi/directorypdf";
+import { scaleName } from "../lib/cad/layout";
 import { fitsAt, plotPdf } from "../lib/cad/pdf";
 import { SCALES, SHEETS } from "../lib/sketch/pdf";
 import { fmtInches } from "../lib/sketch/feetinches";
 import { CHEST_SETS } from "../lib/chestdata";
-import { loadLetterhead } from "../lib/resi/directorypdf";
 import { loadPdf, savePdf } from "../lib/library";
 import { elevation, linework, type StrutAssembly } from "../lib/strut";
 import { StdSymbol, stdExtent } from "./StdSymbol";
@@ -224,7 +225,7 @@ export default function Cad({ onClose, underlay, onOpen, strut = [] }: CadProps)
   });
 
   // ---- files ----
-  const saveDwg = () => { if (!d.ents.length) { setMsg("The drawing is empty."); return; } try { save(`${name || "drawing"}.dwg`, writeDwg(d, fmt) as BlobPart, "image/vnd.dwg"); setMsg("Saved a DWG in inches, in the AutoCAD 2000 format. AutoCAD will note that it wasn't saved by Autodesk software. That's normal."); } catch { setMsg("Couldn't write the DWG. Save it as DXF instead."); } };
+  const saveDwg = () => { if (!d.ents.length) { setMsg("The drawing is empty."); return; } try { save(`${name || "drawing"}.dwg`, writeDwg(d, fmt, { head: loadLetterhead(), name, scaleOf: scaleName }) as BlobPart, "image/vnd.dwg"); setMsg(`Saved a DWG in inches, in the AutoCAD 2000 format${d.sheets?.length ? `, with your ${d.sheets.length === 1 ? "sheet as a layout tab" : `${d.sheets.length} sheets as layout tabs`}` : ""}. AutoCAD will note that it wasn't saved by Autodesk software. That's normal.`); } catch { setMsg("Couldn't write the DWG. Save it as DXF instead."); } };
   const saveDxf = () => { if (!d.ents.length) { setMsg("The drawing is empty."); return; } save(`${name || "drawing"}.dxf`, writeDxf(d, fmt), "application/dxf"); setMsg("Saved a DXF. It opens in AutoCAD and other CAD programs, in inches."); };
   const openFile = async (f: File) => {
     setBusy(true); setMsg(`Opening ${f.name}…`); await new Promise((r) => setTimeout(r, 30));

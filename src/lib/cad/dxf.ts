@@ -64,6 +64,8 @@ export type Raw = { type: string; g: G[]; kids: Raw[] };
 type M = { a: number; b: number; c: number; d: number; e: number; f: number };
 const I: M = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }, ap = (m: M, p: Pt): Pt => ({ x: m.a * p.x + m.c * p.y + m.e, y: m.b * p.x + m.d * p.y + m.f }), by = (m: M, n: M): M => ({ a: m.a * n.a + m.c * n.b, b: m.b * n.a + m.d * n.b, c: m.a * n.c + m.c * n.d, d: m.b * n.c + m.d * n.d, e: m.a * n.e + m.c * n.f + m.e, f: m.b * n.e + m.d * n.f + m.f });
 const UNIT: Record<number, number> = { 1: 1, 2: 12, 4: 1 / 25.4, 5: 1 / 2.54, 6: 1000 / 25.4, 8: 1e-6, 9: 0.001, 10: 36, 14: 10 / 2.54 };
+/** Inches in one unit of the drawing. */
+export const unitOf = (vars: Map<string, string>) => UNIT[Number(vars.get("$INSUNITS") ?? "0")] ?? 1;
 export type DxfRead = { drawing: Drawing; skipped: Record<string, number>; units: string; count: number };
 export class DxfError extends Error {}
 

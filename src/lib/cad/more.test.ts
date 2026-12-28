@@ -5,6 +5,8 @@ import { boxOf, cleanDrawing, dist, extents, newDrawing, packDrawing, polar, sha
 import { readDxf, writeDxf } from "./dxf";
 import { writeDwg } from "./dwg";
 import { readDwg } from "./dwgread";
+import { tabNames } from "./layout";
+import { unpack2007 } from "./dwg2007";
 import { earcut, meshOf } from "./solid";
 import { plotSheets } from "./pdf";
 import { SHEETS } from "../sketch/pdf";
@@ -55,6 +57,13 @@ describe("blocks, hatches, sheets", () => {
     const d = all(), r = readDwg(writeDwg(d, fmt)); expect(r.skipped).toEqual({}); const P = flat(d.ents), Q = flat(r.drawing.ents); for (const q of P) expect(Math.min(...Q.map((z) => dist(z, q)))).toBeLessThan(0.01);
     expect(r.drawing.ents.filter((e) => e.t === "hatch").map((e) => e.t === "hatch" && [e.pat, Math.round(e.sc), e.loops.length]).slice(0, 2)).toEqual([["ANSI31", 48, 2], ["SOLID", 1, 1]]); expect(r.drawing.ents.filter((e) => e.t === "ins")).toHaveLength(3); expect(r.drawing.layers.find((l) => l.name === "E-CNDT")).toMatchObject({ lt: "HIDDEN" }); expect(r.drawing.ents.find((e) => e.lt === "CENTER")).toMatchObject({ z: 96 }); expect(r.drawing.ents.find((e) => e.t === "circle")).toMatchObject({ ht: 24, z: 12 });
   });
-  it("says why a DWG can't be opened", () => { const t = (s: string) => () => readDwg(new TextEncoder().encode(s.padEnd(400, " "))); expect(t("AC1021")).toThrow(/2007/); expect(t("AC1014")).toThrow(/before AutoCAD 2000/); expect(t("hello")).toThrow(/isn't a DWG/); expect(t("AC1032")).toThrow(/damaged|locked/); const b = writeDwg(all(), fmt); b.fill(7, 3000, 9000); expect(() => { try { readDwg(b); } catch (e) { if (!/DWG/.test((e as Error).message)) throw e; } }).not.toThrow(); });
+  it("says why a DWG can't be opened", () => { const t = (s: string) => () => readDwg(new TextEncoder().encode(s.padEnd(400, " "))); expect(t("AC1021")).toThrow(/damaged/); expect(t("AC1014")).toThrow(/before AutoCAD 2000/); expect(t("hello")).toThrow(/isn't a DWG/); expect(t("AC1032")).toThrow(/damaged|locked/); const b = writeDwg(all(), fmt); b.fill(7, 3000, 9000); expect(() => { try { readDwg(b); } catch (e) { if (!/DWG/.test((e as Error).message)) throw e; } }).not.toThrow(); });
   it("stands walls up in 3D", () => { const m = meshOf(all(), fmt); expect(m.tall).toBe(2); expect(m.tris.length % 27).toBe(0); expect(earcut([p(0, 0), p(10, 0), p(10, 10), p(5, 2), p(0, 10)])).toHaveLength(3); expect(earcut(sq(0, 0, 10)).reduce((s, t) => s + area(t), 0)).toBeCloseTo(100); });
+
+  it("saves sheets as layout tabs and reads them back", () => {
+    const d = all(), v = (x: number, fpi: number, note: string) => ({ id: note, x, y: 2, w: 4, h: 3, c: { x: 50, y: 60 }, fpi, note }); d.sheets = [{ id: "a", size: "archd", number: "E-1", title: "POWER PLAN", views: [v(1, 4, "PLAN"), v(8, 2, "DETAIL")] }, { id: "b", size: "tabloid", number: "E-2", title: "", views: [v(1, 8, "ROOF")] }];
+    for (const sheets of [d.sheets, d.sheets.slice(0, 1)]) { const r = readDwg(writeDwg({ ...d, sheets }, fmt)).drawing; expect(r.sheets?.map((s) => [s.size, s.number, s.title])).toEqual(sheets.map((s) => [s.size, s.number, s.title])); expect(r.sheets!.map((s) => s.views.map((w) => ({ ...w, id: "", x: +w.x.toFixed(6), y: +w.y.toFixed(6) })))).toEqual(sheets.map((s) => s.views.map((w) => ({ ...w, id: "" })))); expect(r.layers.some((l) => l.name.startsWith("PRECONEXA"))).toBe(false); expect(r.ents.length).toBe(readDwg(writeDwg({ ...d, sheets: [] }, fmt)).drawing.ents.length); }
+  });
+  it("gives tabs names AutoCAD takes", () => { const s = (number: string, title: string) => ({ id: "", size: "archd", number, title, views: [] }); expect(tabNames([s("E/1", "A:B"), s("E/1", "A:B"), s("", ""), s("Model", "")])).toEqual(["E-1 A-B", "E-1 A-B (2)", "Sheet 3", "Model (2)"]); });
+  it("unpacks the 2007 compression", () => { expect([...unpack2007(Uint8Array.from([0x00, 1, 2, 3, 4, 5, 6, 7, 8]), 8)]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]); expect(() => unpack2007(Uint8Array.from([0x00, 1, 2]), 8)).toThrow(); });
 });
