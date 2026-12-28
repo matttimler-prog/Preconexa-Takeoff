@@ -198,7 +198,7 @@ function drawTextual(ops: Op[], m: Measurement, sh: string, color: string): void
 }
 
 /** The drawn standard symbols, reduced to the shapes the PDF writer has: body, blade lines, X, "$" or lettering, and the subscript. */
-function drawStd(ops: Op[], spec: string, c: Pt, r: number, rot: number, color: string): void {
+export function drawStd(ops: Op[], spec: string, c: Pt, r: number, rot: number, color: string): void {
   const [base = "circle", inner = "", sub = ""] = spec.split("/"), th = (rot * Math.PI) / 180, co = Math.cos(th), si = Math.sin(th);
   const at = (x: number, y: number): Pt => ({ x: c.x + (x * co - y * si) * r, y: c.y + (x * si + y * co) * r });
   const poly = (pts: [number, number][], closed: boolean, fill?: string) => ops.push({ t: "poly", pts: pts.map(([x, y]) => at(x, y)), closed, stroke: color, width: 1.2, ...(closed ? { fill: fill ?? "#ffffff" } : {}) });

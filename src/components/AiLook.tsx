@@ -64,7 +64,7 @@ export function useAiLook(o: Args) {
       else {
         if (kind.kind === "skip" && !confirm(`This page looks like "${kind.title}", not a floor plan. Pay for an AI look at it anyway?`)) return;
         const st = await visionStatus(); setStatus(st); if (!st.ready) { say(st.reason ?? "AI is not available."); return; }
-        if (st.left === 0) { say("This month's AI requests are used up. The rooms the rules found are still here to fix by hand."); return; }
+        if (st.left === 0) { say("This month's included AI is used up. The rooms the rules found are still here to fix by hand."); return; }
         const used = pagesUsed(plan.project), cap = capFor(plan.project);
         if (used >= cap && !confirm(`This project has used ${used} AI looks and its limit is ${cap}. Look at one more page anyway?`)) return;
         say("The AI is looking at the plan. This usually takes under a minute…");
@@ -134,7 +134,7 @@ export function AiLook({ look }: { look: ReturnType<typeof useAiLook> }) {
             <button className="btn" disabled={o.busy} onClick={() => void look.run()}>{have ? "Use the AI answer you have (no charge)" : "Have AI look at this plan"}</button>
             {have && can && <button className="btn" disabled={o.busy} onClick={() => void look.run(true)}>Ask again</button>}
           </div>
-          {can && <div className="muted">{status.left === null ? "A new look is billed by your own AI provider" : `A new look costs ${est.from === "recorded" ? `${cents(est.low)} to ${cents(est.high)} going by your past looks` : `roughly ${cents(est.low)} to ${cents(est.high)} (an estimate)`} and uses 1 of your ${status.left} AI requests left this month`}. It sends a picture of the plan to the AI provider.</div>}
+          {can && <div className="muted">{status.left === null ? "A new look is billed by your own AI provider" : `A new look costs ${est.from === "recorded" ? `${cents(est.low)} to ${cents(est.high)} going by your past looks` : `roughly ${cents(est.low)} to ${cents(est.high)} (an estimate)`} and counts as 5 AI requests. You have about ${status.left} look${status.left === 1 ? "" : "s"} left this month, and AI stops there, so you are never billed extra`}. It sends a picture of the plan to the AI provider.</div>}
           <div className="muted" style={{ display: "flex", gap: 4, alignItems: "center", flexWrap: "wrap" }}>This project: {used} of <input type="number" min={0} max={1000} aria-label="AI looks allowed for this project before it asks" defaultValue={cap} key={project} style={{ width: 52 }} onChange={(e) => { if (e.target.value !== "") { setCap(project, Number(e.target.value)); } }} /> looks{sum.usd > 0 ? `, ${cents(sum.usd)} so far` : ""}{sum.unknown ? `, ${sum.unknown} with no cost reported` : ""}. It asks before going over.</div>
           {have && <button className="btn" style={{ justifySelf: "start" }} title="A file for the room-reading tests: the AI's answer, and your checked rooms once you have pressed Looks right" onClick={look.save}>Save this AI answer for testing</button>}
         </>}
