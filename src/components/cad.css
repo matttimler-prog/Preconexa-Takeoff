@@ -29,3 +29,6 @@
 .sb-two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: end; }
 .sb .sk-tools select { font-size: 15px; padding: 6px 8px; border: 1px solid var(--line, #d6dbe3); border-radius: 6px; background: #fff; color: inherit; flex: none; max-width: 190px; }
 @media (max-width: 760px) { .sb .sk-tools select { font-size: 16px; max-width: 160px; } }
+.cad-talk { display: flex; flex-direction: column; gap: 10px; max-height: 38vh; overflow: auto; } .cad-talk p { margin: 0 0 4px; overflow-wrap: anywhere; } .cad-you { background: #eff6ff; border-radius: 8px; padding: 6px 8px; }
+.cad-chat textarea { font: inherit; font-size: 16px; padding: 8px; border: 1px solid var(--line, #d6dbe3); border-radius: 6px; resize: vertical; width: 100%; box-sizing: border-box; } .sk-side .cad-try { justify-content: flex-start; text-align: left; white-space: normal; height: auto; line-height: 1.35; padding: 6px 8px; }
+@media (max-width: 760px) { .cad-chat { display: flex; flex-direction: column; } .cad-chat > textarea { order: -2; } .cad-chat > .sk-row { order: -1; } .cad-chat .cad-talk { max-height: 22vh; } .cad-chat textarea { height: 64px; } }
