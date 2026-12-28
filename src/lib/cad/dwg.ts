@@ -2,9 +2,10 @@
  * Writes a DWG file in the AutoCAD 2000 format, which AutoCAD and most other CAD programs open. Runs in the browser; nothing is uploaded.
  * Written from the published Open Design Specification for .dwg files. The settings and page setup come from `dwgstart.ts`; this adds the layers, blocks and drawing.
  */
-import { extents, LTS, LTYPES, norm, polar, shapes, type Block, type Drawing, type Ent, type LType, type Pt, type Shape } from "./model";
+import { edges3, extents, LTS, LTYPES, norm, polar, shapes, type Block, type Drawing, type Ent, type LType, type Pt, type Shape } from "./model";
 import { cadText, cleanName, deep, namedBlocks, symbolBlocks, symbolShapes, toAci } from "./dxf";
 import { PATTERNS, type Pat } from "./hatch";
+import { closes, satCode, toSat } from "./brep";
 import { START } from "./dwgstart";
 import { MEDIA, WINDOWS, sheetParts, tabNames, type SheetInfo } from "./layout";
 import { SHEETS } from "../sketch/pdf";
@@ -84,6 +85,10 @@ export function writeDwg(d: Drawing, fmt: (n: number) => string, info?: SheetInf
   /** The records one object becomes. `h` is where its first one will sit. */
   const makers = (e: Ent, h: number): Maker[] => {
     const on = layerAt.get(e.layer) ?? id.layer0, lt = e.lt === undefined ? {} : { lt: e.lt };
+    if (e.t === "solid") {
+      if (!e.faces.length || !closes(e)) return edges3(e).flatMap((l) => l.slice(1).map((b, i): Maker => { const a = l[i]!; return { type: 19, on, ...lt, data: (w) => { w.bit(0); w.rd(a[0]); w.dd(b[0], a[0]); w.rd(a[1]); w.dd(b[1], a[1]); w.rd(a[2]); w.dd(b[2], a[2]); flat(w); } }; }));
+      const text = satCode(toSat(e)), c = e.pts[0]!; return [{ type: 38, on, ...lt, data: (w) => { w.bit(0); w.bit(1); w.bs(1); for (let i = 0; i < text.length; i += 4096) { const part = text.slice(i, i + 4096); w.bl(part.length); for (let j = 0; j < part.length; j++) w.rc(part.charCodeAt(j)); } w.bl(0); w.bit(1); w.bit(1); w.bd(c[0]); w.bd(c[1]); w.bd(c[2]); w.bl(4); w.bit(1); w.bl(0); w.bl(0); w.bit(1); } }];
+    }
     if (e.t === "hatch") return [hatch(e.loops, e.pat, e.sc, e.ang, on, e.z)];
     if (e.t !== "sym" && e.t !== "ins") return shapes(e, fmt).flatMap(fills).filter(ok).map((s) => ({ ...draw(s, on, e), ...lt }));
     const sx = e.t === "sym" ? e.r : e.sx, sy = e.t === "sym" ? e.r : e.sy, sz = Math.abs(sx); if (!Number.isFinite(e.at.x + e.at.y + sx + sy) || !sx || !sy) return []; const b = blockAt.get(e.t === "sym" ? `${e.name}|${e.spec}` : e.b); if (!b) return []; b.used.push(h);

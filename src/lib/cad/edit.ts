@@ -11,6 +11,7 @@ export function prims(e: Ent): Prim[] {
     case "circle": return [{ k: "arc", c: e.c, r: e.r, ...full }];
     case "arc": return [{ k: "arc", c: e.c, r: e.r, a0: e.a0, a1: e.a1 }];
     case "sym": return shapes(e, String).flatMap((s): Prim[] => s.k === "circle" ? [{ k: "arc", c: s.c, r: s.r, ...full }] : s.k === "path" ? (s.closed ? [...s.pts, s.pts[0]!] : s.pts).slice(1).map((b, i) => ({ k: "seg", a: s.pts[i]!, b })) : []);
+    case "solid": return shapes(e, String).flatMap((s): Prim[] => (s.k === "path" ? s.pts.slice(1).map((b, i) => ({ k: "seg", a: s.pts[i]!, b })) : []));
     default: return [];
   }
 }

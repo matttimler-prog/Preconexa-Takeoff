@@ -1,6 +1,7 @@
 /** A 2D drawing in inches, y up, the way DXF files hold it. Everything is plain data; edits return a new drawing. */
 import type { Pt } from "../measure";
 import { drawStd, type Op } from "../flatten";
+import { normalOf, outline, volumeOf, type P3, type Shell } from "./brep";
 import { hatchLines, insideLoops, PATTERNS, type Pat } from "./hatch";
 
 export type { Pt };
@@ -28,7 +29,9 @@ export type Table = Base & { t: "table"; at: Pt; cols: number[]; rowH: number; r
 /** A drawing used as one piece. `file` marks one that came from another drawing and can be loaded again. */
 export type Block = { name: string; ents: Ent[]; file?: string };
 export type Ins = Base & { t: "ins"; b: Block; at: Pt; sx: number; sy: number; rot: number };
-export type Ent = Line | PLine | Circle | Arc | Text | Dim | Sym | Hatch | Leader | Table | Ins;
+/** A real solid with flat faces. `wire` is what to draw for one read from a file that has other curved sides, so it has no faces here. */
+export type Solid = Base & { t: "solid"; pts: P3[]; faces: number[][][]; wire?: P3[][] };
+export type Ent = Solid | Line | PLine | Circle | Arc | Text | Dim | Sym | Hatch | Leader | Table | Ins;
 /** A window onto the drawing, on a sheet. Place and size in paper inches from the bottom left; c is the drawing point in its middle. */
 export type View = { id: string; x: number; y: number; w: number; h: number; c: Pt; fpi: number; note: string };
 export type SheetDef = { id: string; size: string; number: string; title: string; views: View[] };
@@ -107,12 +110,22 @@ export function shapes(e: Ent, fmt: (n: number) => string): Shape[] {
       e.cols.forEach((c, j) => { e.rows.forEach((row, i) => { let s = row[j] ?? ""; const room = Math.max(0, Math.floor((c - e.h * 0.8) / (e.h * 0.62))); if (s.length > room) s = s.slice(0, room); if (s.trim()) out.push({ k: "text", at: { x: x + e.h * 0.4, y: y0 - (i + 0.5) * e.rowH - e.h / 2 }, s, h: e.h, rot: 0 }); }); x += c; out.push(L({ x, y: y0 }, { x, y: y0 - H })); }); return out;
     }
     case "ins": return keep(e, () => insShapes(e, fmt));
+    // seen from above: each edge once, and the ones standing straight up not at all
+    case "solid": return keep(e, () => { const seen = new Set<string>(), k = (p: P3) => `${Math.round(p[0] * 1000)},${Math.round(p[1] * 1000)}`; return edges3(e).flatMap((l): Shape[] => { const q = l.filter((p, i) => !i || k(p) !== k(l[i - 1]!)); if (q.length < 2) return []; const a = q.map(k).join(" "), b = q.map(k).reverse().join(" "); if (seen.has(a) || seen.has(b)) return []; seen.add(a); return [{ k: "path", pts: q.map((p) => ({ x: p[0], y: p[1] })), closed: false }]; }); });
     case "sym": {
       const ops: Op[] = []; drawStd(ops, e.spec, { x: 0, y: 0 }, e.r, -e.rot, "#000000"); const at = (x: number, y: number): Pt => ({ x: e.at.x + x, y: e.at.y - y }); // symbols are drawn y down
       return ops.flatMap((o): Shape[] => o.t === "poly" ? [{ k: "path", pts: o.pts.map((p) => at(p.x, p.y)), closed: o.closed, fill: o.closed, solid: o.closed && o.fill === "#000000" }] : o.t === "ellipse" ? [{ k: "circle", c: at(o.cx, o.cy), r: o.rx, fill: true, solid: o.fill === "#000000" }] : o.t === "text" ? [{ k: "text", at: at(o.x, o.y - o.size * 0.35), s: o.text, h: o.size * 0.72, rot: 0, mid: true }] : []);
     }
   }
 }
+/** The edges of a solid, in three dimensions. */
+export const edges3 = (e: Solid): P3[][] => (e.faces.length ? outline(e) : e.wire ?? []);
+/** How big a solid is: its three sizes, how far it is off the floor and what it holds. */
+export function sizeOfSolid(e: Solid): { w: number; d: number; h: number; z: number; vol: number } { const P = e.faces.length ? e.pts : (e.wire ?? []).flat(), r = [0, 1, 2].map((i) => P.reduce(([a, b], p) => [Math.min(a!, p[i]!), Math.max(b!, p[i]!)], [Infinity, -Infinity])) as [number, number][]; return { w: r[0]![1] - r[0]![0], d: r[1]![1] - r[1]![0], h: r[2]![1] - r[2]![0], z: r[2]![0], vol: e.faces.length ? volumeOf(e) : 0 }; }
+const mapSolid = (e: Solid, f: (p: P3) => P3, flip = false): Solid => ({ ...e, pts: e.pts.map(f), faces: flip ? e.faces.map((q) => q.map((l) => [...l].reverse())) : e.faces, ...(e.wire ? { wire: e.wire.map((l) => l.map(f)) } : {}) });
+/** Raised, lowered or made taller, from its own bottom. */
+export const liftSolid = (e: Solid, z: number, h: number): Solid => { const s = sizeOfSolid(e), k = s.h > 1e-9 ? h / s.h : 1; return mapSolid(e, (p) => [p[0], p[1], z + (p[2] - s.z) * k]); };
+export type { P3, Shell }; export { normalOf };
 export type Box = { x0: number; y0: number; x1: number; y1: number };
 const grow = (b: Box, p: Pt, r = 0) => { b.x0 = Math.min(b.x0, p.x - r); b.y0 = Math.min(b.y0, p.y - r); b.x1 = Math.max(b.x1, p.x + r); b.y1 = Math.max(b.y1, p.y + r); };
 const boxes = new WeakMap<Ent, Box>();
@@ -146,6 +159,7 @@ export function xform<T extends Ent>(e: T, x: Xf): T {
     case "leader": return { ...E, pts: E.pts.map(p), h: E.h * f } as unknown as T;
     // a table stays level: turning or mirroring moves its middle
     case "table": { const W = E.cols.reduce((q, c) => q + c, 0), H = E.rows.length * E.rowH, m = p({ x: E.at.x + W / 2, y: E.at.y - H / 2 }); return { ...E, at: { x: m.x - (W * f) / 2, y: m.y + (H * f) / 2 }, cols: E.cols.map((c) => c * f), rowH: E.rowH * f, h: E.h * f } as unknown as T; }
+    case "solid": return mapSolid(E, (q) => { const w = p({ x: q[0], y: q[1] }); return [w.x, w.y, q[2] * f]; }, x.k === "mirror") as unknown as T;
     case "ins": return { ...E, at: p(E.at), sx: E.sx * f, sy: E.sy * f * (x.k === "mirror" ? -1 : 1), rot: norm(turn(E.rot)) } as unknown as T;
   }
 }
@@ -172,6 +186,7 @@ export function cleanDrawing(v: unknown): Drawing | null {
       case "text": ok = okPt(e.at) && typeof e.s === "string" && pos(e.h) && num(e.rot); break; case "dim": ok = okPt(e.a) && okPt(e.b) && okPt(e.at) && ["h", "v", "al"].includes(e.dir) && pos(e.h); break; case "sym": ok = okPt(e.at) && typeof e.spec === "string" && pos(e.r) && num(e.rot); break;
       case "hatch": ok = Array.isArray(e.loops) && e.loops.length > 0 && e.loops.every((l) => Array.isArray(l) && l.length > 2 && l.every(okPt)) && Object.hasOwn(PATTERNS, e.pat) && pos(e.sc) && num(e.ang); break; case "leader": ok = Array.isArray(e.pts) && e.pts.length > 1 && e.pts.every(okPt) && typeof e.s === "string" && pos(e.h); break;
       case "table": ok = okPt(e.at) && Array.isArray(e.cols) && e.cols.length > 0 && e.cols.every(pos) && pos(e.rowH) && pos(e.h) && Array.isArray(e.rows) && e.rows.every((r) => Array.isArray(r) && r.every((c) => typeof c === "string")); break;
+      case "solid": { const p3 = (p: unknown) => Array.isArray(p) && p.length === 3 && p.every((v) => num(v) && Math.abs(v) < 1e9), n = Array.isArray(e.pts) ? e.pts.length : 0, wire = Array.isArray(e.wire) ? e.wire.filter((l) => Array.isArray(l) && l.length > 1 && l.every(p3)) : []; ok = Array.isArray(e.pts) && e.pts.every(p3) && Array.isArray(e.faces) && e.faces.every((f) => Array.isArray(f) && f.length > 0 && f.every((l) => Array.isArray(l) && l.length > 2 && l.every((i) => Number.isInteger(i) && i >= 0 && i < n))) && (e.faces.length > 3 || wire.length > 0); break; }
       case "ins": { const n = e.b as unknown; b = typeof n === "number" ? blocks[n] ?? undefined : undefined; ok = !!b && okPt(e.at) && num(e.sx) && num(e.sy) && e.sx !== 0 && e.sy !== 0 && num(e.rot); break; } }
     if (!ok) return null; const c = { ...e, id: eid(), ...(b ? { b } : {}) } as Ent; if (c.lt !== undefined && c.lt !== "" && !okLt(c.lt)) delete c.lt; if (c.z !== undefined && !num(c.z)) delete c.z; if (c.ht !== undefined && !num(c.ht)) delete c.ht; return c;
   };

@@ -1,8 +1,10 @@
 /** More drafting edits: stretch, array, break, join, chamfer, boundaries for hatching, blocks, and other shapes. */
-import { add, deg, dist, eid, insPt, len, lerp, mul, norm, onArc, polar, shapes, sub, sweep, xform, type Arc, type Block, type Draft, type Ent, type Ins, type Line, type PLine, type Pt } from "./model";
+import { normalOf, type P3, type Shell, add, deg, dist, eid, insPt, len, lerp, mul, norm, onArc, polar, shapes, sub, sweep, xform, type Arc, type Block, type Draft, type Ent, type Ins, type Line, type PLine, type Pt } from "./model";
 import { crossings, fillet, prims } from "./edit";
 import { insideLoops } from "./hatch";
 
+/** Whether every face is still flat. */
+const flatFaces = (s: Shell) => s.faces.every((f) => { const n = normalOf(s, f), o = s.pts[f[0]![0]!]!; return f.every((l) => l.every((i) => { const p = s.pts[i]!; return Math.abs((p[0] - o[0]) * n[0] + (p[1] - o[1]) * n[1] + (p[2] - o[2]) * n[2]) < 1e-4; })); });
 const copyOf = (e: Ent): Ent => ({ ...e, id: eid() });
 /** Moves the corners inside the window and leaves the rest where they are. Whole objects inside it simply move. */
 export function stretch(e: Ent, a: Pt, b: Pt, d: Pt): Ent {
@@ -10,6 +12,7 @@ export function stretch(e: Ent, a: Pt, b: Pt, d: Pt): Ent {
   switch (e.t) {
     case "line": return { ...e, a: m(e.a), b: m(e.b) }; case "pline": return { ...e, pts: e.pts.map(m) }; case "leader": return { ...e, pts: e.pts.map(m) }; case "hatch": return { ...e, loops: e.loops.map((l) => l.map(m)) }; case "dim": return { ...e, a: m(e.a), b: m(e.b), at: m(e.at) }; case "circle": return whole(e.c);
     case "arc": { const p = polar(e.c, e.r, e.a0), q = polar(e.c, e.r, e.a1), ip = inn(p), iq = inn(q); if (ip && iq) return xform(e, { k: "move", d }); if (!ip && !iq) return e; const mid = polar(e.c, e.r, e.a0 + sweep(e) / 2), P = m(p), Q = m(q), s0 = dist(lerp(p, q, 0.5), mid) * (sweep(e) > 180 ? 1 : 1), ch = sub(Q, P), L = len(ch); if (L < 1e-9 || s0 < 1e-9) return e; const r = (L * L) / 8 / s0 + s0 / 2, n = { x: ch.y / L, y: -ch.x / L }, c = add(lerp(P, Q, 0.5), mul(n, s0 - r)); return { ...e, c, r, a0: norm(deg(c, P)), a1: norm(deg(c, Q)) }; }
+    case "solid": { const m2 = (p: P3): P3 => { const w = m({ x: p[0], y: p[1] }); return [w.x, w.y, p[2]]; }, P = e.faces.length ? e.pts : (e.wire ?? []).flat(); if (!P.some((p) => inn({ x: p[0], y: p[1] }))) return e; const n: Ent = { ...e, pts: e.pts.map(m2), ...(e.wire ? { wire: e.wire.map((l) => l.map(m2)) } : {}) }; return flatFaces(n) ? n : e; } // a pull that would twist a face is left alone
     default: return whole(e.at);
   }
 }

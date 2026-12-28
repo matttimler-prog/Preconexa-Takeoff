@@ -2,7 +2,8 @@
  * Drawing by asking. The AI answers with a short list of steps; this checks each one and does the drawing.
  * The answer is untrusted: only the steps below exist, only things on unlocked layers can change, and anything malformed is skipped and counted.
  */
-import { add, boxOf, eid, polar, visible, xform, type Drawing, type Draft, type Ent, type Pt, type Xf } from "./model";
+import { add, boxOf, eid, polar, visible, xform, type Drawing, type Draft, type Ent, type Pt, type Xf, sizeOfSolid } from "./model";
+import { cylinder, prism } from "./brep";
 
 export type SymDef = { name: string; spec: string };
 export type Plan = { say: string; ask: string | null; ops: Record<string, unknown>[] };
@@ -12,7 +13,7 @@ const n1 = (v: number) => String(+v.toFixed(2)), P = (p: Pt) => `${n1(p.x)},${n1
 /** What the AI may point at: selected things first, then the rest, each with a short number. */
 export function listing(d: Drawing, sel: string[]): { text: string; ids: Map<number, string>; hidden: number } {
   const on = visible(d), pick = new Set(sel), all = [...on.filter((e) => pick.has(e.id)), ...on.filter((e) => !pick.has(e.id))], ids = new Map<number, string>();
-  const text = all.slice(0, MAX_LISTED).map((e, i) => { ids.set(i + 1, e.id); const w = e.t === "line" ? `${P(e.a)} to ${P(e.b)}` : e.t === "pline" ? `${e.closed ? "closed " : ""}${e.pts.slice(0, 8).map(P).join(" ")}${e.pts.length > 8 ? ` and ${e.pts.length - 8} more` : ""}` : e.t === "circle" ? `${P(e.c)} r${n1(e.r)}` : e.t === "arc" ? `${P(e.c)} r${n1(e.r)} ${n1(e.a0)} to ${n1(e.a1)}` : e.t === "text" ? `${P(e.at)} "${clean(e.s)}"` : e.t === "dim" ? `${P(e.a)} to ${P(e.b)}` : e.t === "sym" ? `${clean(e.name)} ${P(e.at)}` : e.t === "ins" ? `${clean(e.b.name)} ${P(e.at)}` : e.t === "leader" ? `${P(e.pts[0]!)} "${clean(e.s)}"` : e.t === "table" ? `${e.rows.length} by ${e.cols.length} ${P(e.at)}` : `${e.pat} at ${P(e.loops[0]![0]!)}`; return `#${i + 1}${pick.has(e.id) ? " (selected)" : ""} ${e.t} ${w} [${clean(e.layer)}]`; }).join("\n");
+  const text = all.slice(0, MAX_LISTED).map((e, i) => { ids.set(i + 1, e.id); const w = e.t === "line" ? `${P(e.a)} to ${P(e.b)}` : e.t === "pline" ? `${e.closed ? "closed " : ""}${e.pts.slice(0, 8).map(P).join(" ")}${e.pts.length > 8 ? ` and ${e.pts.length - 8} more` : ""}` : e.t === "circle" ? `${P(e.c)} r${n1(e.r)}` : e.t === "arc" ? `${P(e.c)} r${n1(e.r)} ${n1(e.a0)} to ${n1(e.a1)}` : e.t === "text" ? `${P(e.at)} "${clean(e.s)}"` : e.t === "dim" ? `${P(e.a)} to ${P(e.b)}` : e.t === "sym" ? `${clean(e.name)} ${P(e.at)}` : e.t === "ins" ? `${clean(e.b.name)} ${P(e.at)}` : e.t === "leader" ? `${P(e.pts[0]!)} "${clean(e.s)}"` : e.t === "table" ? `${e.rows.length} by ${e.cols.length} ${P(e.at)}` : e.t === "solid" ? ((b, s) => `${P({ x: b.x0, y: b.y0 })} ${n1(s.w)} by ${n1(s.d)}, ${n1(s.h)} tall, ${n1(s.z)} off the floor`)(boxOf(e), sizeOfSolid(e)) : `${e.pat} at ${P(e.loops[0]![0]!)}`; return `#${i + 1}${pick.has(e.id) ? " (selected)" : ""} ${e.t} ${w} [${clean(e.layer)}]`; }).join("\n");
   return { text, ids, hidden: Math.max(0, all.length - MAX_LISTED) };
 }
 
@@ -25,6 +26,7 @@ Steps (every point is [x,y]; "layer" is optional on anything drawn):
 {"op":"line","from":pt,"to":pt} {"op":"polyline","pts":[pt,...],"closed":bool} {"op":"rect","at":lower left pt,"w":n,"h":n} {"op":"circle","at":pt,"r":n} {"op":"arc","at":pt,"r":n,"from":deg,"to":deg}
 {"op":"room","at":lower left pt,"w":n,"h":n,"name":text,"dims":bool} walls, a centered name and outside dimensions
 {"op":"door","at":pt on the wall at the hinge,"w":n,"along":deg the closed door points,"swing":1 or -1}
+{"op":"box","at":lower left pt,"w":n,"h":n,"tall":n,"off":n off the floor} {"op":"cylinder","at":center pt,"r":n,"tall":n,"off":n} real 3D solids, for pads, gear, trenches and pipe standing up
 {"op":"text","at":pt,"s":text,"h":n} {"op":"dim","from":pt,"to":pt,"offset":n, positive is left of from-to}
 {"op":"symbol","name":text,"at":pt,"rot":deg,"r":n} default r 6
 {"op":"symbols","name":text,"from":pt,"to":pt,"count":n,"rot":deg} evenly spaced, both ends included
@@ -65,6 +67,7 @@ export function applyPlan(d: Drawing, plan: Plan, ids: Map<number, string>, syms
       case "line": { const a = pt(o["from"]), b = pt(o["to"]); return !!a && !!b && (a.x !== b.x || a.y !== b.y) && put(o, d.current, [{ t: "line", a, b }]); }
       case "polyline": case "wire": { const l = pts(o["pts"]); return !!l && put(o, o["op"] === "wire" ? "E-CNDT" : d.current, [{ t: "pline", pts: l, closed: o["op"] === "polyline" && o["closed"] === true }]); }
       case "rect": return !!at && !!w && !!h && put(o, d.current, [box(at, w, h)]);
+      case "box": case "cylinder": { const r = num(o["r"], 0.01), t = num(o["tall"], 0.01), z = num(o["off"], -1e5) ?? 0; if (!at || !t) return false; const s = o["op"] === "box" ? (w && h ? prism([at, { x: at.x + w, y: at.y }, { x: at.x + w, y: at.y + h }, { x: at.x, y: at.y + h }], z, t) : null) : r ? cylinder(at, r, z, t) : null; return !!s && put(o, d.current, [{ t: "solid", ...s }]); }
       case "circle": { const r = num(o["r"], 0.01); return !!at && !!r && put(o, d.current, [{ t: "circle", c: at, r }]); }
       case "arc": { const r = num(o["r"], 0.01), a0 = num(o["from"], -3600, 3600), a1 = num(o["to"], -3600, 3600); return !!at && !!r && a0 !== null && a1 !== null && put(o, d.current, [{ t: "arc", c: at, r, a0: ((a0 % 360) + 360) % 360, a1: ((a1 % 360) + 360) % 360 }]); }
       case "room": { if (!at || !w || !h || !put(o, "A-WALL", [box(at, w, h)])) return false; const s = typeof o["name"] === "string" ? clean(o["name"]) : "", b = { x: at.x + w, y: at.y }, gap = textH * 4, extra: Draft[] = []; if (s) extra.push({ t: "text", at: { x: at.x + w / 2 - (s.length * textH * 0.62) / 2, y: at.y + h / 2 - textH / 2 }, s, h: textH, rot: 0 }); if (o["dims"] === true) extra.push({ t: "dim", a: at, b, at: { x: at.x + w / 2, y: at.y - gap }, dir: "h", h: textH }, { t: "dim", a: at, b: { x: at.x, y: at.y + h }, at: { x: at.x - gap, y: at.y + h / 2 }, dir: "v", h: textH }); if (extra.length) put({}, "E-ANNO", extra); return true; }

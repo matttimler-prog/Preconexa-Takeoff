@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { arrayPolar, arrayRect, boundary, breakAt, chamfer, explodeIns, join, makeBlock, stretch, swapBlock } from "./edit2";
 import { fillPieces, hatchLines } from "./hatch";
-import { boxOf, cleanDrawing, dist, extents, newDrawing, packDrawing, polar, shapes, xform, type Drawing, type Ent, type Ins, type Pt } from "./model";
+import { boxOf, cleanDrawing, dist, extents, newDrawing, packDrawing, polar, shapes, xform, type Drawing, type Ent, type Ins, type Pt, sizeOfSolid, liftSolid, type Solid } from "./model";
 import { readDxf, writeDxf } from "./dxf";
 import { writeDwg } from "./dwg";
 import { readDwg } from "./dwgread";
 import { tabNames } from "./layout";
+import { closes, combine, cylinder, prism, volumeOf, type Shell } from "./brep";
 import { unpack2007 } from "./dwg2007";
 import { earcut, meshOf } from "./solid";
 import { plotSheets } from "./pdf";
@@ -66,4 +67,11 @@ describe("blocks, hatches, sheets", () => {
   });
   it("gives tabs names AutoCAD takes", () => { const s = (number: string, title: string) => ({ id: "", size: "archd", number, title, views: [] }); expect(tabNames([s("E/1", "A:B"), s("E/1", "A:B"), s("", ""), s("Model", "")])).toEqual(["E-1 A-B", "E-1 A-B (2)", "Sheet 3", "Model (2)"]); });
   it("unpacks the 2007 compression", () => { expect([...unpack2007(Uint8Array.from([0x00, 1, 2, 3, 4, 5, 6, 7, 8]), 8)]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]); expect(() => unpack2007(Uint8Array.from([0x00, 1, 2]), 8)).toThrow(); });
+
+  it("keeps solids solid in a DWG, in blocks too, and as edges in a DXF", () => {
+    const box = prism([{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 30 }, { x: 0, y: 30 }], 6, 12)!, cutout = combine(box, cylinder({ x: 20, y: 15 }, 8, 0, 40)!, "cut")!, S = (x: Shell, o = {}): Ent => ({ id: "", layer: "0", t: "solid", ...x, ...o }), b = makeBlock("Pad", [S(cutout)], { x: 0, y: 0 }), d: Drawing = { ...newDrawing(), ents: [S(box), S(cutout, { layer: "E-POWR" }), { id: "i", layer: "0", t: "ins", b, at: { x: 100, y: 0 }, sx: 2, sy: 2, rot: 30 }] };
+    const r = readDwg(writeDwg(d, fmt)); expect(r.skipped).toEqual({}); const s = r.drawing.ents.filter((e) => e.t === "solid"); expect(s).toHaveLength(2); expect(sizeOfSolid(s[0] as Solid)).toMatchObject({ w: 40, d: 30, h: 12, z: 6 }); expect(sizeOfSolid(s[1] as Solid).vol).toBeCloseTo(volumeOf(cutout), 3); expect((r.drawing.ents.find((e) => e.t === "ins") as Ins).b.ents[0]!.t).toBe("solid");
+    const x = readDxf(writeDxf({ ...d, ents: d.ents.slice(0, 1) }, fmt)).drawing.ents; expect(x.every((e) => e.t === "line")).toBe(true); expect(meshOf(d, fmt).tall).toBe(3); const p = cleanDrawing(JSON.parse(JSON.stringify(packDrawing(d))))!; expect(p.ents).toHaveLength(3); expect(cleanDrawing({ ...d, ents: [S({ pts: box.pts, faces: [[[0, 1, 99]]] })] })!.ents).toHaveLength(0);
+    const m = xform(S(cutout), { k: "mirror", a: { x: 0, y: 0 }, b: { x: 0, y: 1 } }) as Solid; expect(volumeOf(m)).toBeCloseTo(volumeOf(cutout), 3); expect(closes(m)).toBe(true); expect(sizeOfSolid(liftSolid(S(box) as Solid, 0, 24))).toMatchObject({ h: 24, z: 0 });
+  });
 });

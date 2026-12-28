@@ -4,6 +4,7 @@
  */
 import { buildDrawing, unitOf, DxfError, fromAci, ltNamed, type DxfRead, type G, type Raw, type RawFile } from "./dxf";
 import type { LayerDef, Pt } from "./model";
+import { sabText } from "./brep";
 import { parts2007 } from "./dwg2007";
 import { sheetsFrom, WINDOWS, type RawLayout, type RawPane } from "./layout";
 
@@ -35,7 +36,7 @@ class Bits {
 function textAt(b: Uint8Array, start: number, end: number, ver: number): Bits | null { const q = new Bits(b, end - 1, b.length * 8, ver); if (!q.bit()) return null; let p = end - 17; q.p = p; let n = q.rs(); if (n & 0x8000) { p -= 16; q.p = p; n = (n & 0x7fff) | (q.rs() << 15); } const s = p - n; return s < start ? null : new Bits(b, s, p, ver); }
 
 // ---- the file: which bytes are which part ----
-type Parts = { objects: Uint8Array; handles: Uint8Array; header: Uint8Array | null; classes: Uint8Array | null; base: number };
+type Parts = { objects: Uint8Array; handles: Uint8Array; header: Uint8Array | null; classes: Uint8Array | null; base: number; store?: Uint8Array };
 const u32 = (b: Uint8Array, p: number) => { if (p < 0 || p + 4 > b.length) throw new RangeError("past the end"); return (b[p]! | (b[p + 1]! << 8) | (b[p + 2]! << 16) | (b[p + 3]! << 24)) >>> 0; }, u16 = (b: Uint8Array, p: number) => b[p]! | (b[p + 1]! << 8);
 function parts2000(f: Uint8Array): Parts { const n = u32(f, 21), at = new Map<number, [number, number]>(); for (let i = 0; i < Math.min(n, 12); i++) at.set(f[25 + 9 * i]!, [u32(f, 26 + 9 * i), u32(f, 30 + 9 * i)]); const cut = (k: number) => { const s = at.get(k); return s ? f.subarray(s[0], s[0] + s[1]) : null; }, h = cut(2); if (!h) throw new DxfError("That DWG is damaged: its list of objects is missing."); return { objects: f, handles: h, header: cut(0), classes: cut(1), base: 0 }; }
 /** Unpacks a compressed part. */
@@ -56,13 +57,18 @@ function parts2004(f: Uint8Array): Parts {
   for (let p = 0; p + 8 <= map.length; ) { const id = u32(map, p) | 0, z = u32(map, p + 4); if (id > 0) page.set(id, addr); addr += z; p += id < 0 ? 24 : 8; }
   const smAt = page.get(u32(hd, 0x5c)); if (smAt === undefined) throw new DxfError("That DWG is damaged: its list of parts is missing."); const sm = system(smAt), out = new Map<string, Uint8Array>(); let p = 20;
   for (let i = 0, n = u32(sm, 0); i < n && p + 96 <= sm.length; i++) {
-    const size = u32(sm, p), count = u32(sm, p + 8), max = u32(sm, p + 12), packed = u32(sm, p + 20) === 2, name = String.fromCharCode(...sm.subarray(p + 32, p + 96)).replace(/\0.*$/s, ""); p += 96; const want = /^AcDb:(Handles|AcDbObjects|Header|Classes)$/.test(name); if (size > 6e8) throw new DxfError("That drawing is too big to open here."); const o = want ? new Uint8Array(size) : null;
+    const size = u32(sm, p), count = u32(sm, p + 8), max = u32(sm, p + 12), packed = u32(sm, p + 20) === 2, name = String.fromCharCode(...sm.subarray(p + 32, p + 96)).replace(/\0.*$/s, ""); p += 96; const want = /^AcDb:(Handles|AcDbObjects|Header|Classes|AcDsPrototype_1b)$/.test(name); if (size > 6e8) throw new DxfError("That drawing is too big to open here."); const o = want ? new Uint8Array(size) : null;
     for (let k = 0; k < count; k++, p += 16) { if (!o) continue; const at = page.get(u32(sm, p)), start = u32(sm, p + 8); if (at === undefined) continue; const mask = (0x4164536b ^ at) >>> 0, z = (u32(f, at + 8) ^ mask) >>> 0, raw = f.subarray(at + 32, at + 32 + z), d = packed ? unpack(raw, max) : raw; o.set(d.subarray(0, Math.max(0, Math.min(d.length, size - start))), start); } if (o) out.set(name, o);
   }
   return named(out);
 }
 function named(out: Map<string, Uint8Array>): Parts {
-  const objects = out.get("AcDb:AcDbObjects"), handles = out.get("AcDb:Handles"); if (!objects || !handles) throw new DxfError("That DWG is damaged: its objects are missing."); return { objects, handles, header: out.get("AcDb:Header") ?? null, classes: out.get("AcDb:Classes") ?? null, base: 0 };
+  const objects = out.get("AcDb:AcDbObjects"), handles = out.get("AcDb:Handles"); if (!objects || !handles) throw new DxfError("That DWG is damaged: its objects are missing."); return { objects, handles, header: out.get("AcDb:Header") ?? null, classes: out.get("AcDb:Classes") ?? null, base: 0, store: out.get("AcDb:AcDsPrototype_1b") };
+}
+/** Files saved as 2013 or later keep solids in a store of their own, each under its object's handle. */
+function stored(b: Uint8Array | undefined): Map<number, Uint8Array> {
+  const m = new Map<number, Uint8Array>(); if (!b) return m; const mark = [0xac, 0xd5, 0x5f, 0x64, 0x61, 0x74, 0x61, 0x5f];
+  for (let i = b.indexOf(0xac); i >= 0 && i + 48 < b.length; i = b.indexOf(0xac, i + 1)) { if (!mark.every((c, j) => b[i + j] === c)) continue; const list: [number, number][] = []; let p = i + 48; while (p + 20 <= b.length && u32(b, p) === 20 && u32(b, p + 4) === 1) { list.push([u32(b, p + 8) + u32(b, p + 12) * 2 ** 32, u32(b, p + 16)]); p += 20; } for (const [h, o] of list) { if (p + o + 4 > b.length) continue; const n = u32(b, p + o), d = b.subarray(p + o + 4, p + o + 4 + n); if (d.length === n && n > 60 && /BinaryFile/.test(String.fromCharCode(...d.subarray(0, 15)))) m.set(h, d); } } return m;
 }
 function index(h: Uint8Array): Map<number, number> {
   const m = new Map<number, number>(); let p = 0; while (p + 2 <= h.length) { const z = (h[p]! << 8) | h[p + 1]!; if (z <= 2) break; let q = p + 2, a = 0, l = 0; const e = p + z; while (q < e) { let v = 0, s = 1, b; do { b = h[q++]!; v += (b & 127) * s; s *= 128; } while (b & 128); a += v; v = 0; s = 1; while ((b = h[q++]!) & 128) { v += (b & 127) * s; s *= 128; } v += (b & 63) * s; l += b & 64 ? -v : v; m.set(a, l); } p = e + 2; } return m;
@@ -93,7 +99,7 @@ export function readDwg(f: Uint8Array): DxfRead {
   const tag = String.fromCharCode(...f.slice(0, 6)), ver = ({ AC1015: 2000, AC1018: 2004, AC1021: 2007, AC1024: 2010, AC1027: 2013, AC1032: 2018 } as Record<string, number>)[tag];
   if (!ver) throw new DxfError(/^AC10/.test(tag) ? "That DWG is from before AutoCAD 2000. Save it again in a newer format, then open it here." : "That file isn't a DWG drawing.");
   let part: Parts; try { part = ver === 2000 ? parts2000(f) : ver === 2007 ? named(parts2007(f)) : parts2004(f); } catch (e) { throw e instanceof DxfError ? e : new DxfError("That DWG is damaged and couldn't be read."); }
-  const b = part.objects, at = index(part.handles), cls = classNames(part.classes, ver), vars = part.header ? settings(part.header, ver) : new Map<string, string>(), skipped: Record<string, number> = {}, recs = new Map<number, Rec>(), layers = new Map<number, LayerDef>(), layerLt = new Map<number, number>(), ltypes = new Map<number, string>(), heads = new Map<number, { name: string; base: Pt }>(), tabs: RawLayout[] = [], panes: RawPane[] = []; let bad = 0;
+  const store = stored(part.store), b = part.objects, at = index(part.handles), cls = classNames(part.classes, ver), vars = part.header ? settings(part.header, ver) : new Map<string, string>(), skipped: Record<string, number> = {}, recs = new Map<number, Rec>(), layers = new Map<number, LayerDef>(), layerLt = new Map<number, number>(), ltypes = new Map<number, string>(), heads = new Map<number, { name: string; base: Pt }>(), tabs: RawLayout[] = [], panes: RawPane[] = []; let bad = 0;
   const say = (n: string) => { skipped[n] = (skipped[n] ?? 0) + 1; };
   for (const [h, pos] of at) {
     try {
@@ -135,6 +141,7 @@ export function readDwg(f: Uint8Array): DxfRead {
         case 31: case 32: { q.bt(); q.bd(); const P = [q.rd2(), q.rd2(), q.rd2(), q.rd2()]; P.forEach((v, i) => pt(v, 10 + i)); ext(q.be()); r = out("SOLID"); break; }
         case 35: { pt(q.bd3()); pt(q.bd3(), 11); const e = q.bd3(); n(40, q.bd()); n(41, q.bd()); n(42, q.bd()); ext(e); r = out("ELLIPSE"); break; }
         case 36: { let sc = q.bl(); if (ver >= 2013) { const f1 = q.bl(), kp = q.bl(); if (f1 & 1) sc = 2; if (kp === 15) sc = 1; } n(71, q.bl()); let nk = 0, nc = 0, nf = 0, wt = 0; if (sc === 2) { q.bd(); q.bd3(); q.bd3(); nf = q.bl(); } else { q.bit(); q.bit(); q.bit(); q.bd(); q.bd(); nk = q.bl(); nc = q.bl(); wt = q.bit(); } if (nk + nc + nf > 200000) throw new RangeError("too many"); for (let i = 0; i < nk; i++) n(40, q.bd()); for (let i = 0; i < nc; i++) { pt(q.bd3()); if (wt) q.bd(); } for (let i = 0; i < nf; i++) pt(q.bd3(), 11); r = out("SPLINE"); break; }
+        case 37: case 38: case 39: { const empty = q.bit(), far = store.get(h); let s = ""; if (far) s = sabText(far) ?? ""; else if (!empty) { q.bit(); const form = q.bs(); if (form === 2 && ver < 2013) { const a: number[] = [], left = end - q.p; if (left > 8 * 3e7) throw new RangeError("too much"); while (q.p + 8 <= end) a.push(q.rc()); s = sabText(Uint8Array.from(a)) ?? ""; } else if (form === 1) for (let k = q.bl(); k; k = q.bl()) { if (s.length > 3e7) throw new RangeError("too much"); const a = new Uint8Array(k); for (let i = 0; i < k; i++) a[i] = q.rc(); s += cp1252.decode(a); } } g.push([1, s]); r = out(type === 37 ? "REGION" : type === 38 ? "3DSOLID" : "BODY"); break; }
         case 44: { pt(q.bd3()); const e = q.bd3(); pt(q.bd3(), 11); q.bd(); if (ver >= 2007) q.bd(); n(40, q.bd()); n(71, q.bs()); q.bs(); q.bd(); q.bd(); g.push([1, q.t()]); if (!g.some((x) => x[0] === 21)) n(21, 0); ext(e); r = out("MTEXT"); break; }
         case 45: { q.bit(); q.bs(); q.bs(); const k = q.bl(); if (k > 100000) throw new RangeError("too many"); for (let i = 0; i < k; i++) pt(q.bd3()); let tip = 1; try { for (let i = 0; i < 5; i++) q.bd3(); if (ver < 2010) { q.bd(); q.bd(); } q.bit(); tip = q.bit(); } catch { /* most have one */ } n(71, tip); r = out("LEADER"); break; }
         case 77: { const k = q.bs(); if (k & 4) q.bd(); if (k & 8) n(38, q.bd()); if (k & 2) n(39, q.bd()); if (k & 1) ext(q.bd3()); const np = q.bl(), nb = k & 16 ? q.bl() : 0; if (k & 1024) q.bl(); if (k & 32) q.bl(); if (np > 1e6) throw new RangeError("too many"); const P: Pt[] = []; for (let i = 0; i < np; i++) { const w2 = P[i - 1]; P.push(w2 ? { x: q.dd(w2.x), y: q.dd(w2.y) } : q.rd2()); } const bu: number[] = []; for (let i = 0; i < nb; i++) bu.push(q.bd()); n(70, k & 512 ? 1 : 0); P.forEach((v, i) => { n(10, v.x); n(20, v.y); if (bu[i]) n(42, bu[i]!); }); r = out("LWPOLYLINE"); break; }
@@ -145,7 +152,7 @@ export function readDwg(f: Uint8Array): DxfRead {
         }
         case 29: case 30: r = out("POLYMESH"); break;
         default: if (cn === "MULTILEADER") { r = out("GROUP"); r.raw!.kids = noteWithLeaders(q, H, own, ver); break; } if (cn === "ACAD_TABLE") { pt(q.bd3()); const k = q.bb(); if (k === 0) { const x = q.rd(); q.dd(x); q.dd(x); } else if (k === 1) { q.dd(1); q.dd(1); } else if (k === 2) q.rd(); n(50, q.bd() * DEG); r = out("INSERT", H.h(own)); break; }
-          r = out(({ 33: "shape", 37: "region", 38: "3d solid", 39: "3d body", 46: "tolerance", 47: "multiline", 74: "embedded object" } as Record<number, string>)[type] ?? ({ MULTILEADER: "multileader", ACAD_TABLE: "table", IMAGE: "picture" } as Record<string, string>)[cn] ?? (cn.toLowerCase().replace(/_/g, " ") || "other object"));
+          r = out(({ 33: "shape", 46: "tolerance", 47: "multiline", 74: "embedded object" } as Record<number, string>)[type] ?? ({ MULTILEADER: "multileader", ACAD_TABLE: "table", IMAGE: "picture" } as Record<string, string>)[cn] ?? (cn.toLowerCase().replace(/_/g, " ") || "other object"));
       }
       if (r) recs.set(h, r);
     } catch { bad++; }
