@@ -246,7 +246,7 @@ export default function Cad({ onClose, underlay, onOpen, strut = [] }: CadProps)
   });
 
   // ---- files ----
-  const saveDwg = () => { if (!d.ents.length) { setMsg("The drawing is empty."); return; } try { save(`${name || "drawing"}.dwg`, writeDwg(d, fmt, { head: loadLetterhead(), name, scaleOf: scaleName }) as BlobPart, "image/vnd.dwg"); setMsg(`Saved a DWG in inches, in the AutoCAD 2000 format${d.sheets?.length ? `, with your ${d.sheets.length === 1 ? "sheet as a layout tab" : `${d.sheets.length} sheets as layout tabs`}` : ""}. AutoCAD will note that it wasn't saved by Autodesk software. That's normal.`); } catch { setMsg("Couldn't write the DWG. Save it as DXF instead."); } };
+  const saveDwg = () => { if (!d.ents.length) { setMsg("The drawing is empty."); return; } try { save(`${name || "drawing"}.dwg`, writeDwg(d, fmt, { head: loadLetterhead(), name, scaleOf: scaleName }) as BlobPart, "image/vnd.dwg"); setMsg(`Saved a DWG in inches, in the AutoCAD 2000 format. AutoCAD will note that it wasn't saved by Autodesk software. That's normal.${d.sheets?.length ? " Your sheets aren't in the DWG. Save them as a PDF from Sheets." : ""}`); } catch { setMsg("Couldn't write the DWG. Save it as DXF instead."); } };
   const saveDxf = () => { if (!d.ents.length) { setMsg("The drawing is empty."); return; } save(`${name || "drawing"}.dxf`, writeDxf(d, fmt), "application/dxf"); setMsg(d.ents.some((e) => e.t === "solid") ? "Saved a DXF. Solids are in it as their edges; a DWG keeps them solid." : "Saved a DXF. It opens in AutoCAD and other CAD programs, in inches."); };
   const openFile = async (f: File) => {
     setBusy(true); setMsg(`Opening ${f.name}…`); await new Promise((r) => setTimeout(r, 30));

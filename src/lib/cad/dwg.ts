@@ -45,6 +45,8 @@ const RAD = Math.PI / 180, ok = (s: Shape) => { if (s.k === "fill") return s.loo
 const color = (hex: string) => { const c = toAci(hex); return c === 160 ? 140 : c; };
 
 /** `info` fills the title blocks of the sheets, which become layout tabs. */
+/** Off in the app: AutoCAD LT stops with "INTERNAL ERROR: VPORT 31" when a tab made here is opened (Dec 28). Tests turn it on. Don't switch it on until a tab has opened cleanly in AutoCAD. */
+export const TABS = { on: false };
 export function writeDwg(d: Drawing, fmt: (n: number) => string, info?: SheetInfo): Uint8Array {
   const id = START.ids, objs = new Map<number, Uint8Array>(START.objs.filter(([h]) => h !== id.layer0).map(([h, b]) => [h, un64(b)])); let next = id.next;
   // dash patterns: the starter drawing has only the solid one. 2 is their list; 36 and 37 are its "by block" and "by layer".
@@ -106,7 +108,7 @@ export function writeDwg(d: Drawing, fmt: (n: number) => string, info?: SheetInf
   header(id.model, "*Model_Space", all.length ? start : 0, all.length ? start + all.length - 1 : 0, id.msBlock, id.msEnd, [], id.msLayout);
   // sheets: each is a layout tab with its own paper, title block and scaled windows. The tab AutoCAD thinks of as current keeps the starter's records, whose window links
   // are known good for one window; so it holds a sheet with one view, or stays as the plain Layout1 when no sheet has just one.
-  const extraPapers: number[] = [], fresh = new Set<number>(), sheets = d.sheets ?? [];
+  const extraPapers: number[] = [], fresh = new Set<number>(), sheets = TABS.on ? d.sheets ?? [] : [];
   if (sheets.length) {
     const PAPER = { layout: 0x1e, begin: 0x1c, end: 0x1d, main: 0x31, view: 0x32, list: 0x0d, vxMain: 0x37, vxView: 0x38 }, names = tabNames(sheets), home = sheets.findIndex((q) => q.views.length === 1), tabs: [string, number][] = [["Model", id.msLayout]], about: SheetInfo = info ?? { head: null, name: "", scaleOf: (f) => `1" = ${+f.toFixed(2)}'` };
     const windows = next++; extra.push(windows); objs.set(windows, record(51, windows, (w) => { w.bl(0); w.tv(WINDOWS); w.bit(1); w.bs(0); w.bit(0); w.bs(31 << 5); w.bs(8); }, (w) => { w.h(4, id.layers); w.h(3, 0); w.h(5, 0); w.h(5, id.plot); w.h(5, id.ltype); })); // window edges show on screen but don't plot
