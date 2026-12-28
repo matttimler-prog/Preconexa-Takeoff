@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Measurement, Takeoff } from "../lib/takeoff";
 import { costKey, ensureLayer, scaleFor, shapeOf } from "../lib/takeoff";
 import type { Pt } from "../lib/measure";
@@ -6,9 +6,13 @@ import { newId } from "../lib/toolchest";
 import { along, ANCHOR_LABEL, CHANNEL, check, costOf, CTYPES, describe, elevation, fmtIn, KIND_LABEL, layoutOf, maxSpacingFt, newAssembly, orderCsv, orderFor, partsOf, SIZES, supportsOf, type Channel, type Kind, type Pipe, type StrutAssembly } from "../lib/strut";
 import { STRUT_NOTE, strutPdf } from "../lib/strutpdf";
 import { loadLetterhead } from "../lib/resi/directorypdf";
+import { STARTERS } from "../lib/strutbuild";
+
+const Builder = lazy(() => import("./StrutBuilder"));
 
 type Args = { t: Takeoff; apply: (f: (t: Takeoff) => Takeoff) => void; page: number; pageSize: { w: number; h: number }; fpu: number | undefined; zoom: number; open: boolean; say: (s: string) => void; selIds: string[]; projectName: string };
 type Mode = { k: "none" } | { k: "route"; pts: Pt[] } | { k: "one"; deg: number };
+const solo = (a: StrutAssembly) => a.kind === "frame" || a.kind === "build"; // stands on its own; not spaced along a run
 const COLOR = "#0f766e", RATE = 85;
 const save = (name: string, data: BlobPart, type: string) => { const u = URL.createObjectURL(new Blob([data], { type })), el = document.createElement("a"); el.href = u; el.download = name; el.click(); setTimeout(() => URL.revokeObjectURL(u), 60000); };
 
@@ -18,7 +22,7 @@ export function Elevation({ a, width, forImage }: { a: StrutAssembly; width?: nu
   return (
     <svg xmlns="http://www.w3.org/2000/svg" viewBox={`${e.x0} ${e.y0} ${e.w} ${e.h}`} width={width ?? "100%"} height={width ? (width * e.h) / e.w : undefined} style={{ display: "block", maxHeight: forImage ? undefined : 300, background: "#fff" }} role="img" aria-label={`Front view of ${a.name}: ${describe(a)}`}>
       {forImage && <rect x={e.x0} y={e.y0} width={e.w} height={e.h} fill="#fff" stroke="#334155" strokeWidth={0.15} />}
-      {e.prims.map((p, i) => p.t === "rect" ? <rect key={i} x={p.x} y={p.y} width={p.w} height={p.h} fill={p.fill === "none" ? "none" : p.fill === "ground" ? "#b8bec7" : "#e5ebf2"} stroke="#1e293b" strokeWidth={0.12} />
+      {e.prims.map((p, i) => p.t === "rect" ? <rect key={i} x={p.x} y={p.y} width={p.w} height={p.h} fill={p.fill === "none" ? "none" : p.fill === "box" ? "#fff" : p.fill === "ground" ? "#b8bec7" : "#e5ebf2"} stroke="#1e293b" strokeWidth={0.12} />
         : p.t === "circle" ? <circle key={i} cx={p.x} cy={p.y} r={p.r} fill="#fff" stroke="#1e293b" strokeWidth={0.16} />
         : p.t === "line" ? <line key={i} x1={p.x1} y1={p.y1} x2={p.x2} y2={p.y2} stroke={p.thin ? "#64748b" : "#1e293b"} strokeWidth={p.thin ? 0.1 : 0.18} />
         : <text key={i} x={p.x} y={p.y} fontSize={p.size} fontFamily="Arial, sans-serif" fill="#0f172a" textAnchor="middle" dominantBaseline="central" transform={p.turn ? `rotate(-90 ${p.x} ${p.y})` : undefined}>{p.s}</text>)}
@@ -34,7 +38,7 @@ function Num({ value, onChange, min, max, step = 1, label, width = 58 }: { value
 
 export function useStrut(o: Args) {
   const { t, apply, page, fpu, zoom, say } = o, list = t.strut?.assemblies ?? [];
-  const [sel, setSel] = useState<string | null>(null), [mode, setMode] = useState<Mode>({ k: "none" }), [stock, setStock] = useState(10), [busy, setBusy] = useState(false);
+  const [sel, setSel] = useState<string | null>(null), [mode, setMode] = useState<Mode>({ k: "none" }), [stock, setStock] = useState(10), [busy, setBusy] = useState(false), [building, setBuilding] = useState(false);
   const a = list.find((x) => x.id === sel) ?? list[0] ?? null;
   useEffect(() => { setMode({ k: "none" }); }, [page, o.open, a?.id]);
 
@@ -44,7 +48,7 @@ export function useStrut(o: Args) {
   const patch = (p: Partial<StrutAssembly>) => { if (!a) return; const n = { ...a, ...p }; apply((x) => {
     const costs = { ...(x.costs ?? {}) }; if (p.name !== undefined && costKey(a.name) !== costKey(n.name) && costs[costKey(a.name)] !== undefined) { costs[costKey(n.name)] = costs[costKey(a.name)]!; delete costs[costKey(a.name)]; }
     return { ...x, costs, strut: { ...x.strut, assemblies: (x.strut?.assemblies ?? []).map((q) => (q.id === a.id ? n : q)) }, measurements: x.measurements.map((m) => { if (m.strutId !== a.id) return m; const ft = scaleFor(x, m); return { ...m, label: n.name, ...(ft ? { symbol: symbol(n, ft) } : {}) }; }) }; }); };
-  const add = (kind: Kind) => { let n = 1; while (list.some((x) => x.name.startsWith(`S${n} `) || x.name === `S${n}`)) n++; const s = newAssembly(newId("strut"), `S${n} ${KIND_LABEL[kind]}`, kind); setData((l) => [...l, s]); setSel(s.id); };
+  const add = (kind: Kind, starter?: string) => { let n = 1; while (list.some((x) => x.name.startsWith(`S${n} `) || x.name === `S${n}`)) n++; const st = STARTERS.find((q) => q.key === starter), s = { ...newAssembly(newId("strut"), `S${n} ${st ? st.label : KIND_LABEL[kind]}`, kind), ...(st ? { build: st.make() } : {}) }; setData((l) => [...l, s]); setSel(s.id); if (kind === "build") setBuilding(true); };
   const copy = () => { if (!a) return; let n = 1; while (list.some((x) => x.name.startsWith(`S${n} `) || x.name === `S${n}`)) n++; const s = { ...a, id: newId("strut"), name: `S${n} ${KIND_LABEL[a.kind]}` }; setData((l) => [...l, s]); setSel(s.id); };
   const remove = () => { if (!a) return; const n = supportsOf(t, a.id).length; if (n && !confirm(`Delete ${a.name} and its ${n} support${n > 1 ? "s" : ""} on the prints?`)) return; apply((x) => ({ ...x, strut: { ...x.strut, assemblies: (x.strut?.assemblies ?? []).filter((q) => q.id !== a.id) }, measurements: x.measurements.filter((m) => m.strutId !== a.id) })); setSel(null); };
 
@@ -72,18 +76,27 @@ export function useStrut(o: Args) {
   });
   const start = (m: Mode) => { if (!fpu) { say("Set this sheet's scale first, so the spacing is right."); return; } setMode(m); say(m.k === "route" ? "Click along the route the conduits take. Click the last point twice, or press Enter, to finish." : "Click each place this goes. Press [ or ] to turn it."); };
 
-  /** Puts the dimensioned front view on the sheet as a picture. */
+  /** The dimensioned front view as a picture. */
+  const picture = async (q: StrutAssembly) => {
+    const { renderToStaticMarkup } = await import("react-dom/server"), e = elevation(q), px = 1100, py = Math.round((px * e.h) / e.w), img = new Image();
+    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(renderToStaticMarkup(<Elevation a={q} width={px} forImage />))}`; await img.decode();
+    const c = document.createElement("canvas"), bar = 70; c.width = px; c.height = py + bar; const g = c.getContext("2d")!; g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, px, py);
+    g.fillStyle = "#0f172a"; g.textAlign = "center"; g.font = "bold 30px Arial"; g.fillText(q.name, px / 2, py + 28, px - 30); g.font = "22px Arial"; g.fillText(`${describe(q)}${solo(q) ? "" : `, ${q.spacingFt} ft max`}`, px / 2, py + 58, px - 30); g.strokeStyle = "#334155"; g.lineWidth = 3; g.strokeRect(1, 1, px - 2, py + bar - 2);
+    return { url: c.toDataURL("image/png"), ratio: (py + bar) / px };
+  };
   const stamp = async () => {
     if (!a) return; setBusy(true);
     try {
-      const { renderToStaticMarkup } = await import("react-dom/server"), e = elevation(a), px = 1100, py = Math.round((px * e.h) / e.w), img = new Image();
-      img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(renderToStaticMarkup(<Elevation a={a} width={px} forImage />))}`; await img.decode();
-      const c = document.createElement("canvas"), bar = 70; c.width = px; c.height = py + bar; const g = c.getContext("2d")!; g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, px, py);
-      g.fillStyle = "#0f172a"; g.textAlign = "center"; g.font = "bold 30px Arial"; g.fillText(a.name, px / 2, py + 28, px - 30); g.font = "22px Arial"; g.fillText(`${describe(a)}${a.kind === "frame" ? "" : `, ${a.spacingFt} ft max`}`, px / 2, py + 58, px - 30); g.strokeStyle = "#334155"; g.lineWidth = 3; g.strokeRect(1, 1, px - 2, py + bar - 2);
-      const w = Math.min(230, o.pageSize.w * 0.3), h = (w * (py + bar)) / px, x0 = 24, y0 = Math.max(12, o.pageSize.h - h - 24), url = c.toDataURL("image/png");
-      apply((x) => { const r = ensureLayer(x, "Strut details", COLOR); return { ...r.takeoff, measurements: [...r.takeoff.measurements, { id: newId("m"), layerId: r.layerId, kind: "markup", shape: "image", page, label: `${a.name} detail`, pts: [{ x: x0, y: y0 }, { x: x0 + w, y: y0 + h }], image: url }] }; });
-      say("Detail added at the lower left of the sheet. Drag it where you want it. It won't change if you edit the assembly, so add it again after changes.");
+      const p = await picture(a), w = Math.min(230, o.pageSize.w * 0.3), h = w * p.ratio, x0 = 24, y0 = Math.max(12, o.pageSize.h - h - 24);
+      apply((x) => { const r = ensureLayer(x, "Strut details", COLOR); return { ...r.takeoff, measurements: [...r.takeoff.measurements, { id: newId("m"), layerId: r.layerId, kind: "markup", shape: "image", page, label: `${a.name} detail`, pts: [{ x: x0, y: y0 }, { x: x0 + w, y: y0 + h }], image: p.url, strutPic: a.id }] }; });
+      say(`Detail added at the lower left of the sheet. Drag it where you want it.${a.kind === "build" ? " It redraws itself when you change the stand in the builder." : " After a change, press Redraw the details."}`);
     } catch { say("Couldn't draw the detail."); } finally { setBusy(false); }
+  };
+  const pics = a ? t.measurements.filter((m) => m.strutPic === a.id) : [];
+  /** Redraws every picture of this assembly already on the prints, keeping its place and width. */
+  const redraw = async () => {
+    if (!a || !pics.length) return; const q = a;
+    try { const p = await picture(q); apply((x) => ({ ...x, measurements: x.measurements.map((m) => { if (m.strutPic !== q.id || !m.pts[1]) return m; const x0 = Math.min(m.pts[0]!.x, m.pts[1].x), x1 = Math.max(m.pts[0]!.x, m.pts[1].x), y0 = Math.min(m.pts[0]!.y, m.pts[1].y); return { ...m, label: `${q.name} detail`, image: p.url, pts: [{ x: x0, y: y0 }, { x: x1, y: y0 + (x1 - x0) * p.ratio }] }; }) })); say(`Redrew the detail on the prints (${pics.length}).`); } catch { say("Couldn't redraw the detail on the prints."); }
   };
   const pdf = async () => { setBusy(true); try { save(`${o.projectName || "takeoff"} strut details.pdf`, (await strutPdf(t, { letterhead: loadLetterhead(), project: o.projectName, stockFt: stock, all: true })) as BlobPart, "application/pdf"); } catch { say("Couldn't build the PDF."); } finally { setBusy(false); } };
 
@@ -95,14 +108,15 @@ export function useStrut(o: Args) {
   const panel = (
     <div>
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-        <select aria-label="Add an assembly" value="" onChange={(e) => { if (e.target.value) add(e.target.value as Kind); }}><option value="">+ Add an assembly…</option>{(Object.keys(KIND_LABEL) as Kind[]).map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}</select>
+        <select aria-label="Add an assembly" value="" onChange={(e) => { const v = e.target.value; if (v.startsWith("b:")) add("build", v.slice(2)); else if (v) add(v as Kind); }}><option value="">+ Add an assembly…</option><optgroup label="Conduit supports, sized for you">{(Object.keys(KIND_LABEL) as Kind[]).filter((k) => k !== "build").map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}</optgroup><optgroup label="Build a stand: drag and stretch">{STARTERS.map((q) => <option key={q.key} value={`b:${q.key}`}>{q.label}</option>)}</optgroup></select>
         {list.length > 0 && <select aria-label="Assembly" value={a?.id ?? ""} onChange={(e) => setSel(e.target.value)} style={{ flex: 1, minWidth: 120 }}>{list.map((x) => <option key={x.id} value={x.id}>{x.name} ({supportsOf(t, x.id).length})</option>)}</select>}
       </div>
-      {!a && <p className="muted">Design a trapeze, wall rack, floor stand or equipment frame once. Then draw the route and the supports are spaced, counted and turned into a cut list.</p>}
+      {!a && <p className="muted">Design a trapeze, wall rack, floor stand or equipment frame once. Then draw the route and the supports are spaced, counted and turned into a cut list. For boxes and disconnects, start from a ready-made stand and stretch it to fit.</p>}
       {a && chk && cost && parts && <>
         <div style={{ border: "1px solid var(--line)", borderRadius: 4, margin: "8px 0", padding: 4 }}><Elevation a={a} /></div>
+        {a.kind === "build" && <button className="btn on" style={{ marginBottom: 6 }} onClick={() => setBuilding(true)}>Open the builder</button>}
         {field("Name", <input style={{ flex: 1, minWidth: 0 }} value={a.name} maxLength={80} onChange={(e) => patch({ name: e.target.value })} />)}
-        {a.kind !== "frame" && a.tiers.map((tier, i) => (
+        {!solo(a) && a.tiers.map((tier, i) => (
           <div key={i} style={{ border: "1px solid var(--line)", borderRadius: 4, padding: 6, margin: "6px 0" }}>
             <b>{a.tiers.length > 1 ? `Level ${i + 1}${i === 0 ? " (top)" : ""}` : "Conduits"}</b>
             {tier.map((p, k) => { const set = (q: Partial<Pipe>) => setTier(i, (x) => x.map((y, n) => (n === k ? { ...y, ...q } : y))); return (
@@ -115,8 +129,8 @@ export function useStrut(o: Args) {
             <button className="btn" onClick={() => setTier(i, (x) => [...x, { ...(x[x.length - 1] ?? { type: "EMT", size: "1" }), qty: 1 }])}>+ Size</button>
             {a.tiers.length > 1 && <button className="btn" style={{ marginLeft: 4 }} onClick={() => patch({ tiers: a.tiers.filter((_, n) => n !== i) })}>Remove level</button>}
           </div>))}
-        {a.kind !== "frame" && a.tiers.length < 5 && <button className="btn" onClick={() => patch({ tiers: [...a.tiers, (a.tiers[a.tiers.length - 1] ?? []).map((p) => ({ ...p }))] })}>+ Another level</button>}
-        {a.kind === "frame" ? <>{field("Width", <><Num label="Width in inches" value={a.widthIn} min={12} max={240} onChange={(n) => patch({ widthIn: n })} /> in</>)}{field("Height", <><Num label="Height in inches" value={a.heightIn} min={12} max={240} onChange={(n) => patch({ heightIn: n })} /> in</>)}{field("Cross rails", <Num label="Cross rails" value={a.rails} min={1} max={12} onChange={(n) => patch({ rails: Math.round(n) })} />)}</> : <>
+        {!solo(a) && a.tiers.length < 5 && <button className="btn" onClick={() => patch({ tiers: [...a.tiers, (a.tiers[a.tiers.length - 1] ?? []).map((p) => ({ ...p }))] })}>+ Another level</button>}
+        {a.kind === "build" ? null : a.kind === "frame" ? <>{field("Width", <><Num label="Width in inches" value={a.widthIn} min={12} max={240} onChange={(n) => patch({ widthIn: n })} /> in</>)}{field("Height", <><Num label="Height in inches" value={a.heightIn} min={12} max={240} onChange={(n) => patch({ heightIn: n })} /> in</>)}{field("Cross rails", <Num label="Cross rails" value={a.rails} min={1} max={12} onChange={(n) => patch({ rails: Math.round(n) })} />)}</> : <>
           {field("Support every", <><Num label="Support spacing in feet" value={a.spacingFt} min={1} max={20} step={0.5} onChange={(n) => patch({ spacingFt: n })} /> ft <span className="muted">code max {Math.min(...a.tiers.flat().filter((p) => p.qty > 0).map(maxSpacingFt), 20)} ft</span></>)}
           {field("Gap between", <><Num label="Gap between conduits in inches" value={a.gapIn} min={0} max={24} step={0.25} onChange={(n) => patch({ gapIn: n })} /> in</>)}
           {a.kind !== "wall" && field(a.kind === "trapeze" ? "Drop" : "Post height", <><Num label="Height in inches" value={a.heightIn} min={4} max={480} onChange={(n) => patch({ heightIn: n })} /> in</>)}
@@ -127,22 +141,22 @@ export function useStrut(o: Args) {
         <label style={{ display: "block", margin: "4px 0" }}><input type="checkbox" checked={a.endCaps} onChange={(e) => patch({ endCaps: e.target.checked })} /> End caps</label>
 
         <div style={{ border: `1px solid ${chk.warnings.length && a.kind !== "frame" ? "#f59e0b" : "var(--line)"}`, background: chk.warnings.length && a.kind !== "frame" ? "#fffbeb" : undefined, borderRadius: 4, padding: 6, margin: "8px 0" }}>
-          {a.kind !== "frame" && <div>About {Math.round(chk.totalLb)} lb on each support{a.kind === "trapeze" ? `, ${Math.round(chk.rodLb)} lb on the heavier rod` : ""}. Channel at {chk.channelPct}% of its rating.</div>}
+          {chk.notes ? chk.notes.map((q) => <div key={q}>{q}</div>) : a.kind !== "frame" && <div>About {Math.round(chk.totalLb)} lb on each support{a.kind === "trapeze" ? `, ${Math.round(chk.rodLb)} lb on the heavier rod` : ""}. Channel at {chk.channelPct}% of its rating.</div>}
           {chk.warnings.map((w) => <div key={w} style={{ color: "#92400e", marginTop: 4 }}>{w}</div>)}
           <div className="muted" style={{ marginTop: 4 }}>{STRUT_NOTE}</div>
         </div>
 
         <b>Place it</b>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "4px 0" }}>
-          {a.kind !== "frame" && <button className={`btn${mode.k === "route" ? " on" : ""}`} onClick={() => start({ k: "route", pts: [] })}>Draw the route</button>}
-          {a.kind !== "frame" && <button className="btn" disabled={!runs.length} title="Select measured conduit runs on the print first" onClick={onRuns}>{runs.length ? `Put on ${runs.length} selected run${runs.length > 1 ? "s" : ""}` : "Put on selected runs"}</button>}
+          {!solo(a) && <button className={`btn${mode.k === "route" ? " on" : ""}`} onClick={() => start({ k: "route", pts: [] })}>Draw the route</button>}
+          {!solo(a) && <button className="btn" disabled={!runs.length} title="Select measured conduit runs on the print first" onClick={onRuns}>{runs.length ? `Put on ${runs.length} selected run${runs.length > 1 ? "s" : ""}` : "Put on selected runs"}</button>}
           <button className={`btn${mode.k === "one" ? " on" : ""}`} onClick={() => start({ k: "one", deg: 0 })}>Place one at a time</button>
           {mode.k === "route" && mode.pts.length > 1 && <button className="btn on" onClick={finishRoute}>Finish this route</button>}
           {mode.k === "one" && <button className="btn" onClick={() => setMode({ k: "one", deg: (mode.deg + 90) % 180 })}>Turn</button>}
           {mode.k !== "none" && <button className="btn" onClick={() => setMode({ k: "none" })}>Done</button>}
         </div>
-        <div className="muted">{supportsOf(t, a.id).length} placed on this set. Supports go within 3 ft of each end and turn. Add your own at boxes and fittings.</div>
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "8px 0" }}><button className="btn" disabled={busy} onClick={() => void stamp()}>Put the detail on this sheet</button><button className="btn" onClick={copy}>Copy assembly</button><button className="btn" onClick={remove}>Delete assembly</button></div>
+        <div className="muted">{supportsOf(t, a.id).length} placed on this set.{solo(a) ? "" : " Supports go within 3 ft of each end and turn. Add your own at boxes and fittings."}</div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "8px 0" }}><button className="btn" disabled={busy} onClick={() => void stamp()}>Put the detail on this sheet</button>{pics.length > 0 && <button className="btn" disabled={busy} onClick={() => void redraw()}>Redraw the details</button>}<button className="btn" onClick={copy}>Copy assembly</button><button className="btn" onClick={remove}>Delete assembly</button></div>
 
         <b>Price for one</b>
         {field("Material $", <Num label="Material price for one" width={80} value={cost.material} min={0} max={100000} step={0.01} onChange={(n) => { if (n !== cost.material) patch({ material: n }); }} />)}
@@ -161,6 +175,7 @@ export function useStrut(o: Args) {
       </div>}
       {list.length > 0 && <><div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}><button className="btn" disabled={busy} onClick={() => void pdf()}>Download details and cut list (PDF)</button><button className="btn" disabled={!placed} onClick={() => save(`${o.projectName || "takeoff"} strut parts.csv`, orderCsv(t, stock), "text/csv")}>Parts list (CSV)</button></div>
         <label style={{ display: "block", margin: "6px 0" }}><input type="checkbox" checked={t.strut?.addToPdf !== false} onChange={(e) => apply((x) => ({ ...x, strut: { assemblies: x.strut?.assemblies ?? [], addToPdf: e.target.checked } }))} /> Add these pages when I export the marked-up PDF</label></>}
+      {building && a?.kind === "build" && a.build && <Suspense fallback={null}><Builder key={a.id} a={a} onChange={patch} onClose={() => { setBuilding(false); void redraw(); }} /></Suspense>}
     </div>
   );
 

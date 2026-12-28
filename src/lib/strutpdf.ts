@@ -4,7 +4,7 @@ import type { Takeoff } from "./takeoff";
 import { check, describe, elevation, fmtIn, orderFor, partsOf, type StrutAssembly } from "./strut";
 
 const safe = (t: string) => t.replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/[^\x20-\x7e\xa0-\xff]/g, "");
-export const STRUT_NOTE = "Planning detail. Loads assume conduit 40% full of copper, slotted channel, and rod at a safety factor of 5. Anchors, structure, seismic bracing and wind are not checked. Have them approved where the job requires it.";
+export const STRUT_NOTE = "Planning detail. Loads use conduit 40% full of copper, the box weights entered, slotted channel, and rod at a safety factor of 5. Anchors, structure, seismic bracing and wind are not checked. Have them approved where the job requires it.";
 
 export async function strutPdf(t: Takeoff, o: { letterhead: Letterhead; project: string; stockFt?: number; date?: Date; all?: boolean }): Promise<Uint8Array> {
   const { PDFDocument, StandardFonts, rgb, degrees } = await import("pdf-lib"), doc = await PDFDocument.create();
@@ -23,14 +23,14 @@ export async function strutPdf(t: Takeoff, o: { letterhead: Letterhead; project:
     page.drawRectangle({ x: M, y: y - boxH, width: W - 2 * M, height: boxH, borderColor: line, borderWidth: 0.8 });
     text(`${a.name}`, M + 8, y - 15, 11.5, bold); const X = (v: number) => ox + v * k, Y = (v: number) => oy - v * k;
     for (const p of e.prims) {
-      if (p.t === "rect") page.drawRectangle({ x: X(p.x), y: Y(p.y + p.h), width: p.w * k, height: p.h * k, borderColor: ink, borderWidth: 0.6, ...(p.fill === "none" ? {} : { color: p.fill === "ground" ? rgb(0.72, 0.74, 0.77) : rgb(0.9, 0.92, 0.95) }) });
+      if (p.t === "rect") page.drawRectangle({ x: X(p.x), y: Y(p.y + p.h), width: p.w * k, height: p.h * k, borderColor: ink, borderWidth: 0.6, ...(p.fill === "none" ? {} : { color: p.fill === "box" ? rgb(1, 1, 1) : p.fill === "ground" ? rgb(0.72, 0.74, 0.77) : rgb(0.9, 0.92, 0.95) }) });
       else if (p.t === "circle") page.drawEllipse({ x: X(p.x), y: Y(p.y), xScale: p.r * k, yScale: p.r * k, borderColor: ink, borderWidth: 0.8, color: rgb(1, 1, 1) });
       else if (p.t === "line") page.drawLine({ start: { x: X(p.x1), y: Y(p.y1) }, end: { x: X(p.x2), y: Y(p.y2) }, thickness: p.thin ? 0.5 : 0.9, color: p.thin ? grey : ink });
       else { const z = p.size * k, w = reg.widthOfTextAtSize(safe(p.s), z); page.drawText(safe(p.s), p.turn ? { x: X(p.x) + z * 0.35, y: Y(p.y) - w / 2, size: z, font: reg, color: ink, rotate: degrees(90) } : { x: X(p.x) - w / 2, y: Y(p.y) - z * 0.35, size: z, font: reg, color: ink }); }
     }
     const rx = M + dw + 16, rw = W - M - rx - 8, keep = y; y -= 6; para(describe(a), 8.5, rx, rw); y -= 4;
-    para(`${count} on the prints${pages.length ? ` (page ${pages.join(", ")})` : ""}, every ${a.kind === "frame" ? "-" : `${a.spacingFt} ft or less`}`.replace(", every -", ""), 8.5, rx, rw); y -= 4;
-    if (a.kind !== "frame") para(`About ${Math.round(c.totalLb)} lb each. ${c.rod && a.kind === "trapeze" ? `${Math.round(c.rodLb)} lb on the heavier ${c.rod}" rod. ` : ""}Channel at ${c.channelPct}% of its rating.`, 8.5, rx, rw);
+    para(`${count} on the prints${pages.length ? ` (page ${pages.join(", ")})` : ""}, every ${a.kind === "frame" || a.kind === "build" ? "-" : `${a.spacingFt} ft or less`}`.replace(", every -", ""), 8.5, rx, rw); y -= 4;
+    if (c.notes) for (const q of c.notes) para(q, 8.5, rx, rw); else if (a.kind !== "frame") para(`About ${Math.round(c.totalLb)} lb each. ${c.rod && a.kind === "trapeze" ? `${Math.round(c.rodLb)} lb on the heavier ${c.rod}" rod. ` : ""}Channel at ${c.channelPct}% of its rating.`, 8.5, rx, rw);
     for (const w of c.warnings) para(w, 8, rx, rw, amber);
     y -= 6; const pr = partsOf(a); para("Parts for one:", 8.5, rx, rw, grey);
     for (const x of pr.cuts) para(`${x.qty} x ${x.what}, ${fmtIn(x.lenIn)}`, 8, rx, rw); for (const x of pr.parts.filter((q) => q.unit === "ea")) { if (y < keep - boxH + 16) break; para(`${x.qty} x ${x.name}`, 8, rx, rw); }

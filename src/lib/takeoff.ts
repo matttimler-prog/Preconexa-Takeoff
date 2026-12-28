@@ -38,6 +38,8 @@ export type Measurement = {
   qty?: number;
   /** A placed strut support: the assembly it is. */
   strutId?: string;
+  /** A strut detail picture: the assembly it shows, so it can be redrawn after a change. */
+  strutPic?: string;
   /** Degrees clockwise a count symbol is turned. */
   rot?: number;
 };

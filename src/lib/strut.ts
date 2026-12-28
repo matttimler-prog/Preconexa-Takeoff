@@ -7,17 +7,20 @@
  */
 import type { Measurement, Takeoff } from "./takeoff";
 import type { Pt } from "./measure";
+import { bounds, checkBuild, cleanBuild, describeBuild, drawBuild, partsBuild, STARTERS, type Build } from "./strutbuild";
 
 export type CType = "EMT" | "IMC" | "RMC" | "PVC";
 export const CTYPES: CType[] = ["EMT", "IMC", "RMC", "PVC"];
 export const SIZES = ["1/2", "3/4", "1", "1-1/4", "1-1/2", "2", "2-1/2", "3", "3-1/2", "4"] as const;
 export type Size = (typeof SIZES)[number];
 export type Pipe = { type: CType; size: Size; qty: number };
-export type Kind = "trapeze" | "wall" | "floor" | "frame";
+export type Kind = "trapeze" | "wall" | "floor" | "frame" | "build";
 export type Channel = "deep" | "shallow" | "double";
 export type Rod = "3/8" | "1/2" | "5/8";
 export type StrutAssembly = {
   id: string; name: string; kind: Kind; channel: Channel;
+  /** For `build`: the pieces and boxes. */
+  build?: Build;
   /** One row of conduits per level, top level first. A frame uses `rails` instead. */
   tiers: Pipe[][]; rails: number;
   /** Feet between supports along the run. */
@@ -38,7 +41,7 @@ export type StrutAssembly = {
 };
 export type StrutData = { assemblies: StrutAssembly[]; addToPdf?: boolean };
 
-export const KIND_LABEL: Record<Kind, string> = { trapeze: "Trapeze hanger", wall: "Wall rack", floor: "Floor stand", frame: "Equipment frame" };
+export const KIND_LABEL: Record<Kind, string> = { trapeze: "Trapeze hanger", wall: "Wall rack", floor: "Floor stand", frame: "Equipment frame", build: "Built stand" };
 export const CHANNEL: Record<Channel, { label: string; heightIn: number; lbFt: number; moment: number; inertia: number; price: number }> = {
   // allowable moment in inch-pounds = published 24" uniform load x 24 / 8, slotted channel
   deep: { label: '1-5/8" x 1-5/8" slotted, 12 ga', heightIn: 1.625, lbFt: 1.85, moment: 4311, inertia: 0.16, price: 3.6 },
@@ -75,7 +78,7 @@ export function maxSpacingFt(p: Pick<Pipe, "type" | "size">): number {
 }
 
 export const newAssembly = (id: string, name: string, kind: Kind = "trapeze"): StrutAssembly => ({
-  id, name, kind, channel: "deep", tiers: kind === "frame" ? [] : [[{ type: "EMT", size: "2", qty: 4 }]], rails: 3, spacingFt: 10, gapIn: 1.5,
+  id, name, kind, channel: "deep", ...(kind === "build" ? { build: STARTERS[0]!.make() } : {}), tiers: kind === "frame" || kind === "build" ? [] : [[{ type: "EMT", size: "2", qty: 4 }]], rails: 3, spacingFt: 10, gapIn: 1.5,
   heightIn: kind === "trapeze" ? 36 : kind === "frame" ? 72 : 24, tierIn: 12, widthIn: 48, rod: "auto", anchor: "beam", endCaps: true, hours: null, material: null });
 
 const CLEAR = 1.5, OVER = 1.5; // conduit to rod or post, and channel past the rod or post
@@ -90,6 +93,7 @@ export type Layout = {
   hold: [number, number]; tiers: TierLayout[]; levels: number;
 };
 export function layoutOf(a: StrutAssembly): Layout {
+  if (a.kind === "build" && a.build) { const z = bounds(a.build), w = z.x1 - z.x0; return { channelIn: w, hold: [0, w], tiers: [], levels: a.build.rails.length }; }
   if (a.kind === "frame") return { channelIn: Math.max(12, a.widthIn), hold: [0.8125, Math.max(12, a.widthIn) - 0.8125], tiers: [], levels: Math.max(1, Math.round(a.rails)) };
   const widths = a.tiers.map((t) => { const l = each(t); return l.reduce((n, p) => n + odIn(p), 0) + Math.max(0, l.length - 1) * a.gapIn; });
   const channelIn = Math.max(8, up(Math.max(0, ...widths) + 2 * CLEAR + 2 * OVER, 1));
@@ -99,9 +103,10 @@ export function layoutOf(a: StrutAssembly): Layout {
 
 export type Check = {
   /** Pounds on one support, conduit and channel. */ totalLb: number; /** Heaviest rod. */ rodLb: number; rod: Rod | null;
-  /** Worst level: share of the channel's allowable bending moment. */ channelPct: number; deflectionIn: number; warnings: string[];
+  /** Worst level: share of the channel's allowable bending moment. */ channelPct: number; deflectionIn: number; warnings: string[]; notes?: string[];
 };
 export function check(a: StrutAssembly): Check {
+  if (a.kind === "build" && a.build) return checkBuild(a.build, a.channel);
   const l = layoutOf(a), ch = CHANNEL[a.channel], warnings: string[] = [], span = l.hold[1] - l.hold[0], brace = a.channel === "double" ? 1 : Math.max(0.7, 1 - Math.max(0, span - 24) * 0.005); // published reduction for a channel nothing keeps from twisting
   let totalLb = 0, left = 0, right = 0, worst = 0, sag = 0;
   l.tiers.forEach((t) => {
@@ -133,6 +138,7 @@ export type Cut = { what: string; lenIn: number; qty: number };
 const CLAMP: Record<Size, number> = row(1.1, 1.2, 1.35, 1.6, 1.8, 2.1, 3, 3.6, 4.3, 4.9);
 /** Everything in one support. Prices are starter figures to be replaced by the contractor's own. */
 export function partsOf(a: StrutAssembly): { parts: Part[]; cuts: Cut[]; hours: number } {
+  if (a.kind === "build" && a.build) return partsBuild(a.build, a.channel, a.endCaps);
   const l = layoutOf(a), ch = CHANNEL[a.channel], c = check(a), parts: Part[] = [], cuts: Cut[] = [], strut = `Strut ${ch.label}`;
   const add = (name: string, qty: number, price: number, unit: Part["unit"] = "ea") => { if (qty > 0) { const h = parts.find((p) => p.name === name); if (h) h.qty += qty; else parts.push({ name, unit, qty, price }); } };
   const cut = (what: string, lenIn: number, qty: number, price: number) => { cuts.push({ what, lenIn, qty }); add(what, (lenIn * qty) / 12, price, "ft"); };
@@ -205,6 +211,7 @@ export function fmtIn(n: number): string {
   let d = 16; while (s % 2 === 0) { s /= 2; d /= 2; } return `${w ? `${w}-` : ""}${s}/${d}"`;
 }
 export function describe(a: StrutAssembly): string {
+  if (a.kind === "build" && a.build) return describeBuild(a.build);
   if (a.kind === "frame") return `${KIND_LABEL.frame}, ${fmtIn(a.widthIn)} wide x ${fmtIn(a.heightIn)} high, ${a.rails} rails`;
   return `${KIND_LABEL[a.kind]}: ${a.tiers.map((t) => t.filter((p) => p.qty > 0).map((p) => `(${p.qty}) ${p.size}" ${p.type}`).join(", ") || "empty").join(" over ")}`;
 }
@@ -217,8 +224,9 @@ export function orderCsv(t: Takeoff, stockFt = 10): string {
 }
 
 /** The front view of one support in inches, y down, as plain shapes for the screen and the PDF alike. */
-export type Prim = { t: "rect"; x: number; y: number; w: number; h: number; fill: "steel" | "none" | "ground" } | { t: "circle"; x: number; y: number; r: number } | { t: "line"; x1: number; y1: number; x2: number; y2: number; dash?: boolean; thin?: boolean } | { t: "text"; x: number; y: number; s: string; size: number; turn?: boolean };
+export type Prim = { t: "rect"; x: number; y: number; w: number; h: number; fill: "steel" | "none" | "ground" | "box" } | { t: "circle"; x: number; y: number; r: number } | { t: "line"; x1: number; y1: number; x2: number; y2: number; dash?: boolean; thin?: boolean } | { t: "text"; x: number; y: number; s: string; size: number; turn?: boolean };
 export function elevation(a: StrutAssembly): { x0: number; y0: number; w: number; h: number; prims: Prim[] } {
+  if (a.kind === "build" && a.build) return drawBuild(a.build);
   const l = layoutOf(a), ch = CHANNEL[a.channel].heightIn, P: Prim[] = [], W = l.channelIn, hang = a.kind === "trapeze", H = a.heightIn;
   const levels = Array.from({ length: l.levels }, (_, i) => (a.kind === "frame" ? (l.levels === 1 ? H * 0.2 : (i * (H - 8)) / (l.levels - 1)) : hang ? H + i * a.tierIn : i * a.tierIn));
   // long drops are broken so the channel stays readable
@@ -243,6 +251,23 @@ export function elevation(a: StrutAssembly): { x0: number; y0: number; w: number
   return { x0: -4, y0, w: W + 9 + size * 3.4, h: low + size * (hang ? 5.6 : 3.2) - y0, prims: P };
 }
 
+/** The front view as separate lines, with whatever sits behind something else taken out, for drafting. */
+export function linework(a: StrutAssembly): Exclude<Prim, { t: "rect" }>[] {
+  const P = elevation(a).prims, out: Exclude<Prim, { t: "rect" }>[] = [], E = 1e-6;
+  P.forEach((p, i) => {
+    const over = P.slice(i + 1).filter((q): q is Extract<Prim, { t: "rect" }> => q.t === "rect" && q.fill !== "none"), inside = (x: number, y: number) => over.some((q) => x > q.x + E && x < q.x + q.w - E && y > q.y + E && y < q.y + q.h - E);
+    if (p.t === "circle" || p.t === "text") { if (!inside(p.x, p.y)) out.push(p); return; }
+    const segs = p.t === "line" ? [[p.x1, p.y1, p.x2, p.y2] as const] : [[p.x, p.y, p.x + p.w, p.y] as const, [p.x + p.w, p.y, p.x + p.w, p.y + p.h] as const, [p.x, p.y + p.h, p.x + p.w, p.y + p.h] as const, [p.x, p.y, p.x, p.y + p.h] as const];
+    for (const [x1, y1, x2, y2] of segs) {
+      if (Math.abs(x1 - x2) > E && Math.abs(y1 - y2) > E) { if (!inside((x1 + x2) / 2, (y1 + y2) / 2)) out.push({ t: "line", x1, y1, x2, y2 }); continue; }
+      const flat = Math.abs(y1 - y2) < E, lo = flat ? Math.min(x1, x2) : Math.min(y1, y2), hi = flat ? Math.max(x1, x2) : Math.max(y1, y2), c = flat ? y1 : x1; let left: [number, number][] = [[lo, hi]];
+      for (const q of over) { const [m0, m1, n0, n1] = flat ? [q.x, q.x + q.w, q.y, q.y + q.h] : [q.y, q.y + q.h, q.x, q.x + q.w]; if (c > n0 + E && c < n1 - E) left = left.flatMap(([u, v]): [number, number][] => (v <= m0 || u >= m1 ? [[u, v]] : [...(u < m0 - E ? [[u, m0] as [number, number]] : []), ...(v > m1 + E ? [[m1, v] as [number, number]] : [])])); }
+      for (const [u, v] of left) out.push(flat ? { t: "line", x1: u, y1: c, x2: v, y2: c } : { t: "line", x1: c, y1: u, x2: c, y2: v });
+    }
+  });
+  return out;
+}
+
 /** Reads assemblies from a saved file or another window: bad ones are dropped, numbers are kept in range. */
 export function cleanAssemblies(v: unknown): StrutAssembly[] {
   if (!Array.isArray(v)) return []; const out: StrutAssembly[] = [];
@@ -251,7 +276,7 @@ export function cleanAssemblies(v: unknown): StrutAssembly[] {
     if (!r || typeof r !== "object" || typeof r["id"] !== "string" || typeof r["name"] !== "string") continue;
     const kind = (Object.keys(KIND_LABEL) as Kind[]).find((k) => k === r["kind"]) ?? "trapeze", d = newAssembly(r["id"].slice(0, 60), r["name"].slice(0, 80), kind);
     const tiers = (Array.isArray(r["tiers"]) ? r["tiers"].slice(0, 5) : []).map((t: unknown) => (Array.isArray(t) ? t.slice(0, 12) : []).filter((p) => p && CTYPES.includes(p.type) && SIZES.includes(p.size)).map((p) => ({ type: p.type as CType, size: p.size as Size, qty: Math.round(num(p.qty, 1, 0, 40)) })));
-    out.push({ ...d, tiers: kind === "frame" ? [] : tiers.length ? tiers : d.tiers, channel: r["channel"] === "shallow" || r["channel"] === "double" ? r["channel"] : "deep", rails: Math.round(num(r["rails"], 3, 1, 12)), spacingFt: num(r["spacingFt"], d.spacingFt, 1, 20), gapIn: num(r["gapIn"], d.gapIn, 0, 24), heightIn: num(r["heightIn"], d.heightIn, 4, 480), tierIn: num(r["tierIn"], 12, 3, 60), widthIn: num(r["widthIn"], 48, 12, 240),
+    out.push({ ...d, ...(kind === "build" ? { build: cleanBuild(r["build"]) } : {}), tiers: kind === "frame" || kind === "build" ? [] : tiers.length ? tiers : d.tiers, channel: r["channel"] === "shallow" || r["channel"] === "double" ? r["channel"] : "deep", rails: Math.round(num(r["rails"], 3, 1, 12)), spacingFt: num(r["spacingFt"], d.spacingFt, 1, 20), gapIn: num(r["gapIn"], d.gapIn, 0, 24), heightIn: num(r["heightIn"], d.heightIn, 4, 480), tierIn: num(r["tierIn"], 12, 3, 60), widthIn: num(r["widthIn"], 48, 12, 240),
       rod: r["rod"] === "3/8" || r["rod"] === "1/2" || r["rod"] === "5/8" ? r["rod"] : "auto", anchor: r["anchor"] === "concrete" || r["anchor"] === "wood" ? r["anchor"] : "beam", endCaps: r["endCaps"] !== false, hours: typeof r["hours"] === "number" ? num(r["hours"], 0, 0, 100) : null, material: typeof r["material"] === "number" ? num(r["material"], 0, 0, 100000) : null });
   }
   return out;
