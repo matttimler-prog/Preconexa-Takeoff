@@ -2,8 +2,9 @@
  * Writes a DWG file in the AutoCAD 2000 format, which AutoCAD and most other CAD programs open. Runs in the browser; nothing is uploaded.
  * Written from the published Open Design Specification for .dwg files. The settings and page setup come from `dwgstart.ts`; this adds the layers, blocks and drawing.
  */
-import { extents, norm, shapes, type Drawing, type Pt, type Shape } from "./model";
-import { cadText, cleanName, symbolBlocks, symbolShapes, toAci } from "./dxf";
+import { extents, LTS, LTYPES, norm, polar, shapes, type Block, type Drawing, type Ent, type LType, type Pt, type Shape } from "./model";
+import { cadText, cleanName, deep, namedBlocks, symbolBlocks, symbolShapes, toAci } from "./dxf";
+import { PATTERNS, type Pat } from "./hatch";
 import { START } from "./dwgstart";
 
 const un64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -36,42 +37,62 @@ function record(type: number, handle: number, data: (w: Bits) => void, links: (w
 /** Overwrites bits in place. */
 function put(b: Uint8Array, at: number, v: Uint8Array, k: number) { for (let i = 0; i < k; i++) { const m = 128 >> ((at + i) & 7), q = (at + i) >> 3; if (v[i >> 3]! & (128 >> (i & 7))) b[q]! |= m; else b[q]! &= ~m; } }
 
-const RAD = Math.PI / 180, ok = (s: Shape) => { const p = s.k === "path" ? s.pts : s.k === "text" ? [s.at] : [s.c]; return p.every((q) => Number.isFinite(q.x) && Number.isFinite(q.y)) && (s.k === "path" ? s.pts.length > 1 : s.k === "text" ? s.h > 0 && s.s.trim() !== "" : s.r > 0); };
+const RAD = Math.PI / 180, ok = (s: Shape) => { if (s.k === "fill") return s.loops.length > 0 && s.loops.every((l) => l.length > 2 && l.every((q) => Number.isFinite(q.x + q.y))); const p = s.k === "path" ? s.pts : s.k === "text" ? [s.at] : [s.c]; return p.every((q) => Number.isFinite(q.x) && Number.isFinite(q.y)) && (s.k === "path" ? s.pts.length > 1 : s.k === "text" ? s.h > 0 && s.s.trim() !== "" : s.r > 0); };
 /** Blue that reads on AutoCAD's dark screen. */
 const color = (hex: string) => { const c = toAci(hex); return c === 160 ? 140 : c; };
 
 export function writeDwg(d: Drawing, fmt: (n: number) => string): Uint8Array {
   const id = START.ids, objs = new Map<number, Uint8Array>(START.objs.filter(([h]) => h !== id.layer0).map(([h, b]) => [h, un64(b)])); let next = id.next;
+  // dash patterns: the starter drawing has only the solid one. 2 is their list; 36 and 37 are its "by block" and "by layer".
+  const ltAt = new Map<LType | "", number>([["", id.ltype]]), lts = d.lts ?? LTS, wanted = new Set<LType>(); for (const l of d.layers) if (l.lt) wanted.add(l.lt); const everything = deep(d.ents); for (const e of everything) if (e.lt) wanted.add(e.lt);
+  for (const n of wanted) { const t = LTYPES[n], h = next++; ltAt.set(n, h); objs.set(h, record(57, h, (w) => { w.bl(0); w.tv(n); w.bit(1); w.bs(0); w.bit(0); w.tv(t.label); w.bd(t.d.reduce((q: number, v) => q + Math.abs(v), 0)); w.rc(65); w.rc(t.d.length); for (const v of t.d) { w.bd(v); w.bs(0); w.rd(0); w.rd(0); w.bd(1); w.bd(0); w.bs(0); } for (let i = 0; i < 256; i++) w.rc(0); }, (w) => { w.h(4, 2); w.h(3, 0); w.h(5, 0); for (let i = 0; i < t.d.length; i++) w.h(5, 0); })); }
+  if (wanted.size) objs.set(2, record(56, 2, (w) => { w.bl(0); w.bl(1 + wanted.size); }, (w) => { w.h(4, 0); w.h(3, 0); w.h(2, id.ltype); for (const n of wanted) w.h(2, ltAt.get(n)!); w.h(3, 36); w.h(3, 37); }));
   // layers: AutoCAD treats names that differ only in capitals as one
   const byKey = new Map<string, number>([["0", id.layer0], ["defpoints", id.defpoints]]), layerAt = new Map<string, number>(), extra: number[] = [];
-  const layer = (h: number, name: string, c: number, on: boolean, locked: boolean) => objs.set(h, record(51, h, (w) => { w.bl(0); w.tv(name); w.bit(1); w.bs(0); w.bit(0); w.bs((31 << 5) | 16 | (on ? 0 : 2) | (locked ? 8 : 0)); w.bs(c); }, (w) => { w.h(4, id.layers); w.h(3, 0); w.h(5, 0); w.h(5, id.plot); w.h(5, id.ltype); }));
+  const layer = (h: number, name: string, c: number, on: boolean, locked: boolean, lt: LType | "" = "") => objs.set(h, record(51, h, (w) => { w.bl(0); w.tv(name); w.bit(1); w.bs(0); w.bit(0); w.bs((31 << 5) | 16 | (on ? 0 : 2) | (locked ? 8 : 0)); w.bs(c); }, (w) => { w.h(4, id.layers); w.h(3, 0); w.h(5, 0); w.h(5, id.plot); w.h(5, ltAt.get(lt)!); }));
   layer(id.layer0, "0", 7, true, false);
-  for (const l of d.layers) { const name = cleanName(l.name), k = name.toLowerCase(), have = byKey.get(k), h = have ?? next++; if (have === undefined) { byKey.set(k, h); extra.push(h); } layerAt.set(l.name, h); if (h !== id.defpoints && (have === undefined || h === id.layer0)) layer(h, h === id.layer0 ? "0" : name, color(l.color), l.on, !!l.locked); }
+  const known = new Set(d.layers.map((l) => l.name)), more = [...new Set(everything.map((e) => e.layer))].filter((n) => !known.has(n)).map((name) => ({ name, color: "#111827", on: true, locked: false, lt: undefined }));
+  for (const l of [...d.layers, ...more]) { const name = cleanName(l.name), k = name.toLowerCase(), have = byKey.get(k), h = have ?? next++; if (have === undefined) { byKey.set(k, h); extra.push(h); } layerAt.set(l.name, h); if (h !== id.defpoints && (have === undefined || h === id.layer0)) layer(h, h === id.layer0 ? "0" : name, color(l.color), l.on, !!l.locked, l.lt ?? ""); }
   objs.set(id.layers, record(50, id.layers, (w) => { w.bl(0); w.bl(2 + extra.length); }, (w) => { w.h(4, 0); w.h(3, 0); for (const h of [id.layer0, id.defpoints, ...extra]) w.h(2, h); }));
 
   // drawing records in one block of consecutive handles, so each one's neighbors are simply the handles either side
-  type Maker = { type: number; on: number; data: (w: Bits) => void; ref?: number };
-  const entity = (h: number, m: Maker, owner: number, first: boolean, last: boolean) => { const alone = first || last; objs.set(h, record(m.type, h, (w) => { w.bit(0); w.bits(owner === id.model ? 2 : 0, 2); w.bl(0); w.bit(alone ? 0 : 1); w.bs(256); w.bd(1); w.bits(0, 2); w.bits(0, 2); w.bs(0); w.rc(29); m.data(w); }, (w) => { if (owner !== id.model) w.h(4, owner); w.h(3, 0); if (alone) { w.h(4, first ? 0 : h - 1); w.h(4, last ? 0 : h + 1); } w.h(5, m.on); if (m.ref) w.h(5, m.ref); })); };
-  const flat = (w: Bits) => { w.bit(1); w.bit(1); }, p3 = (w: Bits, p: Pt) => { w.bd(p.x); w.bd(p.y); w.bd(0); };
-  const draw = (s: Shape, on: number): Maker => {
-    if (s.k === "circle") return { type: 18, on, data: (w) => { p3(w, s.c); w.bd(s.r); flat(w); } };
-    if (s.k === "arc") return { type: 17, on, data: (w) => { p3(w, s.c); w.bd(s.r); flat(w); w.bd(norm(s.a0) * RAD); w.bd(norm(s.a1) * RAD); } };
+  type Maker = { type: number; on: number; data: (w: Bits) => void; ref?: number; lt?: LType | "" };
+  const entity = (h: number, m: Maker, owner: number, first: boolean, last: boolean) => { const alone = first || last; objs.set(h, record(m.type, h, (w) => { w.bit(0); w.bits(owner === id.model ? 2 : 0, 2); w.bl(0); w.bit(alone ? 0 : 1); w.bs(256); w.bd(lts); w.bits(m.lt === undefined ? 0 : m.lt === "" ? 2 : 3, 2); w.bits(0, 2); w.bs(0); w.rc(29); m.data(w); }, (w) => { if (owner !== id.model) w.h(4, owner); w.h(3, 0); if (alone) { w.h(4, first ? 0 : h - 1); w.h(4, last ? 0 : h + 1); } w.h(5, m.on); if (m.lt) w.h(5, ltAt.get(m.lt)!); if (m.ref) w.h(5, m.ref); })); };
+  type Tall = { z?: number; ht?: number };
+  const flat = (w: Bits, t = 0) => { if (t) { w.bit(0); w.bd(t); } else w.bit(1); w.bit(1); }, p3 = (w: Bits, p: Pt, z = 0) => { w.bd(p.x); w.bd(p.y); w.bd(z); };
+  const hatch = (loops: Pt[][], pat: Pat, sc: number, ang: number, on: number, z = 0): Maker => ({ type: 78, on, data: (w) => {
+    const solid = pat === "SOLID"; w.bd(z); w.bd(0); w.bd(0); w.bd(1); w.tv(pat); w.bit(solid ? 1 : 0); w.bit(0); w.bl(loops.length); loops.forEach((l, i) => { w.bl(i ? 2 : 3); w.bit(0); w.bit(1); w.bl(l.length); for (const p of l) { w.rd(p.x); w.rd(p.y); } w.bl(0); }); w.bs(0); w.bs(pat === "CONCRETE" ? 2 : 1);
+    if (!solid) { const f = PATTERNS[pat].fams, t = ang * RAD, c = Math.cos(t), s = Math.sin(t); w.bd(norm(ang) * RAD); w.bd(sc); w.bit(0); w.bs(f.length); for (const m of f) { const a = norm(m.a + ang) * RAD, C = Math.cos(a), S = Math.sin(a); w.bd(a); w.bd((m.x * c - m.y * s) * sc); w.bd((m.x * s + m.y * c) * sc); w.bd((m.dx * C - m.dy * S) * sc); w.bd((m.dx * S + m.dy * C) * sc); w.bs(m.d.length); for (const v of m.d) w.bd(v * sc); } } w.bl(0); } });
+  const draw = (s: Shape, on: number, e: Tall = {}): Maker => { const z = e.z ?? 0, tall = e.ht ?? 0;
+    if (s.k === "fill") return hatch(s.loops, "SOLID", 1, 0, on, z);
+    if (s.k === "circle") return { type: 18, on, data: (w) => { p3(w, s.c, z); w.bd(s.r); flat(w, tall); } };
+    if (s.k === "arc") return { type: 17, on, data: (w) => { p3(w, s.c, z); w.bd(s.r); flat(w, tall); w.bd(norm(s.a0) * RAD); w.bd(norm(s.a1) * RAD); } };
     if (s.k === "text") return { type: 1, on, ref: id.style, data: (w) => { w.rc(1 | 4 | (s.rot ? 0 : 8) | 16 | 32 | (s.mid ? 0 : 2 | 64 | 128)); w.rd(s.at.x); w.rd(s.at.y); if (s.mid) { w.dd(s.at.x, s.at.x); w.dd(s.at.y, s.at.y); } flat(w); if (s.rot) w.rd(norm(s.rot) * RAD); w.rd(s.h); w.tv(cadText(s.s)); if (s.mid) { w.bs(1); w.bs(2); } } };
-    if (s.pts.length === 2 && !s.closed) return { type: 19, on, data: (w) => { const [a, b] = s.pts as [Pt, Pt]; w.bit(1); w.rd(a.x); w.dd(b.x, a.x); w.rd(a.y); w.dd(b.y, a.y); flat(w); } };
-    return { type: 77, on, data: (w) => { w.bs(s.closed ? 512 : 0); w.bl(s.pts.length); s.pts.forEach((p, i) => { const q = s.pts[i - 1]; if (!q) { w.rd(p.x); w.rd(p.y); } else { w.dd(p.x, q.x); w.dd(p.y, q.y); } }); } };
+    if (s.pts.length === 2 && !s.closed) return { type: 19, on, data: (w) => { const [a, b] = s.pts as [Pt, Pt]; w.bit(z ? 0 : 1); w.rd(a.x); w.dd(b.x, a.x); w.rd(a.y); w.dd(b.y, a.y); if (z) { w.rd(z); w.dd(z, z); } flat(w, tall); } };
+    return { type: 77, on, data: (w) => { w.bs((s.closed ? 512 : 0) | (z ? 8 : 0) | (tall ? 2 : 0)); if (z) w.bd(z); if (tall) w.bd(tall); w.bl(s.pts.length); s.pts.forEach((p, i) => { const q = s.pts[i - 1]; if (!q) { w.rd(p.x); w.rd(p.y); } else { w.dd(p.x, q.x); w.dd(p.y, q.y); } }); } };
   };
   const header = (h: number, name: string, first: number, last: number, begin: number, end: number, inserts: number[], layout: number) => objs.set(h, record(49, h, (w) => { w.bl(0); w.tv(name); w.bit(1); w.bs(0); w.bit(0); w.bit(0); w.bit(0); w.bit(0); w.bit(0); w.bit(0); w.bd(0); w.bd(0); w.bd(0); w.tv(""); for (let i = 0; i < inserts.length; i++) w.rc(1); w.rc(0); w.tv(""); w.bl(0); }, (w) => { w.h(4, id.blocks); w.h(3, 0); w.h(5, 0); w.h(3, begin); w.h(4, first); w.h(4, last); w.h(3, end); for (const i of inserts) w.h(4, i); w.h(5, layout); }));
-  const blockAt = new Map<string, { h: number; name: string; first: number; last: number; begin: number; end: number; used: number[] }>();
+  const fills = (s: Shape): Shape[] => (s.k === "path" || s.k === "circle") && s.solid ? [{ k: "fill", loops: [s.k === "path" ? s.pts : Array.from({ length: 24 }, (_, i) => polar(s.c, s.r, i * 15))], ...(s.on ? { on: s.on } : {}) }, s] : [s];
+  const blockAt = new Map<string | Block, { h: number; name: string; first: number; last: number; begin: number; end: number; used: number[] }>();
   for (const [key, name] of symbolBlocks(d.ents)) {
-    const h = next++, begin = next++, list = symbolShapes(key, fmt).filter(ok), first = next; next += list.length; const end = next++, edge = (type: number, q: number, s: string | null) => objs.set(q, record(type, q, (w) => { w.bit(0); w.bits(0, 2); w.bl(0); w.bit(0); w.bs(256); w.bd(1); w.bits(0, 2); w.bits(0, 2); w.bs(0); w.rc(29); if (s !== null) w.tv(s); }, (w) => { w.h(4, h); w.h(3, 0); w.h(4, 0); w.h(4, 0); w.h(5, id.layer0); }));
+    const h = next++, begin = next++, list = symbolShapes(key, fmt).flatMap(fills).filter(ok), first = next; next += list.length; const end = next++, edge = (type: number, q: number, s: string | null) => objs.set(q, record(type, q, (w) => { w.bit(0); w.bits(0, 2); w.bl(0); w.bit(0); w.bs(256); w.bd(1); w.bits(0, 2); w.bits(0, 2); w.bs(0); w.rc(29); if (s !== null) w.tv(s); }, (w) => { w.h(4, h); w.h(3, 0); w.h(4, 0); w.h(4, 0); w.h(5, id.layer0); }));
     edge(4, begin, name); edge(5, end, null); list.forEach((s, i) => entity(first + i, draw(s, id.layer0), h, i === 0, i === list.length - 1)); blockAt.set(key, { h, name, first: list.length ? first : 0, last: list.length ? first + list.length - 1 : 0, begin, end, used: [] });
   }
-  const all: Maker[] = [], start = next;
-  for (const e of d.ents) {
-    const on = layerAt.get(e.layer) ?? id.layer0; if (e.t !== "sym") { for (const s of shapes(e, fmt)) if (ok(s)) all.push(draw(s, on)); continue; }
-    if (!Number.isFinite(e.at.x + e.at.y) || !(e.r > 0)) continue; const b = blockAt.get(`${e.name}|${e.spec}`)!; b.used.push(start + all.length);
-    all.push({ type: 7, on, ref: b.h, data: (w) => { p3(w, e.at); if (e.r === 1) w.bits(3, 2); else { w.bits(2, 2); w.rd(e.r); } w.bd(norm(e.rot) * RAD); w.bd(0); w.bd(0); w.bd(1); w.bit(0); } });
+  /** The records one object becomes. `h` is where its first one will sit. */
+  const makers = (e: Ent, h: number): Maker[] => {
+    const on = layerAt.get(e.layer) ?? id.layer0, lt = e.lt === undefined ? {} : { lt: e.lt };
+    if (e.t === "hatch") return [hatch(e.loops, e.pat, e.sc, e.ang, on, e.z)];
+    if (e.t !== "sym" && e.t !== "ins") return shapes(e, fmt).flatMap(fills).filter(ok).map((s) => ({ ...draw(s, on, e), ...lt }));
+    const sx = e.t === "sym" ? e.r : e.sx, sy = e.t === "sym" ? e.r : e.sy, sz = Math.abs(sx); if (!Number.isFinite(e.at.x + e.at.y + sx + sy) || !sx || !sy) return []; const b = blockAt.get(e.t === "sym" ? `${e.name}|${e.spec}` : e.b); if (!b) return []; b.used.push(h);
+    return [{ type: 7, on, ref: b.h, ...lt, data: (w) => { p3(w, e.at, e.z ?? 0); if (sx === 1 && sy === 1) w.bits(3, 2); else if (sx === sy && sx === sz) { w.bits(2, 2); w.rd(sx); } else { w.bits(0, 2); w.rd(sx); w.dd(sy, sx); w.dd(sz, sx); } w.bd(norm(e.rot) * RAD); w.bd(0); w.bd(0); w.bd(1); w.bit(0); } }];
+  };
+  const run = (list: Ent[], from: number) => { const out: Maker[] = []; for (const e of list) out.push(...makers(e, from + out.length)); return out; };
+  // drawn blocks, inner ones first so the ones that use them can point back
+  for (const [q, name] of namedBlocks(d.ents, symbolBlocks(d.ents).values())) {
+    const h = next++, begin = next++, first = next, list = run(q.ents, first); next += list.length; const end = next++, edge = (type: number, x: number, s: string | null) => objs.set(x, record(type, x, (w) => { w.bit(0); w.bits(0, 2); w.bl(0); w.bit(0); w.bs(256); w.bd(1); w.bits(0, 2); w.bits(0, 2); w.bs(0); w.rc(29); if (s !== null) w.tv(s); }, (w) => { w.h(4, h); w.h(3, 0); w.h(4, 0); w.h(4, 0); w.h(5, id.layer0); }));
+    edge(4, begin, name); edge(5, end, null); list.forEach((m, i) => entity(first + i, m, h, i === 0, i === list.length - 1)); blockAt.set(q, { h, name, first: list.length ? first : 0, last: list.length ? first + list.length - 1 : 0, begin, end, used: [] });
   }
+  const start = next, all = run(d.ents, start);
   next += all.length; all.forEach((m, i) => entity(start + i, m, id.model, i === 0, i === all.length - 1));
   for (const b of blockAt.values()) header(b.h, b.name, b.first, b.last, b.begin, b.end, b.used, 0);
   header(id.model, "*Model_Space", all.length ? start : 0, all.length ? start + all.length - 1 : 0, id.msBlock, id.msEnd, [], id.msLayout);

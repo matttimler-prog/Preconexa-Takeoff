@@ -3,6 +3,7 @@ import { PDFDocument } from "pdf-lib";
 import { boxOf, cleanDrawing, dimParts, newDrawing, xform, extents, type Arc, type Drawing, type Ent, type Line, type PLine } from "./model";
 import { crossings, distTo, extend, fillet, offset, pick, pickBox, snapAt, trim } from "./edit";
 import { DxfError, readDxf, writeDxf } from "./dxf";
+import { explodeIns } from "./edit2";
 import { fitsAt, plotPdf } from "./pdf";
 import { findCommand, parseLen, parsePoint } from "./input";
 import { fmtInches } from "../sketch/feetinches";
@@ -60,11 +61,11 @@ const sample = (): Drawing => ({ ...newDrawing(), ents: [{ ...line(0, 0, 120, 0)
 describe("DXF and plots", () => {
   it("comes back the same size and on the same layers", () => {
     const d = sample(), r = readDxf(writeDxf(d, fmtInches)), a = extents(d.ents)!, b = extents(r.drawing.ents)!; expect(r.skipped).toEqual({}); for (const k of ["x0", "y0", "x1"] as const) expect(Math.abs(a[k] - b[k])).toBeLessThan(3); expect(b.y1).toBeGreaterThanOrEqual(96);
-    expect(r.drawing.ents.find((e) => e.t === "arc" && Math.abs(e.r - 10) < 1e-6)).toMatchObject({ a0: 270, a1: 45, layer: "E-LITE" }); expect(r.drawing.ents.some((e) => e.t === "text" && e.s === '3/4" EMT, 100% @ 90°')).toBe(true); expect(r.drawing.ents.some((e) => e.t === "text" && e.s === `10'-0"`)).toBe(true); expect(r.drawing.ents.some((e) => e.layer === "E-POWR" && e.t === "circle" && Math.abs(e.r - 4) < 1e-6)).toBe(true);
+    expect(r.drawing.ents.find((e) => e.t === "arc" && Math.abs(e.r - 10) < 1e-6)).toMatchObject({ a0: 270, a1: 45, layer: "E-LITE" }); expect(r.drawing.ents.some((e) => e.t === "text" && e.s === '3/4" EMT, 100% @ 90°')).toBe(true); expect(r.drawing.ents.some((e) => e.t === "text" && e.s === `10'-0"`)).toBe(true); expect(r.drawing.ents.flatMap((e) => (e.t === "ins" ? explodeIns(e, fmtInches) : [])).some((e) => e.layer === "E-POWR" && e.t === "circle" && Math.abs(e.r - 4) < 1e-6)).toBe(true);
   });
   const dxf = (ents: string, head = "", blocks = "") => `0\nSECTION\n2\nHEADER\n${head}0\nENDSEC\n0\nSECTION\n2\nBLOCKS\n${blocks}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n${ents}0\nENDSEC\n0\nEOF\n`;
   it("reads blocks, turned, scaled, mirrored and in millimeters", () => {
-    const b = "0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n1\n20\n0\n0\nLINE\n8\n0\n10\n1\n20\n0\n11\n3\n21\n0\n0\nARC\n8\n0\n10\n1\n20\n0\n40\n1\n50\n0\n51\n90\n0\nENDBLK\n", r = readDxf(dxf("0\nINSERT\n8\nP\n2\nB\n10\n25.4\n20\n0\n41\n25.4\n42\n25.4\n50\n90\n0\nINSERT\n8\nP\n2\nB\n10\n0\n20\n0\n41\n-25.4\n42\n25.4\n", "9\n$INSUNITS\n70\n4\n", b)), [l1, a1, , a2] = r.drawing.ents;
+    const b = "0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n1\n20\n0\n0\nLINE\n8\n0\n10\n1\n20\n0\n11\n3\n21\n0\n0\nARC\n8\n0\n10\n1\n20\n0\n40\n1\n50\n0\n51\n90\n0\nENDBLK\n", r = readDxf(dxf("0\nINSERT\n8\nP\n2\nB\n10\n25.4\n20\n0\n41\n25.4\n42\n25.4\n50\n90\n0\nINSERT\n8\nP\n2\nB\n10\n0\n20\n0\n41\n-25.4\n42\n25.4\n", "9\n$INSUNITS\n70\n4\n", b)), [l1, a1, , a2] = r.drawing.ents.flatMap((e) => (e.t === "ins" ? explodeIns(e, fmtInches) : [e]));
     expect(r.units).toBe("millimeters"); near((l1 as Line).a, 1, 0); near((l1 as Line).b, 1, 2); expect(a1).toMatchObject({ t: "arc", layer: "P" }); expect((a1 as Arc).a0).toBeCloseTo(90, 5); expect((a2 as Arc).a0).toBeCloseTo(90, 5); expect((a2 as Arc).a1).toBeCloseTo(180, 5);
   });
   it("reads bulged polylines and formatted text, and counts what it can't", () => {

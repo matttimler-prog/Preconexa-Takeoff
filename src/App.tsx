@@ -29,6 +29,7 @@ import { pageKind } from "./lib/vision/pages";
 import { readWithAi } from "./lib/vision/read";
 import type { AiLabel, AiText, VisionRoom } from "./lib/vision/rooms";
 import type { AiMessage } from "./lib/resi/aiops";
+import StepBar, { Guide, type Step, type StepItem } from "./components/StepBar";
 import { MenuBar } from "./components/MenuBar";
 import type { Menu } from "./components/MenuBar";
 import { Thumbs } from "./components/Thumbs";
@@ -184,8 +185,10 @@ export function App() {
   const [activeLayer, setActiveLayer] = useState("l1");
   const [selIds, setSelIds] = useState<string[]>([]);
   const [chest, setChestState] = useState<ToolChest>(() => { const saved = store.get<ToolChest>(CHEST_KEY); const c = saved ? upgradeChest(saved) : defaultChest(); if (saved) store.set(CHEST_KEY, c); return c; });
-  const [leftTab, setLeftTab] = useState<"pages" | "chest" | "layers" | "search" | "bookmarks" | null>(() => (window.innerWidth < 700 ? null : "pages"));
-  const [rightTab, setRightTab] = useState<"props" | "qty" | "markups" | "keys" | "counts" | "spaces" | "compare" | "pipe" | "autotk" | "resi" | "comm" | "strut" | null>(() => (window.innerWidth < 700 ? null : "props")); // on a phone the side panels would cover the start screen
+  // "simple" shows the steps of a job with every button named; "full" is every tool at once, Bluebeam style
+  const [ui, setUiState] = useState<"simple" | "full">(() => (store.get<string>("preconexa-takeoff:ui") === "full" ? "full" : "simple")), setUi = (v: "simple" | "full") => { setUiState(v); store.set("preconexa-takeoff:ui", v); }, simple = ui === "simple", [step, setStep] = useState("sheet");
+  const [leftTab, setLeftTab] = useState<"pages" | "chest" | "layers" | "search" | "bookmarks" | null>(() => (window.innerWidth < 700 || store.get<string>("preconexa-takeoff:ui") !== "full" ? null : "pages"));
+  const [rightTab, setRightTab] = useState<"props" | "qty" | "markups" | "keys" | "counts" | "spaces" | "compare" | "pipe" | "autotk" | "resi" | "comm" | "strut" | null>(() => (window.innerWidth < 700 || store.get<string>("preconexa-takeoff:ui") !== "full" ? null : "props")); // on a phone the side panels would cover the start screen
   const fileIn = useRef<HTMLInputElement>(null);
   const loadIn = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState("");
@@ -1724,8 +1727,11 @@ export function App() {
     apply((x) => ({ ...x, bookmarks: [...(x.bookmarks ?? []), { id: newId("b"), name: name.trim(), page }] }));
     setLeftTab("bookmarks");
   };
+  // the page strip opens by itself only when there is more than one sheet to pick from
+  useEffect(() => { if (simple && doc && pageCount > 1 && window.innerWidth >= 1000) setLeftTab((v) => v ?? "pages"); }, [doc, pageCount]); // eslint-disable-line react-hooks/exhaustive-deps
   const run = (cmd: Command) => {
     if (cmd.startsWith("tool:")) {
+      if (simple && window.innerWidth < 760) { setLeftTab(null); setRightTab(null); } // on a phone a panel would cover the sheet
       const id = cmd.slice(5), d = TOOL_BY_ID[id];
       if (id === "select" || id === "pan" || id === "calibrate" || id === "capture" || id === "eraser" || id === "overlayalign" || d) {
         setTool(id); setDraft([]); penRef.current = null; setSnapHit(null); countLabel.current = null;
@@ -1972,7 +1978,7 @@ export function App() {
       { sep: true, label: "" }, { label: "Snap to edges and centers", shortcut: "S", checked: snapOn, onClick: () => run("snap:toggle") },
       { label: "Snap to endpoints", checked: snapOpts.end, onClick: () => setSnapOpts({ ...snapOpts, end: !snapOpts.end }) }, { label: "Snap to centers", checked: snapOpts.center, onClick: () => setSnapOpts({ ...snapOpts, center: !snapOpts.center }) },
       { label: "Snap to midpoints", checked: snapOpts.mid, onClick: () => setSnapOpts({ ...snapOpts, mid: !snapOpts.mid }) }, { label: "Snap to edges", checked: snapOpts.edge, onClick: () => setSnapOpts({ ...snapOpts, edge: !snapOpts.edge }) },
-      { sep: true, label: "" }, { label: "Left panel", checked: leftTab !== null, onClick: () => setLeftTab(leftTab ? null : "pages") }, { label: "Right panel", checked: rightTab !== null, onClick: () => setRightTab(rightTab ? null : "props") } ] },
+      { sep: true, label: "" }, { label: "Full toolbars (every tool at once)", checked: !simple, onClick: () => setUi(simple ? "full" : "simple") }, { sep: true, label: "" }, { label: "Left panel", checked: leftTab !== null, onClick: () => setLeftTab(leftTab ? null : "pages") }, { label: "Right panel", checked: rightTab !== null, onClick: () => setRightTab(rightTab ? null : "props") } ] },
     { label: "Document", items: [
       { label: "Extract pages to a new PDF…", disabled: !doc || busy, onClick: () => run("doc:extract") }, { label: "Delete pages (saves a new PDF)…", disabled: !doc || busy, onClick: () => run("doc:delete") },
       { label: "Rotate pages (saves a new PDF)…", disabled: !doc || busy, onClick: () => run("doc:rotate") }, { label: "Merge another PDF onto the end…", disabled: !doc || busy, onClick: () => run("doc:merge") },
@@ -1997,7 +2003,7 @@ export function App() {
     { label: "Help", items: [{ label: "Search every command", shortcut: "Ctrl+K", onClick: () => run("palette") }, { label: "Keyboard shortcuts", onClick: () => setRightTab("keys") }] },
   ];
 
-  const paletteItems: PaletteItem[] = [
+  const paletteOwn: PaletteItem[] = [
     ...TOOLS.map((x): PaletteItem => ({ id: `t-${x.id}`, label: `${x.group === "measure" ? "Measure" : "Draw"}: ${x.label}`, hint: tkey(x), run: () => run(`tool:${x.id}`) })),
     { id: "sel", label: "Select tool", hint: "V", run: () => run("tool:select") }, { id: "pan", label: "Pan tool", hint: "Shift+V", run: () => run("tool:pan") },
     { id: "cal", label: "Calibrate the page scale", hint: "Shift+Alt+K", run: () => run("tool:calibrate") },
@@ -2620,12 +2626,32 @@ export function App() {
 
   const rightTitle = rightTab === "strut" ? "Strut assemblies" : rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Overlay sheets" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : rightTab === "resi" ? "Residential layout" : rightTab === "comm" ? "Commercial layout" : "Keyboard shortcuts";
 
+  // ---- the simple layout: one row of named tools for each step of a job ----
+  const T = (id: string, label?: string): StepItem => { const d = TOOL_BY_ID[id]!; return { icon: d.icon as IconName, label: label ?? d.label, tip: `${d.label}: ${d.hint}`, on: tool === id, off: !doc, go: () => run(`tool:${id}` as Command) }; };
+  const R = (icon: IconName, label: string, tab: NonNullable<typeof rightTab>, tip?: string): StepItem => ({ icon, label, tip, on: rightTab === tab, off: !doc, go: () => toggle(rightTab, tab, setRightTab) }), Lf = (icon: IconName, label: string, tab: NonNullable<typeof leftTab>, tip?: string): StepItem => ({ icon, label, tip, on: leftTab === tab, off: !doc, go: () => toggle(leftTab, tab, setLeftTab) }), C = (icon: IconName, label: string, cmd: string, tip?: string): StepItem => ({ icon, label, tip, off: !doc || busy, go: () => run(cmd as Command) });
+  const steps: Step[] = [
+    { id: "sheet", label: "Sheet", main: [{ icon: "open", label: "Open a print", tip: "Open PDFs or pictures. Each opens in its own tab.", go: () => fileIn.current?.click() }, Lf("pages", "Pages", "pages", "Every sheet in this set"), { icon: "calibrate", label: "Set the scale", tip: "Click two points a known distance apart", on: tool === "calibrate", off: !doc, go: () => run("tool:calibrate") }, R("calc", "Pick a scale", "qty", "Choose the scale printed on the sheet, or let Takeoff find it"), Lf("searchdoc", "Find text", "search", "Search the words on the sheets"), R("compare", "Compare", "compare", "Lay one revision over another")],
+      more: [Lf("layers", "Layers", "layers"), Lf("bookmark", "Bookmarks", "bookmarks"), T("viewport", "A detail at another scale"), C("capture", "Read a scanned sheet (OCR)", "ocr:page"), C("eye", "Bring in markups already in this PDF", "import:annots"), C("wheel", "Rotate pages", "doc:rotate"), C("export", "Copy pages to a new PDF", "doc:extract"), C("trash", "Delete pages", "doc:delete"), C("plus", "Add another PDF to the end", "doc:merge"), C("text", "Add headers, footers, page numbers", "doc:stamp")] },
+    { id: "count", label: "Count", main: [T("count", "Count by clicking"), T("autocount", "Find all like this"), Lf("toolchest", "Symbols", "chest", "The Tool Chest: symbols ready to place and count"), { ...R("search", "Auto takeoff", "autotk", "Reads the legend, circuits, runs and specs") }, R("list", "Count totals", "counts")],
+      more: [{ icon: "capture", label: "Save a symbol from the print", on: tool === "capture", off: !doc, go: () => run("tool:capture") }, C("text", "Count tags from the sheet's text", "autotags"), C("ellipse", "Count round symbols", "roundsyms"), T("legend", "Put a live count list on the sheet")] },
+    { id: "measure", label: "Measure", main: [T("length", "Straight run"), T("polylength", "Run with bends"), T("rectarea", "Box area"), T("area", "Any shape area"), T("dynfill", "Click a room"), R("calc", "Totals", "qty", "Every measurement, added up"), R("pipe", "Pipe footage", "pipe")],
+      more: [T("perimeter"), T("space", "Name a room or zone"), T("ellipsearea", "Round area"), T("volume"), T("cutout", "Cut a hole in an area"), T("cutoutrect", "Cut a box out of an area"), T("cutoutellipse", "Cut a circle out of an area"), T("diameter"), T("radius"), T("radius3"), T("angle"), C("dimension", "Label runs with IDs and lengths", "idlabels")] },
+    { id: "layout", label: "Layout", main: [R("house", "House", "resi", "Rooms, devices, circuits and the panel"), R("building", "Commercial", "comm", "Rooms, devices, three-phase panels, transformers, one-line"), C("list", "Read panel schedules", "panels"), C("polyline", "Read the one-line", "oneline"), R("space", "Room totals", "spaces")] },
+    { id: "build", label: "Build", main: [R("strut", "Strut", "strut", "Trapezes, racks and stands, with loads and a cut list"), { icon: "sketchrect", label: "Drafting (CAD)", tip: "Draw, and open or save CAD files", go: () => setCadOpen(true) }, { icon: "pen", label: "Hand drawing to plan", tip: "Turn a sketch or photo into a scaled plan", go: () => setSketchOpen(true) }] },
+    { id: "markup", label: "Mark up", main: [T("text", "Text"), T("callout", "Note with arrow"), T("arrow"), T("cloud"), T("highlight"), T("rect", "Box"), T("pen", "Draw freehand"), T("stamp"), T("image", "Picture"), { icon: "eraser", label: "Eraser", on: tool === "eraser", off: !doc, go: () => run("tool:eraser") }],
+      more: [...["line", "polyline", "arc", "ellipse", "polygon", "cloudplus", "dimension", "note", "typewriter", "link", "snapshot", "cover", "hltext", "underline", "strike", "squiggly", "sketchrect", "sketchellipse"].map((id) => T(id)), { icon: "array", label: "Repeat the selected markup", off: !selected, go: () => run("array") }, R("list", "List of markups", "markups")] },
+    { id: "finish", label: "Finish", main: [C("upload", "Send to Preconexa", "export:preconexa", "Counts and footage go to an estimate"), C("export", "Save marked-up PDF", "export:pdf"), { icon: "download", label: "Totals (spreadsheet)", off: !doc, go: () => download("takeoff-summary.csv", summaryCsv(t)) }, R("list", "List of markups", "markups"), C("save", "Save a copy", "save", "Saves this takeoff as a file. It also saves in this browser as you work.")],
+      more: [{ icon: "open", label: "Open a saved takeoff", go: () => loadIn.current?.click() }, C("layers", "Save PDF with layers you can switch", "export:pdflayers"), { icon: "download", label: "Every markup (spreadsheet)", off: !doc, go: () => download("takeoff-detail.csv", toCsv(t)) }, C("download", "Save a Preconexa file", "export:preconexa-file"), { icon: "calc", label: "Fill in starter prices", off: !doc, go: fillStarterPrices }] },
+  ];
+  // search reaches everything: the steps by the names on their buttons, then every menu
+  const seenLabels = new Set(paletteOwn.map((x) => x.label.toLowerCase())), paletteItems: PaletteItem[] = [...steps.flatMap((x) => [...x.main, ...(x.more ?? [])].filter((i) => !i.off).map((i): PaletteItem => ({ id: `s-${x.id}-${i.label}`, label: i.label, hint: x.label, run: () => { if (simple) setStep(x.id); i.go(); } }))), ...paletteOwn, ...menus.flatMap((m) => m.items.filter((i) => !i.sep && !i.disabled && i.onClick && !seenLabels.has(i.label.toLowerCase()) && !TOOLS.some((q) => q.label === i.label)).map((i): PaletteItem => ({ id: `m-${m.label}-${i.label}`, label: i.label.replace(/…$/, ""), hint: i.shortcut ?? m.label, run: i.onClick! })))];
+  const shownMenus = simple ? menus.filter((m) => ["File", "Edit", "View", "Help"].includes(m.label)).map((m) => m.label === "File" ? { ...m, items: m.items.filter((i) => /^(Open PDFs|Turn a hand|Drafting|Load takeoff|Save takeoff|Export PDF with markups|Send to Preconexa|Close this tab|Next tab|Previous tab|Auto count beta)/.test(i.label) || i.sep) } : m) : menus;
   return (
-    <div className="app" onDragOver={(e) => { if (e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); if (!dropOn) setDropOn(true); } }}
+    <div className={`app${simple ? " simple" : ""}`} onDragOver={(e) => { if (e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); if (!dropOn) setDropOn(true); } }}
       onDragLeave={(e) => { if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) setDropOn(false); }}
       onDrop={(e) => { if (!e.dataTransfer?.files?.length) return; e.preventDefault(); setDropOn(false); void openFiles(Array.from(e.dataTransfer.files)); }}>
       {dropOn && <div className="dropveil">Drop PDFs or pictures to open them in tabs</div>}
-      <MenuBar menus={menus} />
+      <MenuBar menus={shownMenus} end={simple ? <button className="find-tool" onClick={() => run("palette")}><Icon name="search" size={15} />Find a tool <kbd>Ctrl+K</kbd></button> : undefined} />
       {tabs.length > 0 && <div className="ptabbar" role="tablist">
         {tabs.map((x) => <div key={x.key} role="tab" aria-selected={x.key === fileKey} className={"ptab" + (x.key === fileKey ? " on" : "")} title={x.name} onClick={() => switchTab(x.key)} onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); closeTab(x.key); } }}>
           <span className="ptab-name">{x.name.replace(/\.pdf$/i, "")}</span>
@@ -2633,7 +2659,11 @@ export function App() {
         </div>)}
         <button className="ptab-add" title="Open another PDF or picture in a new tab" onClick={() => fileIn.current?.click()}>＋</button>
       </div>}
-      <div className="toolbar">
+      {simple && <><StepBar steps={steps} step={step} setStep={setStep} needsPrint={!doc} />
+        {doc && tool === "stamp" ? <div className="step-guide quiet"><span>Pick a stamp, then click where it goes.</span><select className="btn" value={stampId} aria-label="Which stamp" onChange={(e) => setStampId(e.target.value)}>{STAMPS.map((x) => <option key={x.id} value={x.id}>{x.text}</option>)}<option value={CUSTOM_STAMP}>Custom text…</option></select><label><input type="checkbox" checked={stampDated} onChange={(e) => setStampDated(e.target.checked)} /> add date</label><button className="btn primary" onClick={() => run("tool:select")}>Done</button></div>
+          : doc && tool !== "select" && tool !== "pan" ? <Guide quiet text={`${preset ? preset.name : TOOL_BY_ID[tool]?.label ?? "Set the scale"}: ${hintFor(tool)}`} action={{ label: "Done", go: () => { if (draft.length) finish(); run("tool:select"); } }} />
+          : doc && !fpu ? <Guide text="This sheet has no scale yet. Set it before you measure." action={{ label: "Pick a scale", go: () => setRightTab("qty") }} /> : null}</>}
+      <div className="toolbar" hidden={simple}>
         <div className="tb-group">
           {tb("open", "Open PDFs or pictures (each opens in its own tab)", () => fileIn.current?.click())}
           {tb("save", "Save takeoff (JSON)", () => download("takeoff.json", JSON.stringify(t, null, 1)), false, !doc)}
@@ -2676,7 +2706,7 @@ export function App() {
         <input ref={mergeIn} type="file" accept="application/pdf" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void mergeWith(f); }} />
         <input ref={loadIn} type="file" accept="application/json,.json" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void loadTakeoff(f); }} />
       </div>
-      <div className="toolbar two">
+      {!simple && <div className="toolbar two">
         <span className="tb-label">Markup</span>
         {TOOLS.filter((x) => x.group === "markup").map((x) => tb(x.icon as IconName, `${x.label} (${tkey(x)})`, () => run(`tool:${x.id}`), tool === x.id))}
         {tool === "stamp" && <>
@@ -2684,16 +2714,16 @@ export function App() {
           <label className="tb-text"><input type="checkbox" checked={stampDated} onChange={(e) => setStampDated(e.target.checked)} /> add date</label></>}
         <span className="tb-label">Measure</span>
         {TOOLS.filter((x) => x.group === "measure").map((x) => tb(x.icon as IconName, `${x.label} (${tkey(x)})`, () => run(`tool:${x.id}`), tool === x.id))}
-      </div>
+      </div>}
 
       <div className="body">
-        <div className="rail">
+        {!simple && <div className="rail">
           {rail("pages", "Pages", leftTab === "pages", () => toggle(leftTab, "pages", setLeftTab))}
           {rail("toolchest", "Tool Chest", leftTab === "chest", () => toggle(leftTab, "chest", setLeftTab))}
           {rail("layers", "Layers", leftTab === "layers", () => toggle(leftTab, "layers", setLeftTab))}
           {rail("searchdoc", "Search text (Ctrl+F)", leftTab === "search", () => toggle(leftTab, "search", setLeftTab))}
           {rail("bookmark", "Bookmarks", leftTab === "bookmarks", () => toggle(leftTab, "bookmarks", setLeftTab))}
-        </div>
+        </div>}
         {leftTab && (
           <div className="side">
             <div className="side-head">{leftTitle}<button className="tbtn" title="Close panel" onClick={() => setLeftTab(null)}><Icon name="close" size={16} /></button></div>
@@ -2706,8 +2736,15 @@ export function App() {
             </div>
           </div>)}
 
-        <div className="center">
-          <div className="tabs"><div className="tab">{fileName || "No document open"}</div>
+        <div className="center" style={{ position: "relative" }}>
+          {simple && doc && <div className="viewbar" role="toolbar" aria-label="View">
+            {tb("undo", "Undo (Ctrl+Z)", () => run("undo"), false, !canUndo(hist))}{tb("redo", "Redo (Ctrl+Y)", () => run("redo"), false, !canRedo(hist))}<span className="vb-sep" />
+            {tb("select", "Select (V)", () => run("tool:select"), tool === "select")}{tb("pan", "Move the sheet (Shift+V)", () => run("tool:pan"), tool === "pan")}<span className="vb-sep" />
+            {tb("zoomOut", "Zoom out (-)", () => run("zoom:out"))}{tb("fit", "Fit width (Ctrl+0)", () => run("zoom:fit"))}{tb("zoomIn", "Zoom in (+)", () => run("zoom:in"))}
+            {pageCount > 1 && <><span className="vb-sep" />{tb("prev", "Previous page", () => run("page:prev"), false, page <= 1)}<span className="tb-text">{page} / {pageCount}</span>{tb("next", "Next page", () => run("page:next"), false, page >= pageCount)}</>}
+            {(selected || selIds.length > 0) && <><span className="vb-sep" />{tb("props", "Details of what is selected", () => setRightTab(rightTab === "props" ? null : "props"), rightTab === "props", false, "Details")}{tb("trash", "Delete what is selected (Del)", () => run("delete"))}</>}
+          </div>}
+          <div className="tabs" hidden={simple && !(online && (jobLink || titleBlock?.project)) && online}><div className="tab">{fileName || "No document open"}</div>
             {doc && (jobLink || titleBlock?.project) && <div className="tab" title={[titleBlock?.jobNumber && `Job no. ${titleBlock.jobNumber}`, titleBlock?.address].filter(Boolean).join(" · ")} style={{ opacity: 0.8 }}>{jobLink ? `Job: ${jobLink.name}` : `From the print: ${titleBlock?.project}`}</div>}
             {!online && <div className="tab" style={{ color: "#b45309" }}>Offline · saving on this device</div>}</div>
           <div className="viewer">
@@ -2731,17 +2768,10 @@ export function App() {
             <div ref={scroller} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endPan} onPointerCancel={endPan}
               onAuxClick={(e) => e.preventDefault()} onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
               style={{ position: "absolute", inset: 0, overflow: "auto", background: "#c9d1dc", cursor: cursorStyle, touchAction: "none" }}>
-              {!doc && <div style={{ padding: 32, maxWidth: 640 }}><h3 style={{ marginTop: 0 }}>Open a drawing to start</h3>
-                <button className="btn" onClick={() => fileIn.current?.click()}><Icon name="open" size={16} />Open PDFs or pictures…</button>
-                <button className="btn" onClick={() => setSketchOpen(true)}>Turn a hand drawing into a plan…</button>
-                <button className="btn" onClick={() => setCadOpen(true)}>Drafting (CAD)…</button>
-                <p className="muted">You can pick several at once, or drag files onto this window. Each opens in its own tab. Scroll to zoom. Press <b>W</b> to make the wheel change pages. Press the wheel and drag (or hold Space and drag) to move the page.</p>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", margin: "10px 0" }}>
-                  <button className="btn" onClick={() => void backupAll(false)} title="Takeoffs only, small file">Back up takeoffs</button>
-                  <button className="btn" onClick={() => void backupAll(true)} title="Takeoffs and the prints saved on this device">Back up with prints</button>
-                  <button className="btn" onClick={() => restoreIn.current?.click()}>Restore a backup…</button>
-                  <input ref={restoreIn} type="file" accept=".zip" style={{ display: "none" }} onChange={(e) => { void restoreFrom(e.target.files?.[0]); e.target.value = ""; }} />
-                </div>
+              {!doc && <div className="begin"><h3>What do you want to do?</h3>
+                <div className="begin-cards">{([["open", "Take off a print", "Open PDFs or pictures. Count, measure and lay out devices.", () => fileIn.current?.click()], ["pen", "Start from a hand drawing", "Turn a sketch or a photo into a plan at scale.", () => setSketchOpen(true)], ["sketchrect", "Draw it yourself", "A CAD drawing you can save for AutoCAD.", () => setCadOpen(true)]] as [IconName, string, string, () => void][]).map(([ic, h, d, go]) => <button key={h} type="button" onClick={go}><Icon name={ic} size={26} /><b>{h}</b><span>{d}</span></button>)}</div>
+                <p className="muted">You can also drop files onto this window. Each one opens in its own tab.</p>
+                <input ref={restoreIn} type="file" accept=".zip" style={{ display: "none" }} onChange={(e) => { void restoreFrom(e.target.files?.[0]); e.target.value = ""; }} />
                 {recent.length > 0 && <div style={{ marginTop: 18 }}>
                   <h4 style={{ margin: "0 0 6px" }}>Saved on this device</h4>
                   <p className="muted" style={{ marginTop: 0 }}>Takeoffs save as you work{online ? "" : ", even offline"}. Pick one to carry on.</p>
@@ -2754,7 +2784,8 @@ export function App() {
                       <button className="btn" onClick={() => void openSaved(e)}>Open</button>
                       <button className="btn" title="Remove from this device" onClick={() => { if (confirm(`Remove the saved takeoff for ${e.name} from this device? Anything already sent to Preconexa stays there.`)) void removeSaved(e.key).then(refreshRecent); }}>Remove</button>
                     </div>))}</div>
-                </div>}</div>}
+                </div>}
+                <div className="begin-backup"><button className="btn" onClick={() => void backupAll(false)} title="Takeoffs only, small file">Back up takeoffs</button><button className="btn" onClick={() => void backupAll(true)} title="Takeoffs and the prints saved on this device">Back up with prints</button><button className="btn" onClick={() => restoreIn.current?.click()}>Restore a backup…</button></div></div>}
               <div style={{ position: "relative", width: pageSize.w * zoom, height: pageSize.h * zoom, margin: 14, display: doc ? "block" : "none", boxShadow: "0 2px 10px #0005", background: "#fff" }}>
                 <canvas ref={canvas} style={{ width: pageSize.w * zoom, height: pageSize.h * zoom, display: "block", filter: cmp && cmp.base !== "orig" ? "url(#baseTint)" : undefined }} />
                 {cmp && cmp.base !== "orig" && <svg width={0} height={0} style={{ position: "absolute" }}><filter id="baseTint" colorInterpolationFilters="sRGB"><feColorMatrix type="matrix" values={tintMatrix(OVERLAY_RGB[cmp.base])} /></filter></svg>}
@@ -2861,7 +2892,7 @@ export function App() {
               {rightTab === "keys" && <table><tbody>{SHORTCUT_HELP.map(([k, d]) => <tr key={k}><td style={{ paddingRight: 10, whiteSpace: "nowrap", verticalAlign: "top" }}><b>{k}</b></td><td>{d}</td></tr>)}</tbody></table>}
             </div>
           </div>)}
-        <div className="rail right">
+        {!simple && <div className="rail right">
           {rail("props", "Properties", rightTab === "props", () => toggle(rightTab, "props", setRightTab))}
           {rail("calc", "Measurements and scale", rightTab === "qty", () => toggle(rightTab, "qty", setRightTab))}
           {rail("space", "Spaces (per room totals)", rightTab === "spaces", () => toggle(rightTab, "spaces", setRightTab))}
@@ -2873,14 +2904,14 @@ export function App() {
           {rail("count", "Counts", rightTab === "counts", () => toggle(rightTab, "counts", setRightTab))}
           {rail("list", "Markups list", rightTab === "markups", () => toggle(rightTab, "markups", setRightTab))}
           {rail("keys", "Keyboard shortcuts", rightTab === "keys", () => toggle(rightTab, "keys", setRightTab))}
-        </div>
+        </div>}
       </div>
 
       <div className="status">
         <span>{msg ? <b>{msg}</b> : <>{hintFor(tool)}{preset ? <b> · {preset.name}</b> : null}</>}</span><span className="sp" />
         <span>Scale: <b>{doc ? scaleLabel : "–"}</b></span>
         <span>Snap: <b>{snapLabel}</b></span>
-        <span>Wheel: <b>{wheelMode === "zoom" ? "zoom" : "pages"}</b></span>
+        {!simple && <span>Wheel: <b>{wheelMode === "zoom" ? "zoom" : "pages"}</b></span>}
         <span>Layer: <b>{layerOf(activeLayer)?.name ?? "–"}</b></span>
         <span>Page <b>{doc ? `${page} / ${pageCount}` : "–"}</b></span><span><b>{Math.round(zoom * 100)}%</b></span>
       </div>

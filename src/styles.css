@@ -91,3 +91,4 @@ table.qty { width: 100%; border-collapse: collapse; } table.qty td, table.qty th
   .menubar { overflow-x: auto; overflow-y: hidden; max-width: 100vw; scrollbar-width: none; } .menubar > * { flex: none; }
   .menu-pop { position: fixed; top: 30px; left: 0; right: 0; max-height: 75vh; overflow: auto; z-index: 60; } .menu-item { padding: 9px 12px; }
 }
+[hidden] { display: none !important; }

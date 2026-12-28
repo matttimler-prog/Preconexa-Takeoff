@@ -1,10 +1,15 @@
 /** A 2D drawing in inches, y up, the way DXF files hold it. Everything is plain data; edits return a new drawing. */
 import type { Pt } from "../measure";
 import { drawStd, type Op } from "../flatten";
+import { hatchLines, insideLoops, PATTERNS, type Pat } from "./hatch";
 
 export type { Pt };
-export type LayerDef = { name: string; color: string; on: boolean; locked?: boolean };
-type Base = { id: string; layer: string };
+export type LayerDef = { name: string; color: string; on: boolean; locked?: boolean; lt?: LType };
+/** Dash patterns, in inches at scale 1. Minus is a gap and 0 is a dot. */
+export const LTYPES = { HIDDEN: { label: "Hidden", d: [0.25, -0.125] }, DASHED: { label: "Dashed", d: [0.5, -0.25] }, CENTER: { label: "Center", d: [1.25, -0.25, 0.25, -0.25] }, PHANTOM: { label: "Phantom", d: [1.25, -0.25, 0.25, -0.25, 0.25, -0.25] }, DASHDOT: { label: "Dash dot", d: [0.5, -0.25, 0, -0.25] }, DOT: { label: "Dotted", d: [0, -0.25] } } as const;
+export type LType = keyof typeof LTYPES;
+/** lt overrides the layer's linetype ("" is solid). z is how far off the floor and ht how tall, for the 3D view. */
+type Base = { id: string; layer: string; lt?: LType | ""; z?: number; ht?: number };
 export type Line = Base & { t: "line"; a: Pt; b: Pt };
 export type PLine = Base & { t: "pline"; pts: Pt[]; closed: boolean };
 export type Circle = Base & { t: "circle"; c: Pt; r: number };
@@ -14,8 +19,22 @@ export type Text = Base & { t: "text"; at: Pt; s: string; h: number; rot: number
 /** Measures a to b. `at` is a point the dimension line passes through. dir: h and v measure straight across or up. */
 export type Dim = Base & { t: "dim"; a: Pt; b: Pt; at: Pt; dir: "h" | "v" | "al"; h: number };
 export type Sym = Base & { t: "sym"; name: string; spec: string; at: Pt; r: number; rot: number };
-export type Ent = Line | PLine | Circle | Arc | Text | Dim | Sym;
-export type Drawing = { layers: LayerDef[]; ents: Ent[]; current: string };
+/** Loops are closed; a loop inside another is a hole. */
+export type Hatch = Base & { t: "hatch"; loops: Pt[][]; pat: Pat; sc: number; ang: number };
+/** The arrow is at the first point and the note at the last. */
+export type Leader = Base & { t: "leader"; pts: Pt[]; s: string; h: number };
+/** `at` is the top left corner. */
+export type Table = Base & { t: "table"; at: Pt; cols: number[]; rowH: number; rows: string[][]; h: number };
+/** A drawing used as one piece. `file` marks one that came from another drawing and can be loaded again. */
+export type Block = { name: string; ents: Ent[]; file?: string };
+export type Ins = Base & { t: "ins"; b: Block; at: Pt; sx: number; sy: number; rot: number };
+export type Ent = Line | PLine | Circle | Arc | Text | Dim | Sym | Hatch | Leader | Table | Ins;
+/** A window onto the drawing, on a sheet. Place and size in paper inches from the bottom left; c is the drawing point in its middle. */
+export type View = { id: string; x: number; y: number; w: number; h: number; c: Pt; fpi: number; note: string };
+export type SheetDef = { id: string; size: string; number: string; title: string; views: View[] };
+/** lts sizes every dash pattern: 48 suits a 1/4" = 1'-0" plan. */
+export type Drawing = { layers: LayerDef[]; ents: Ent[]; current: string; blocks?: Block[]; sheets?: SheetDef[]; lts?: number };
+export const LTS = 24;
 export type Draft<T extends Ent = Ent> = T extends Ent ? Omit<T, "id" | "layer"> : never;
 
 let n = 0;
@@ -44,8 +63,26 @@ export function dimParts(d: Pick<Dim, "a" | "b" | "at" | "dir">): { p: Pt; q: Pt
   let rot = deg(p, q); if (rot > 90 + 1e-6) rot -= 180; if (rot <= -90 + 1e-6) rot += 180; return { p, q, value: L, mid: lerp(p, q, 0.5), rot };
 }
 
-export type Shape = { k: "path"; pts: Pt[]; closed: boolean; fill?: boolean; solid?: boolean } | { k: "circle"; c: Pt; r: number; fill?: boolean; solid?: boolean } | { k: "arc"; c: Pt; r: number; a0: number; a1: number } | { k: "text"; at: Pt; s: string; h: number; rot: number; mid?: boolean };
+/** `on` and `lt` are set on pieces of a block that keep a layer or linetype of their own. */
+type From = { on?: string; lt?: LType | "" };
+export type Shape = From & ({ k: "path"; pts: Pt[]; closed: boolean; fill?: boolean; solid?: boolean } | { k: "circle"; c: Pt; r: number; fill?: boolean; solid?: boolean } | { k: "arc"; c: Pt; r: number; a0: number; a1: number } | { k: "text"; at: Pt; s: string; h: number; rot: number; mid?: boolean } | { k: "fill"; loops: Pt[][] });
+/** Where a point of a block lands. */
+export const insPt = (e: Pick<Ins, "at" | "sx" | "sy" | "rot">) => { const r = (e.rot * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r); return (p: Pt): Pt => ({ x: e.at.x + p.x * e.sx * c - p.y * e.sy * s, y: e.at.y + p.x * e.sx * s + p.y * e.sy * c }); };
+const kept = new WeakMap<Ent, Shape[]>();
+function insShapes(e: Ins, fmt: (n: number) => string): Shape[] {
+  const P = insPt(e), k = Math.abs(e.sx), even = Math.abs(k - Math.abs(e.sy)) < 1e-9 * k, flip = e.sx * e.sy < 0, dir = (d: number) => { const o = P({ x: 0, y: 0 }); return norm(deg(o, P(polar({ x: 0, y: 0 }, 1, d)))); };
+  return e.b.ents.flatMap((q) => shapes(q, fmt).map((s): Shape => {
+    const from: From = { ...(s.on ? { on: s.on } : q.layer !== "0" ? { on: q.layer } : {}), ...(s.lt !== undefined ? { lt: s.lt } : q.lt !== undefined ? { lt: q.lt } : {}) };
+    switch (s.k) {
+      case "path": return { ...s, ...from, pts: s.pts.map(P) }; case "fill": return { ...s, ...from, loops: s.loops.map((l) => l.map(P)) };
+      case "circle": return even ? { ...s, ...from, c: P(s.c), r: s.r * k } : { k: "path", ...from, closed: true, fill: s.fill, solid: s.solid, pts: Array.from({ length: 48 }, (_, i) => P(polar(s.c, s.r, i * 7.5))) };
+      case "arc": { if (even) { const a = dir(s.a0), b = dir(s.a1); return { ...s, ...from, c: P(s.c), r: s.r * k, a0: flip ? b : a, a1: flip ? a : b }; } const w = norm(s.a1 - s.a0) || 360, n = Math.max(6, Math.ceil(w / 7.5)); return { k: "path", ...from, closed: false, pts: Array.from({ length: n + 1 }, (_, i) => P(polar(s.c, s.r, s.a0 + (w * i) / n))) }; }
+      case "text": { const h = s.h * Math.abs(e.sy); let r = dir(s.rot), at = P(s.at); if (flip && !s.mid && r > 90.001 && r <= 270.001) { at = polar(at, width(s.s, s.h) * k, r); r = norm(r + 180); } return { ...s, ...from, at, h, rot: r }; }
+    }
+  }));
+}
 const width = (s: string, h: number) => s.length * h * 0.62;
+const keep = (e: Ent, f: () => Shape[]) => { let s = kept.get(e); if (!s) { s = f(); kept.set(e, s); } return s; };
 /** Everything reduced to lines, arcs and lettering. The screen, the PDF and the DXF all draw from this. */
 export function shapes(e: Ent, fmt: (n: number) => string): Shape[] {
   switch (e.t) {
@@ -59,6 +96,17 @@ export function shapes(e: Ent, fmt: (n: number) => string): Shape[] {
       for (const [o, p] of [[e.a, d.p], [e.b, d.q]] as const) { const L = dist(o, p); if (L > e.h * 0.4) out.push({ k: "path", pts: [lerp(o, p, (e.h * 0.4) / L), lerp(o, p, 1 + (e.h * 0.5) / L)], closed: false }); out.push({ k: "path", pts: [polar(p, tick, d.rot + 45), polar(p, tick, d.rot + 225)], closed: false }); }
       return [...out, { k: "path", pts: [d.p, d.q], closed: false }, { k: "text", at: { x: d.mid.x - Math.sin(r) * e.h * 0.9, y: d.mid.y + Math.cos(r) * e.h * 0.9 }, s: fmt(d.value), h: e.h, rot: d.rot, mid: true }];
     }
+    case "hatch": return e.pat === "SOLID" ? [{ k: "fill", loops: e.loops }] : keep(e, () => hatchLines(e.loops, e.pat, e.sc, e.ang).map(([a, b]) => ({ k: "path", pts: [a, b], closed: false, lt: "" })));
+    case "leader": {
+      const [a, b] = e.pts as [Pt, Pt], z = e.pts[e.pts.length - 1]!, y = e.pts[e.pts.length - 2]!, back = z.x < y.x - 1e-9, d = deg(a, b), L = Math.min(e.h * 1.1, dist(a, b)), tail = { x: z.x + (back ? -1 : 1) * e.h, y: z.y }, lines = e.s.split("\n"), w = Math.max(...lines.map((q) => width(q, e.h)));
+      if (!e.s.trim()) return [{ k: "path", pts: [a, polar(a, L, d + 10), polar(a, L, d - 10)], closed: true, fill: true, solid: true }, { k: "path", pts: e.pts, closed: false }];
+      return [{ k: "path", pts: [a, polar(a, L, d + 10), polar(a, L, d - 10)], closed: true, fill: true, solid: true }, { k: "path", pts: [...e.pts, tail], closed: false }, ...lines.map((s, i): Shape => ({ k: "text", at: { x: back ? tail.x - e.h * 0.4 - w : tail.x + e.h * 0.4, y: tail.y - e.h / 2 - i * e.h * 1.5 }, s, h: e.h, rot: 0 }))];
+    }
+    case "table": {
+      const W = e.cols.reduce((q, c) => q + c, 0), H = e.rows.length * e.rowH, x0 = e.at.x, y0 = e.at.y, L = (a: Pt, b: Pt): Shape => ({ k: "path", pts: [a, b], closed: false }), out: Shape[] = []; for (let i = 0; i <= e.rows.length; i++) out.push(L({ x: x0, y: y0 - i * e.rowH }, { x: x0 + W, y: y0 - i * e.rowH })); let x = x0; out.push(L({ x, y: y0 }, { x, y: y0 - H }));
+      e.cols.forEach((c, j) => { e.rows.forEach((row, i) => { let s = row[j] ?? ""; const room = Math.max(0, Math.floor((c - e.h * 0.8) / (e.h * 0.62))); if (s.length > room) s = s.slice(0, room); if (s.trim()) out.push({ k: "text", at: { x: x + e.h * 0.4, y: y0 - (i + 0.5) * e.rowH - e.h / 2 }, s, h: e.h, rot: 0 }); }); x += c; out.push(L({ x, y: y0 }, { x, y: y0 - H })); }); return out;
+    }
+    case "ins": return keep(e, () => insShapes(e, fmt));
     case "sym": {
       const ops: Op[] = []; drawStd(ops, e.spec, { x: 0, y: 0 }, e.r, -e.rot, "#000000"); const at = (x: number, y: number): Pt => ({ x: e.at.x + x, y: e.at.y - y }); // symbols are drawn y down
       return ops.flatMap((o): Shape[] => o.t === "poly" ? [{ k: "path", pts: o.pts.map((p) => at(p.x, p.y)), closed: o.closed, fill: o.closed, solid: o.closed && o.fill === "#000000" }] : o.t === "ellipse" ? [{ k: "circle", c: at(o.cx, o.cy), r: o.rx, fill: true, solid: o.fill === "#000000" }] : o.t === "text" ? [{ k: "text", at: at(o.x, o.y - o.size * 0.35), s: o.text, h: o.size * 0.72, rot: 0, mid: true }] : []);
@@ -71,11 +119,11 @@ const boxes = new WeakMap<Ent, Box>();
 export function boxOf(e: Ent): Box {
   const hit = boxes.get(e); if (hit) return hit; const b: Box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
   for (const s of shapes(e, (v) => String(Math.round(v)) + "0000")) {
-    if (s.k === "path") s.pts.forEach((p) => grow(b, p)); else if (s.k === "circle") grow(b, s.c, s.r);
+    if (s.k === "path") s.pts.forEach((p) => grow(b, p)); else if (s.k === "fill") s.loops.forEach((l) => l.forEach((p) => grow(b, p))); else if (s.k === "circle") grow(b, s.c, s.r);
     else if (s.k === "arc") { grow(b, polar(s.c, s.r, s.a0)); grow(b, polar(s.c, s.r, s.a1)); for (const q of [0, 90, 180, 270]) if (onArc(s, q)) grow(b, polar(s.c, s.r, q)); }
     else { const w = width(s.s, s.h), a = s.mid ? polar(s.at, w / 2, s.rot + 180) : s.at, z = polar(a, w, s.rot); for (const p of [a, z]) { grow(b, p); grow(b, polar(p, s.h * (s.mid ? 0.5 : 1), s.rot + 90)); if (s.mid) grow(b, polar(p, s.h * 0.5, s.rot - 90)); } }
   }
-  boxes.set(e, b); return b;
+  if (e.t === "hatch") e.loops.forEach((l) => l.forEach((p) => grow(b, p))); boxes.set(e, b); return b;
 }
 export function extents(ents: Ent[]): Box | null { if (!ents.length) return null; const b: Box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity }; for (const e of ents) { const q = boxOf(e); if (!Number.isFinite(q.x0)) continue; grow(b, { x: q.x0, y: q.y0 }); grow(b, { x: q.x1, y: q.y1 }); } return Number.isFinite(b.x0) ? b : null; }
 
@@ -94,6 +142,11 @@ export function xform<T extends Ent>(e: T, x: Xf): T {
     case "text": { if (x.k !== "mirror") return { ...E, at: p(E.at), h: E.h * f, rot: norm(turn(E.rot)) } as unknown as T; const w = width(E.s, E.h), z = p(polar(E.at, w, E.rot)), a = p(E.at), r = norm(turn(E.rot)), back = r > 90.001 && r <= 270.001; return { ...E, at: back ? z : a, rot: back ? norm(r + 180) : r } as unknown as T; }
     case "dim": { const dir = E.dir === "al" || x.k === "move" || x.k === "scale" ? E.dir : ((q) => (q % 180 === 0 ? E.dir : q % 90 === 0 ? (E.dir === "h" ? "v" : "h") : "al"))(Math.round(norm(x.k === "rotate" ? x.deg : 2 * ma) * 1000) / 1000); return { ...E, a: p(E.a), b: p(E.b), at: p(E.at), h: E.h * f, dir } as unknown as T; }
     case "sym": return { ...E, at: p(E.at), r: E.r * f, rot: norm(turn(E.rot)) } as unknown as T;
+    case "hatch": return { ...E, loops: E.loops.map((l) => l.map(p)), sc: E.sc * f, ang: norm(x.k === "mirror" ? 2 * ma - E.ang : turn(E.ang)) } as unknown as T;
+    case "leader": return { ...E, pts: E.pts.map(p), h: E.h * f } as unknown as T;
+    // a table stays level: turning or mirroring moves its middle
+    case "table": { const W = E.cols.reduce((q, c) => q + c, 0), H = E.rows.length * E.rowH, m = p({ x: E.at.x + W / 2, y: E.at.y - H / 2 }); return { ...E, at: { x: m.x - (W * f) / 2, y: m.y + (H * f) / 2 }, cols: E.cols.map((c) => c * f), rowH: E.rowH * f, h: E.h * f } as unknown as T; }
+    case "ins": return { ...E, at: p(E.at), sx: E.sx * f, sy: E.sy * f * (x.k === "mirror" ? -1 : 1), rot: norm(turn(E.rot)) } as unknown as T;
   }
 }
 export const visible = (d: Drawing): Ent[] => { const on = new Set(d.layers.filter((l) => l.on).map((l) => l.name)); return d.ents.filter((e) => on.has(e.layer)); };
@@ -102,13 +155,30 @@ export const colorOf = (d: Drawing, e: Ent) => d.layers.find((l) => l.name === e
 
 const okPt = (p: unknown): p is Pt => !!p && typeof p === "object" && [(p as Pt).x, (p as Pt).y].every((v) => typeof v === "number" && Number.isFinite(v) && Math.abs(v) < 1e9);
 const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const okLt = (v: unknown): v is LType => typeof v === "string" && Object.hasOwn(LTYPES, v), pos = (v: unknown): v is number => num(v) && v > 0;
+/** For keeping on the device: each block is written once, and pieces that use it point to it by number. */
+export function packDrawing(d: Drawing): unknown {
+  const blocks: Block[] = [], at = new Map<Block, number>(), out: object[] = [], add = (b: Block): number => { const h = at.get(b); if (h !== undefined) return h; const ents = b.ents.map(one), n = blocks.length; blocks.push(b); at.set(b, n); out.push({ ...b, ents }); return n; }, one = (e: Ent): object => (e.t === "ins" ? { ...e, b: add(e.b) } : e);
+  const ents = d.ents.map(one); (d.blocks ?? []).forEach(add); return { ...d, ents, blocks: out, named: (d.blocks ?? []).map((b) => at.get(b)) };
+}
 /** A drawing read back from storage or a file: anything malformed is dropped. */
 export function cleanDrawing(v: unknown): Drawing | null {
-  const o = v as Drawing | null; if (!o || typeof o !== "object" || !Array.isArray(o.layers) || !Array.isArray(o.ents)) return null;
-  const layers = o.layers.filter((l) => l && typeof l.name === "string" && l.name).map((l) => ({ name: l.name.slice(0, 120), color: /^#[0-9a-f]{6}$/i.test(l.color) ? l.color : "#111827", on: l.on !== false, ...(l.locked ? { locked: true } : {}) })); if (!layers.length) return null;
-  const names = new Set(layers.map((l) => l.name)), ents = o.ents.filter((e) => {
-    if (!e || typeof e !== "object" || !names.has(e.layer)) return false;
-    switch (e.t) { case "line": return okPt(e.a) && okPt(e.b); case "pline": return Array.isArray(e.pts) && e.pts.length > 1 && e.pts.every(okPt); case "circle": return okPt(e.c) && num(e.r) && e.r > 0; case "arc": return okPt(e.c) && num(e.r) && e.r > 0 && num(e.a0) && num(e.a1);
-      case "text": return okPt(e.at) && typeof e.s === "string" && num(e.h) && e.h > 0 && num(e.rot); case "dim": return okPt(e.a) && okPt(e.b) && okPt(e.at) && ["h", "v", "al"].includes(e.dir) && num(e.h) && e.h > 0; case "sym": return okPt(e.at) && typeof e.spec === "string" && num(e.r) && e.r > 0 && num(e.rot); default: return false; } }).map((e) => ({ ...e, id: eid() }));
-  return { layers, ents, current: names.has(o.current) ? o.current : layers[0]!.name };
+  const o = v as (Drawing & { named?: unknown }) | null; if (!o || typeof o !== "object" || !Array.isArray(o.layers) || !Array.isArray(o.ents)) return null;
+  const layers = o.layers.filter((l) => l && typeof l.name === "string" && l.name).map((l) => ({ name: l.name.slice(0, 120), color: /^#[0-9a-f]{6}$/i.test(l.color) ? l.color : "#111827", on: l.on !== false, ...(l.locked ? { locked: true } : {}), ...(okLt(l.lt) ? { lt: l.lt } : {}) })); if (!layers.length) return null;
+  const names = new Set(layers.map((l) => l.name)), blocks: (Block | null)[] = [];
+  const good = (e: Ent, inBlock: boolean): Ent | null => {
+    if (!e || typeof e !== "object" || typeof e.layer !== "string" || (!inBlock && !names.has(e.layer))) return null; let ok = false, b: Block | undefined;
+    switch (e.t) { case "line": ok = okPt(e.a) && okPt(e.b); break; case "pline": ok = Array.isArray(e.pts) && e.pts.length > 1 && e.pts.every(okPt); break; case "circle": ok = okPt(e.c) && pos(e.r); break; case "arc": ok = okPt(e.c) && pos(e.r) && num(e.a0) && num(e.a1); break;
+      case "text": ok = okPt(e.at) && typeof e.s === "string" && pos(e.h) && num(e.rot); break; case "dim": ok = okPt(e.a) && okPt(e.b) && okPt(e.at) && ["h", "v", "al"].includes(e.dir) && pos(e.h); break; case "sym": ok = okPt(e.at) && typeof e.spec === "string" && pos(e.r) && num(e.rot); break;
+      case "hatch": ok = Array.isArray(e.loops) && e.loops.length > 0 && e.loops.every((l) => Array.isArray(l) && l.length > 2 && l.every(okPt)) && Object.hasOwn(PATTERNS, e.pat) && pos(e.sc) && num(e.ang); break; case "leader": ok = Array.isArray(e.pts) && e.pts.length > 1 && e.pts.every(okPt) && typeof e.s === "string" && pos(e.h); break;
+      case "table": ok = okPt(e.at) && Array.isArray(e.cols) && e.cols.length > 0 && e.cols.every(pos) && pos(e.rowH) && pos(e.h) && Array.isArray(e.rows) && e.rows.every((r) => Array.isArray(r) && r.every((c) => typeof c === "string")); break;
+      case "ins": { const n = e.b as unknown; b = typeof n === "number" ? blocks[n] ?? undefined : undefined; ok = !!b && okPt(e.at) && num(e.sx) && num(e.sy) && e.sx !== 0 && e.sy !== 0 && num(e.rot); break; } }
+    if (!ok) return null; const c = { ...e, id: eid(), ...(b ? { b } : {}) } as Ent; if (c.lt !== undefined && c.lt !== "" && !okLt(c.lt)) delete c.lt; if (c.z !== undefined && !num(c.z)) delete c.z; if (c.ht !== undefined && !num(c.ht)) delete c.ht; return c;
+  };
+  // a block is written before anything that uses it, so one pass is enough and nothing can hold itself
+  for (const b of Array.isArray(o.blocks) ? (o.blocks as Block[]) : []) blocks.push(b && typeof b.name === "string" && Array.isArray(b.ents) ? { name: b.name.slice(0, 120), ents: b.ents.map((e) => good(e, true)).filter((e): e is Ent => !!e), ...(typeof b.file === "string" ? { file: b.file.slice(0, 200) } : {}) } : null);
+  const ents = o.ents.map((e) => good(e, false)).filter((e): e is Ent => !!e), named = (Array.isArray(o.named) ? o.named : []).map((n) => blocks[n as number]).filter((b): b is Block => !!b);
+  const sheets = (Array.isArray(o.sheets) ? o.sheets : []).filter((s) => s && typeof s.size === "string" && Array.isArray(s.views)).map((s) => ({ id: eid(), size: s.size, number: String(s.number ?? "").slice(0, 20), title: String(s.title ?? "").slice(0, 120), views: s.views.filter((w) => w && num(w.x) && num(w.y) && pos(w.w) && pos(w.h) && okPt(w.c) && pos(w.fpi)).map((w) => ({ id: eid(), x: w.x, y: w.y, w: w.w, h: w.h, c: w.c, fpi: w.fpi, note: String(w.note ?? "").slice(0, 80) })) }));
+  return { layers, ents, current: names.has(o.current) ? o.current : layers[0]!.name, ...(named.length ? { blocks: named } : {}), ...(sheets.length ? { sheets } : {}), ...(pos(o.lts) ? { lts: o.lts } : {}) };
 }
+export { insideLoops };

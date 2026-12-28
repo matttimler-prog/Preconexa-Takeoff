@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 export type MenuItem = { label: string; shortcut?: string; onClick?: () => void; disabled?: boolean; checked?: boolean; sep?: boolean };
 export type Menu = { label: string; items: MenuItem[] };
 
-export function MenuBar({ menus }: { menus: Menu[] }) {
+export function MenuBar({ menus, end }: { menus: Menu[]; end?: ReactNode }) {
   const [open, setOpen] = useState<number | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -27,6 +27,7 @@ export function MenuBar({ menus }: { menus: Menu[] }) {
                 </button>))}
             </div>)}
         </div>))}
+      {end}
     </div>
   );
 }
