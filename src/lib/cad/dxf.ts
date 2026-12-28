@@ -9,8 +9,16 @@ function fromAci(n: number): string {
   const k = Math.abs(n); const hit = ACI.find((c) => c[0] === k); if (hit) return k === 2 ? "#a16207" : k === 3 ? "#15803d" : k === 4 ? "#0e7490" : k === 9 ? "#808080" : hit[1]; if (k < 10 || k > 249) return "#111827";
   const hue = ((k - 10) - ((k - 10) % 10)) * 1.5, v = [0.85, 0.85, 0.6, 0.6, 0.5, 0.5, 0.4, 0.4, 0.25, 0.25][k % 10]!, f = (q: number) => { const t = (q + hue / 60) % 6; return Math.round(255 * v * (1 - Math.max(0, Math.min(1, Math.min(t, 4 - t))))); }; return `#${[f(5), f(3), f(1)].map((x) => x.toString(16).padStart(2, "0")).join("")}`;
 }
-const cleanName = (s: string) => (s.replace(/[<>/\\":;?*|=,`]/g, "-").replace(/[^\x20-\x7e]/g, "").trim() || "0").slice(0, 120);
-const cadText = (s: string) => [...s.replace(/%/g, "%%%")].map((c) => { const k = c.codePointAt(0)!; return c === "°" ? "%%d" : c === "±" ? "%%p" : c === "Ø" || c === "⌀" ? "%%c" : k < 32 ? " " : k > 126 ? `\\U+${k.toString(16).toUpperCase().padStart(4, "0")}` : c; }).join("");
+export const cleanName = (s: string) => (s.replace(/[<>/\\":;?*|=,`]/g, "-").replace(/[^\x20-\x7e]/g, "").trim() || "0").slice(0, 120);
+export const cadText = (s: string) => [...s.replace(/%/g, "%%%")].map((c) => { const k = c.codePointAt(0)!; return c === "°" ? "%%d" : c === "±" ? "%%p" : c === "Ø" || c === "⌀" ? "%%c" : k < 32 ? " " : k > 126 ? `\\U+${k.toString(16).toUpperCase().padStart(4, "0")}` : c; }).join("");
+
+/** Each electrical symbol is a real block, one unit in radius, so it can be edited or swapped once in CAD. Keyed by name and shape. */
+export function symbolBlocks(ents: Ent[]): Map<string, string> {
+  const blocks = new Map<string, string>(); for (const e of ents) if (e.t === "sym" && !blocks.has(`${e.name}|${e.spec}`)) { const base = cleanName(e.name).toUpperCase().replace(/[^A-Z0-9_-]+/g, "_").slice(0, 26) || "SYMBOL"; let n = base, i = 2; while ([...blocks.values()].includes(n)) n = `${base}_${i++}`; blocks.set(`${e.name}|${e.spec}`, n); }
+  return blocks;
+}
+/** What one symbol block draws. */
+export const symbolShapes = (key: string, fmt: (n: number) => string) => shapes({ id: "", layer: "0", t: "sym", name: "", spec: key.slice(key.lastIndexOf("|") + 1), at: { x: 0, y: 0 }, r: 1, rot: 0 }, fmt);
 
 export function writeDxf(d: Drawing, fmt: (n: number) => string): string {
   const o: string[] = [], g = (c: number, v: string | number) => { o.push(String(c), typeof v === "number" ? (Number.isInteger(v) ? String(v) : String(+v.toFixed(8))) : v); }, pt = (p: Pt, c = 10) => { g(c, p.x + 0); g(c + 10, p.y + 0); g(c + 20, 0); };
@@ -23,13 +31,12 @@ export function writeDxf(d: Drawing, fmt: (n: number) => string): string {
     else { g(0, "POLYLINE"); g(8, layer); g(66, 1); pt({ x: 0, y: 0 }); g(70, s.closed ? 1 : 0); for (const p of s.pts) { g(0, "VERTEX"); g(8, layer); pt(p); } g(0, "SEQEND"); g(8, layer); }
   };
   const b = extents(d.ents) ?? { x0: 0, y0: 0, x1: 120, y1: 120 }, layers = d.layers.map((l) => ({ ...l, dxf: cleanName(l.name) })), nameOf = new Map(layers.map((l) => [l.name, l.dxf]));
-  // each electrical symbol is a real block, one unit in radius, so it can be edited or swapped once in CAD
-  const blocks = new Map<string, string>(); for (const e of d.ents) if (e.t === "sym" && !blocks.has(`${e.name}|${e.spec}`)) { const base = cleanName(e.name).toUpperCase().replace(/[^A-Z0-9_-]+/g, "_").slice(0, 26) || "SYMBOL"; let n = base, i = 2; while ([...blocks.values()].includes(n)) n = `${base}_${i++}`; blocks.set(`${e.name}|${e.spec}`, n); }
+  const blocks = symbolBlocks(d.ents);
   g(0, "SECTION"); g(2, "HEADER"); g(9, "$ACADVER"); g(1, "AC1009"); g(9, "$EXTMIN"); pt({ x: b.x0, y: b.y0 }); g(9, "$EXTMAX"); pt({ x: b.x1, y: b.y1 }); g(9, "$LUNITS"); g(70, 4); g(9, "$LUPREC"); g(70, 4); g(0, "ENDSEC");
   g(0, "SECTION"); g(2, "TABLES"); g(0, "TABLE"); g(2, "LTYPE"); g(70, 1); g(0, "LTYPE"); g(2, "CONTINUOUS"); g(70, 0); g(3, "Solid line"); g(72, 65); g(73, 0); real(40, 0); g(0, "ENDTAB");
   const all = layers.some((l) => l.dxf === "0") ? layers : [{ dxf: "0", color: "#111827", on: true, locked: false }, ...layers]; g(0, "TABLE"); g(2, "LAYER"); g(70, all.length); for (const l of all) { g(0, "LAYER"); g(2, l.dxf); g(70, l.locked ? 4 : 0); g(62, l.on ? toAci(l.color) : -toAci(l.color)); g(6, "CONTINUOUS"); } g(0, "ENDTAB");
   g(0, "TABLE"); g(2, "STYLE"); g(70, 1); g(0, "STYLE"); g(2, "STANDARD"); g(70, 0); real(40, 0); real(41, 1); real(50, 0); g(71, 0); real(42, 6); g(3, "arial.ttf"); g(4, ""); g(0, "ENDTAB"); g(0, "ENDSEC");
-  g(0, "SECTION"); g(2, "BLOCKS"); for (const [key, n] of blocks) { const i = key.lastIndexOf("|"); g(0, "BLOCK"); g(8, "0"); g(2, n); g(70, 0); pt({ x: 0, y: 0 }); g(3, n); for (const s of shapes({ id: "", layer: "0", t: "sym", name: "", spec: key.slice(i + 1), at: { x: 0, y: 0 }, r: 1, rot: 0 }, fmt)) put(s, "0"); g(0, "ENDBLK"); g(8, "0"); } g(0, "ENDSEC");
+  g(0, "SECTION"); g(2, "BLOCKS"); for (const [key, n] of blocks) { g(0, "BLOCK"); g(8, "0"); g(2, n); g(70, 0); pt({ x: 0, y: 0 }); g(3, n); for (const s of symbolShapes(key, fmt)) put(s, "0"); g(0, "ENDBLK"); g(8, "0"); } g(0, "ENDSEC");
   g(0, "SECTION"); g(2, "ENTITIES"); for (const e of d.ents) { const layer = nameOf.get(e.layer) ?? "0"; if (e.t === "sym") { g(0, "INSERT"); g(8, layer); g(2, blocks.get(`${e.name}|${e.spec}`)!); pt(e.at); real(41, e.r); real(42, e.r); real(43, e.r); real(50, norm(e.rot)); } else for (const s of shapes(e, fmt)) put(s, layer); } g(0, "ENDSEC"); g(0, "EOF");
   return o.join("\r\n") + "\r\n";
 }

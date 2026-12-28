@@ -3,6 +3,7 @@ import { boxOf, cleanDrawing, deg, dimParts, dist, editable, eid, extents, LAYER
 import { extend, fillet, offset, pick, pickBox, SNAP_LABEL, snapAt, trim, type SnapKind } from "../lib/cad/edit";
 import { COMMANDS, findCommand, parseLen, parsePoint, type Act, type Tool } from "../lib/cad/input";
 import { DxfError, readDxf, writeDxf } from "../lib/cad/dxf";
+import { writeDwg } from "../lib/cad/dwg";
 import { fitsAt, plotPdf } from "../lib/cad/pdf";
 import { SCALES, SHEETS } from "../lib/sketch/pdf";
 import { fmtInches } from "../lib/sketch/feetinches";
@@ -190,6 +191,7 @@ export default function Cad({ onClose, underlay, onOpen, strut = [] }: CadProps)
   });
 
   // ---- files ----
+  const saveDwg = () => { if (!d.ents.length) { setMsg("The drawing is empty."); return; } try { save(`${name || "drawing"}.dwg`, writeDwg(d, fmt) as BlobPart, "image/vnd.dwg"); setMsg("Saved a DWG in inches, in the AutoCAD 2000 format. AutoCAD will note that it wasn't saved by Autodesk software. That's normal."); } catch { setMsg("Couldn't write the DWG. Save it as DXF instead."); } };
   const saveDxf = () => { if (!d.ents.length) { setMsg("The drawing is empty."); return; } save(`${name || "drawing"}.dxf`, writeDxf(d, fmt), "application/dxf"); setMsg("Saved a DXF. It opens in AutoCAD and other CAD programs, in inches."); };
   const openFile = async (f: File) => {
     setBusy(true); setMsg(`Opening ${f.name}…`); await new Promise((r) => setTimeout(r, 30));
@@ -207,7 +209,7 @@ export default function Cad({ onClose, underlay, onOpen, strut = [] }: CadProps)
   return (
     <div className="sk cad" role="dialog" aria-label="Drafting">
       <div className="sk-head"><b>Drafting</b><input className="cad-name" aria-label="Drawing name" value={name} maxLength={120} onChange={(e) => setName(e.target.value.replace(/[\\/:*?"<>|]/g, ""))} />
-        <button className="btn" onClick={() => { if (!d.ents.length || confirm("Start a new drawing? Undo brings this one back.")) { put(() => newDrawing()); setSel([]); start("select"); setUnder(null); setName("drawing"); } }}>New</button><button className="btn" disabled={busy} onClick={() => file.current?.click()}>Open DXF</button><button className="btn" onClick={saveDxf}>Save DXF</button><button className={`btn${side === "plot" ? " on" : ""}`} onClick={() => setSide(side === "plot" ? "none" : "plot")}>Plot</button>{underlay && <button className="btn" disabled={busy} onClick={() => void trace()}>Trace this sheet</button>}
+        <button className="btn" onClick={() => { if (!d.ents.length || confirm("Start a new drawing? Undo brings this one back.")) { put(() => newDrawing()); setSel([]); start("select"); setUnder(null); setName("drawing"); } }}>New</button><button className="btn" disabled={busy} onClick={() => file.current?.click()}>Open DXF</button><button className="btn" onClick={saveDwg}>Save DWG</button><button className="btn" onClick={saveDxf}>Save DXF</button><button className={`btn${side === "plot" ? " on" : ""}`} onClick={() => setSide(side === "plot" ? "none" : "plot")}>Plot</button>{underlay && <button className="btn" disabled={busy} onClick={() => void trace()}>Trace this sheet</button>}
         <span style={{ flex: 1 }} /><button className="btn" onClick={() => setSide(side === "help" ? "none" : "help")}>Commands</button><button className="btn" onClick={onClose}>Close</button><input ref={file} type="file" accept=".dxf,.dwg" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void openFile(f); }} /></div>
       <div className="sk-tools">{BAR.map(([t, l]) => tb(tool === t, l, () => start(t), short(t) ? `${l} (${short(t)})` : l))}<span className="sk-sep" />{BAR2.map(([t, l]) => tb(tool === t, l, () => start(t), `${l} (${short(t)})`))}{tb(false, "Erase", erase, "Erase (E or Delete)", !sel.length)}<span className="sk-sep" />{tb(false, "Undo", undo, "Undo (Ctrl+Z)", !hist.past.length)}{tb(false, "Redo", redo, "Redo (Ctrl+Y)", !hist.next.length)}{tb(false, "Fit", () => fitTo(d), "Zoom to everything (Z)")}{tb(side === "layers", "Layers", () => setSide(side === "layers" ? "none" : "layers"))}{strut.length > 0 && <><span className="sk-sep" /><select aria-label="Insert a strut stand" value="" onChange={(e) => { const a = strut.find((q) => q.id === e.target.value); if (a) insertStrut(a); }} style={{ flex: "none", maxWidth: 150, fontSize: 15, padding: "6px 8px", borderRadius: 6, border: "1px solid var(--line, #d6dbe3)" }}><option value="">+ Strut…</option>{strut.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></>}</div>
       <div className="sk-body">

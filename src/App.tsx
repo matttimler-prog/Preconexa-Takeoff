@@ -1931,7 +1931,7 @@ export function App() {
 
   const menus: Menu[] = [
     { label: "File", items: [
-      { label: "Open PDFs or pictures…", onClick: () => fileIn.current?.click() }, { label: "Turn a hand drawing into a plan (PDF, DXF)…", onClick: () => setSketchOpen(true) }, { label: "Drafting: draw and edit CAD files (DXF)…", onClick: () => setCadOpen(true) }, { label: "Load takeoff…", onClick: () => loadIn.current?.click() }, { sep: true, label: "" },
+      { label: "Open PDFs or pictures…", onClick: () => fileIn.current?.click() }, { label: "Turn a hand drawing into a plan (PDF, DXF)…", onClick: () => setSketchOpen(true) }, { label: "Drafting: draw and edit CAD files (DWG, DXF)…", onClick: () => setCadOpen(true) }, { label: "Load takeoff…", onClick: () => loadIn.current?.click() }, { sep: true, label: "" },
       { label: "Save takeoff (JSON)", shortcut: "Ctrl+S", disabled: !doc, onClick: () => run("save") },
       { label: "Export PDF with markups…", disabled: !doc || busy, onClick: () => run("export:pdf") },
       { label: "Export PDF with switchable layers…", disabled: !doc || busy, onClick: () => run("export:pdflayers") },

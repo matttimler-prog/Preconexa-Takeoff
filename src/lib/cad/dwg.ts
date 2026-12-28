@@ -1,0 +1,95 @@
+/**
+ * Writes a DWG file in the AutoCAD 2000 format, which AutoCAD and most other CAD programs open. Runs in the browser; nothing is uploaded.
+ * Written from the published Open Design Specification for .dwg files. The settings and page setup come from `dwgstart.ts`; this adds the layers, blocks and drawing.
+ */
+import { extents, norm, shapes, type Drawing, type Pt, type Shape } from "./model";
+import { cadText, cleanName, symbolBlocks, symbolShapes, toAci } from "./dxf";
+import { START } from "./dwgstart";
+
+const un64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const TAB = Uint16Array.from({ length: 256 }, (_, i) => { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? (c >> 1) ^ 0xa001 : c >> 1; return c; });
+export const crc16 = (b: Uint8Array, seed: number, from = 0, to = b.length) => { let c = seed; for (let i = from; i < to; i++) c = (c >> 8) ^ TAB[(c ^ b[i]!) & 255]!; return c; };
+const f64 = new DataView(new ArrayBuffer(8)), SEED = 0xc0c1;
+
+/** Bits, most significant first, in the packed number forms the format uses. */
+class Bits {
+  b = new Uint8Array(64); n = 0;
+  bit(v: number) { if (this.n >> 3 >= this.b.length) { const g = new Uint8Array(this.b.length * 2); g.set(this.b); this.b = g; } if (v) this.b[this.n >> 3]! |= 128 >> (this.n & 7); this.n++; }
+  bits(v: number, k: number) { for (let i = k - 1; i >= 0; i--) this.bit((v >> i) & 1); }
+  rc(v: number) { this.bits(v & 255, 8); }
+  rs(v: number) { this.rc(v); this.rc(v >> 8); }
+  rl(v: number) { this.rs(v); this.rs(v >>> 16); }
+  rd(v: number) { f64.setFloat64(0, v, true); for (let i = 0; i < 8; i++) this.rc(f64.getUint8(i)); }
+  bs(v: number) { if (v === 0) this.bits(2, 2); else if (v === 256) this.bits(3, 2); else if (v > 0 && v < 256) { this.bits(1, 2); this.rc(v); } else { this.bits(0, 2); this.rs(v); } }
+  bl(v: number) { if (v === 0) this.bits(2, 2); else if (v < 256) { this.bits(1, 2); this.rc(v); } else { this.bits(0, 2); this.rl(v); } }
+  bd(v: number) { if (v === 0) this.bits(2, 2); else if (v === 1) this.bits(1, 2); else { this.bits(0, 2); this.rd(v); } }
+  /** A number that often equals the one before it. */
+  dd(v: number, was: number) { if (v === was) this.bits(0, 2); else { this.bits(3, 2); this.rd(v); } }
+  tv(s: string) { this.bs(s.length); for (let i = 0; i < s.length; i++) this.rc(s.charCodeAt(i)); }
+  h(code: number, v: number) { const k = v === 0 ? 0 : v < 0x100 ? 1 : v < 0x10000 ? 2 : v < 0x1000000 ? 3 : 4; this.rc((code << 4) | k); for (let i = k - 1; i >= 0; i--) this.rc((v >>> (8 * i)) & 255); }
+  done() { return this.b.slice(0, (this.n + 7) >> 3); }
+}
+/** One record: its kind and handle, the data, then the handles it points to. The size in front counts the bits before those handles. */
+function record(type: number, handle: number, data: (w: Bits) => void, links: (w: Bits) => void): Uint8Array {
+  const w = new Bits(); w.bs(type); const at = w.n; w.rl(0); w.h(0, handle); w.bs(0); data(w); const size = w.n; links(w); const out = w.done(), p = new Bits(); p.rl(size); put(out, at, p.done(), 32); return out;
+}
+/** Overwrites bits in place. */
+function put(b: Uint8Array, at: number, v: Uint8Array, k: number) { for (let i = 0; i < k; i++) { const m = 128 >> ((at + i) & 7), q = (at + i) >> 3; if (v[i >> 3]! & (128 >> (i & 7))) b[q]! |= m; else b[q]! &= ~m; } }
+
+const RAD = Math.PI / 180, ok = (s: Shape) => { const p = s.k === "path" ? s.pts : s.k === "text" ? [s.at] : [s.c]; return p.every((q) => Number.isFinite(q.x) && Number.isFinite(q.y)) && (s.k === "path" ? s.pts.length > 1 : s.k === "text" ? s.h > 0 && s.s.trim() !== "" : s.r > 0); };
+/** Blue that reads on AutoCAD's dark screen. */
+const color = (hex: string) => { const c = toAci(hex); return c === 160 ? 140 : c; };
+
+export function writeDwg(d: Drawing, fmt: (n: number) => string): Uint8Array {
+  const id = START.ids, objs = new Map<number, Uint8Array>(START.objs.filter(([h]) => h !== id.layer0).map(([h, b]) => [h, un64(b)])); let next = id.next;
+  // layers: AutoCAD treats names that differ only in capitals as one
+  const byKey = new Map<string, number>([["0", id.layer0], ["defpoints", id.defpoints]]), layerAt = new Map<string, number>(), extra: number[] = [];
+  const layer = (h: number, name: string, c: number, on: boolean, locked: boolean) => objs.set(h, record(51, h, (w) => { w.bl(0); w.tv(name); w.bit(1); w.bs(0); w.bit(0); w.bs((31 << 5) | 16 | (on ? 0 : 2) | (locked ? 8 : 0)); w.bs(c); }, (w) => { w.h(4, id.layers); w.h(3, 0); w.h(5, 0); w.h(5, id.plot); w.h(5, id.ltype); }));
+  layer(id.layer0, "0", 7, true, false);
+  for (const l of d.layers) { const name = cleanName(l.name), k = name.toLowerCase(), have = byKey.get(k), h = have ?? next++; if (have === undefined) { byKey.set(k, h); extra.push(h); } layerAt.set(l.name, h); if (h !== id.defpoints && (have === undefined || h === id.layer0)) layer(h, h === id.layer0 ? "0" : name, color(l.color), l.on, !!l.locked); }
+  objs.set(id.layers, record(50, id.layers, (w) => { w.bl(0); w.bl(2 + extra.length); }, (w) => { w.h(4, 0); w.h(3, 0); for (const h of [id.layer0, id.defpoints, ...extra]) w.h(2, h); }));
+
+  // drawing records in one block of consecutive handles, so each one's neighbors are simply the handles either side
+  type Maker = { type: number; on: number; data: (w: Bits) => void; ref?: number };
+  const entity = (h: number, m: Maker, owner: number, first: boolean, last: boolean) => { const alone = first || last; objs.set(h, record(m.type, h, (w) => { w.bit(0); w.bits(owner === id.model ? 2 : 0, 2); w.bl(0); w.bit(alone ? 0 : 1); w.bs(256); w.bd(1); w.bits(0, 2); w.bits(0, 2); w.bs(0); w.rc(29); m.data(w); }, (w) => { if (owner !== id.model) w.h(4, owner); w.h(3, 0); if (alone) { w.h(4, first ? 0 : h - 1); w.h(4, last ? 0 : h + 1); } w.h(5, m.on); if (m.ref) w.h(5, m.ref); })); };
+  const flat = (w: Bits) => { w.bit(1); w.bit(1); }, p3 = (w: Bits, p: Pt) => { w.bd(p.x); w.bd(p.y); w.bd(0); };
+  const draw = (s: Shape, on: number): Maker => {
+    if (s.k === "circle") return { type: 18, on, data: (w) => { p3(w, s.c); w.bd(s.r); flat(w); } };
+    if (s.k === "arc") return { type: 17, on, data: (w) => { p3(w, s.c); w.bd(s.r); flat(w); w.bd(norm(s.a0) * RAD); w.bd(norm(s.a1) * RAD); } };
+    if (s.k === "text") return { type: 1, on, ref: id.style, data: (w) => { w.rc(1 | 4 | (s.rot ? 0 : 8) | 16 | 32 | (s.mid ? 0 : 2 | 64 | 128)); w.rd(s.at.x); w.rd(s.at.y); if (s.mid) { w.dd(s.at.x, s.at.x); w.dd(s.at.y, s.at.y); } flat(w); if (s.rot) w.rd(norm(s.rot) * RAD); w.rd(s.h); w.tv(cadText(s.s)); if (s.mid) { w.bs(1); w.bs(2); } } };
+    if (s.pts.length === 2 && !s.closed) return { type: 19, on, data: (w) => { const [a, b] = s.pts as [Pt, Pt]; w.bit(1); w.rd(a.x); w.dd(b.x, a.x); w.rd(a.y); w.dd(b.y, a.y); flat(w); } };
+    return { type: 77, on, data: (w) => { w.bs(s.closed ? 512 : 0); w.bl(s.pts.length); s.pts.forEach((p, i) => { const q = s.pts[i - 1]; if (!q) { w.rd(p.x); w.rd(p.y); } else { w.dd(p.x, q.x); w.dd(p.y, q.y); } }); } };
+  };
+  const header = (h: number, name: string, first: number, last: number, begin: number, end: number, inserts: number[], layout: number) => objs.set(h, record(49, h, (w) => { w.bl(0); w.tv(name); w.bit(1); w.bs(0); w.bit(0); w.bit(0); w.bit(0); w.bit(0); w.bit(0); w.bit(0); w.bd(0); w.bd(0); w.bd(0); w.tv(""); for (let i = 0; i < inserts.length; i++) w.rc(1); w.rc(0); w.tv(""); w.bl(0); }, (w) => { w.h(4, id.blocks); w.h(3, 0); w.h(5, 0); w.h(3, begin); w.h(4, first); w.h(4, last); w.h(3, end); for (const i of inserts) w.h(4, i); w.h(5, layout); }));
+  const blockAt = new Map<string, { h: number; name: string; first: number; last: number; begin: number; end: number; used: number[] }>();
+  for (const [key, name] of symbolBlocks(d.ents)) {
+    const h = next++, begin = next++, list = symbolShapes(key, fmt).filter(ok), first = next; next += list.length; const end = next++, edge = (type: number, q: number, s: string | null) => objs.set(q, record(type, q, (w) => { w.bit(0); w.bits(0, 2); w.bl(0); w.bit(0); w.bs(256); w.bd(1); w.bits(0, 2); w.bits(0, 2); w.bs(0); w.rc(29); if (s !== null) w.tv(s); }, (w) => { w.h(4, h); w.h(3, 0); w.h(4, 0); w.h(4, 0); w.h(5, id.layer0); }));
+    edge(4, begin, name); edge(5, end, null); list.forEach((s, i) => entity(first + i, draw(s, id.layer0), h, i === 0, i === list.length - 1)); blockAt.set(key, { h, name, first: list.length ? first : 0, last: list.length ? first + list.length - 1 : 0, begin, end, used: [] });
+  }
+  const all: Maker[] = [], start = next;
+  for (const e of d.ents) {
+    const on = layerAt.get(e.layer) ?? id.layer0; if (e.t !== "sym") { for (const s of shapes(e, fmt)) if (ok(s)) all.push(draw(s, on)); continue; }
+    if (!Number.isFinite(e.at.x + e.at.y) || !(e.r > 0)) continue; const b = blockAt.get(`${e.name}|${e.spec}`)!; b.used.push(start + all.length);
+    all.push({ type: 7, on, ref: b.h, data: (w) => { p3(w, e.at); if (e.r === 1) w.bits(3, 2); else { w.bits(2, 2); w.rd(e.r); } w.bd(norm(e.rot) * RAD); w.bd(0); w.bd(0); w.bd(1); w.bit(0); } });
+  }
+  next += all.length; all.forEach((m, i) => entity(start + i, m, id.model, i === 0, i === all.length - 1));
+  for (const b of blockAt.values()) header(b.h, b.name, b.first, b.last, b.begin, b.end, b.used, 0);
+  header(id.model, "*Model_Space", all.length ? start : 0, all.length ? start + all.length - 1 : 0, id.msBlock, id.msEnd, [], id.msLayout);
+  objs.set(id.blocks, record(48, id.blocks, (w) => { w.bl(0); w.bl(blockAt.size); }, (w) => { w.h(4, 0); w.h(3, 0); for (const b of blockAt.values()) w.h(2, b.h); w.h(3, id.model); w.h(3, id.paper); }));
+
+  // where the drawing is, so it opens zoomed to it on both tabs
+  const z = extents(d.ents) ?? { x0: 0, y0: 0, x1: 120, y1: 120 }, W = Math.max(1, z.x1 - z.x0), H = Math.max(1, z.y1 - z.y0), vh = Math.max(H, W / 1.8) * 1.1, val: Record<string, number> = { ...z, cx: (z.x0 + z.x1) / 2, cy: (z.y0 + z.y1) / 2, vh, vw: vh * 1.34, sh: Math.max(H, W * 0.75) * 1.08 }, vars = un64(START.vars);
+  for (const [h, at, k] of START.patch) { const p = new Bits(); if (k === "seed") for (let i = 3; i >= 0; i--) p.rc((next >>> (8 * i)) & 255); else p.rd(val[k]!); put(h === "H" ? vars : objs.get(h)!, at, p.done(), p.n); }
+
+  // the file: header, settings, classes, records, the index of where each record is, then the odds and ends
+  const parts: Uint8Array[] = [], size = (b: Uint8Array[]) => b.reduce((s, x) => s + x.length, 0), le = (v: number, k: number) => Uint8Array.from({ length: k }, (_, i) => (v >>> (8 * i)) & 255), join = (b: Uint8Array[]) => { const o = new Uint8Array(size(b)); let q = 0; for (const x of b) { o.set(x, q); q += x.length; } return o; };
+  const HEAD = 21 + 4 + 6 * 9 + 2 + 16, A = un64(START.varsA), sized = join([le(vars.length, 4), vars]), settings = join([A, sized, le(crc16(sized, SEED), 2), un64(START.varsZ)]), classes = un64(START.classes), handles = [...objs.keys()].sort((a, b) => a - b), at = new Map<number, number>(); let pos = HEAD;
+  const push = (b: Uint8Array) => { parts.push(b); pos += b.length; return pos - b.length; };
+  const aSet = push(settings), aCls = push(classes); push(le(0x0dca, 4));
+  for (const h of handles) { const b = objs.get(h)!, n = b.length, lead = n < 0x8000 ? le(n, 2) : join([le((n & 0x7fff) | 0x8000, 2), le(n >>> 15, 2)]), body = join([lead, b]); at.set(h, push(body)); push(le(crc16(body, SEED), 2)); }
+  const aMap = pos; let cur: number[] = [], ph = 0, pl = 0; const close = () => { const n = cur.length + 2, b = Uint8Array.from([n >> 8, n & 255, ...cur]), c = crc16(b, SEED); push(b); push(Uint8Array.from([c >> 8, c & 255])); cur = []; ph = 0; pl = 0; };
+  for (const h of handles) { if (cur.length > 2016) close(); let v = h - ph; do { cur.push((v & 127) | (v > 127 ? 128 : 0)); v >>>= 7; } while (v); const dl = at.get(h)! - pl; v = Math.abs(dl); while (v > 63) { cur.push((v & 127) | 128); v >>>= 7; } cur.push(v | (dl < 0 ? 64 : 0)); ph = h; pl = at.get(h)!; }
+  if (cur.length) close(); close(); const mapSize = pos - aMap, measure = un64(START.measure), aux = un64(START.aux), aMea = push(measure), aAux = push(aux);
+  const rec = (n: number, a: number, s: number) => join([le(n, 1), le(a, 4), le(s, 4)]), head = join([un64(START.head), le(6, 4), rec(0, aSet, settings.length), rec(1, aCls, classes.length), rec(2, aMap, mapSize), rec(3, 0, 0), rec(4, aMea, measure.length), rec(5, aAux, aux.length)]);
+  return join([head, le(crc16(head, 0) ^ 0x8461, 2), Uint8Array.from([0x95, 0xa0, 0x4e, 0x28, 0x99, 0x82, 0x1a, 0xe5, 0x5e, 0x41, 0xe0, 0x5f, 0x9d, 0x3a, 0x4d, 0x00]), ...parts]);
+}
