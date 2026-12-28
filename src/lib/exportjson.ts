@@ -49,13 +49,15 @@ export function toPreconexaJson(t: Takeoff, project: string, now: Date = new Dat
     quantity: round(quantity(m, scaleFor(t, m))), unit: UNITS[m.kind], status: m.status ?? null, comment: m.comment ?? null,
   }));
   // Bends and the longest single run per row, so Preconexa can place pull points and price bends.
+  // Rows of another kind that share the label, and markers that only carry a fixed footage, say nothing about real runs.
   for (const row of summary) {
-    const ms = t.measurements.filter((m) => m.kind === "length" && m.label === row.label && (t.layers.find((l) => l.id === m.layerId)?.name ?? "?") === row.layer);
+    if (row.kind !== "length") continue;
+    const ms = t.measurements.filter((m) => m.kind === "length" && m.qty == null && m.label === row.label && (t.layers.find((l) => l.id === m.layerId)?.name ?? "?") === row.layer);
     if (!ms.length) continue;
     row.bendDegrees = ms.reduce((n, m) => n + bendDegrees(m.pts), 0);
     row.longestRunFt = Math.max(...ms.map((m) => round(quantity(m, scaleFor(t, m))) ?? 0));
   }
-  items.forEach((it, i) => { const m = t.measurements.filter((x) => x.kind !== "markup")[i]!; if (m.kind === "length") it.bendDegrees = bendDegrees(m.pts); });
+  items.forEach((it, i) => { const m = t.measurements.filter((x) => x.kind !== "markup")[i]!; if (m.kind === "length" && m.qty == null) it.bendDegrees = bendDegrees(m.pts); });
   const out: PreconexaExport = { schema: "preconexa-takeoff/1", exportedAt: now.toISOString(), project, pages, warnings, summary, items };
   if (extras.titleBlock !== undefined) out.titleBlock = extras.titleBlock;
   if (extras.source !== undefined) out.source = extras.source;

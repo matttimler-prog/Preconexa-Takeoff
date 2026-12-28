@@ -69,7 +69,9 @@ describe("circuits", () => {
     for (const c of l.circuits.filter((x) => x.volts === 240)) expect(c.protection).not.toMatch(/AFCI/);
     expect(l.circuits.find((c) => c.kind === "bath")!.protection).toBe("GFCI");
     expect(l.circuits.find((c) => c.name === "Furnace")!.protection).toBe("Standard");
-    expect(l.circuits.find((c) => c.name === "Range")!.protection).toBe("Standard");
+    // 2023 NEC 210.8(D) and 210.8(A): these need GFCI, and the 120 V kitchen ones need AFCI too
+    for (const n of ["Range", "Dryer"]) expect(l.circuits.find((c) => c.name === n)!.protection, n).toBe("GFCI");
+    for (const n of ["Disposal", "Fridge", "Microwave", "Dishwasher"]) { const c = l.circuits.find((x) => x.name === n); if (c) expect(c.protection, n).toBe("AFCI/GFCI"); }
   });
   it("wire sizes follow amps", () => { expect(wireFor(15, 120, false, "nm")).toBe("14/2 NM-B"); expect(wireFor(20, 120, false, "mc")).toBe("12/2 MC"); expect(wireFor(50, 240, true, "nm")).toBe("6/3 NM-B"); });
   it("cable length is the chain plus allowance and is positive", () => {

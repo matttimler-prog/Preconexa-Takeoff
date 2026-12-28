@@ -91,12 +91,19 @@ export function chainOrder(ids: string[], devs: Map<string, Device>, start: Pt, 
   return out;
 }
 
+/**
+ * Appliances whose outlet or circuit needs GFCI under the 2023 NEC: the 210.8(D) list (sump pump, dishwasher, range, wall oven, cooktop,
+ * dryer, microwave, all at 60 A or less), plus receptacles that sit in a kitchen or garage (210.8(A)): disposal, refrigerator, door opener.
+ */
+const GFCI_LOADS = /^(dishwasher|sump|range|oven|wall oven|cooktop|dryer|microwave|disposal|fridge|refrigerator|opener)\b/i;
+const needsGfci = (d: Device) => !d.kind.startsWith("switch") && (d.label === "EV" || (GFCI_LOADS.test(d.label ?? "") && (d.amps ?? 20) <= 60));
+
 function protectionOf(c: Pick<Circuit, "kind" | "deviceIds" | "volts" | "amps">, devs: Map<string, Device>): Protection {
   const ds = c.deviceIds.map((i) => devs.get(i)).filter(Boolean) as Device[];
   // AFCI protection applies to 120 V, 15 and 20 A branch circuits only.
   const afciPossible = c.volts === 120 && c.amps <= 20;
   const afci = afciPossible && (ds.some((d) => d.afci) || ds.some((d) => d.label === "Dishwasher"));
-  const gfci = ds.some((d) => d.gfci) || ds.some((d) => d.label === "Dishwasher" || d.label === "EV" || d.label === "Sump");
+  const gfci = ds.some((d) => d.gfci || needsGfci(d));
   return afci && gfci ? "AFCI/GFCI" : afci ? "AFCI" : gfci ? "GFCI" : "Standard";
 }
 

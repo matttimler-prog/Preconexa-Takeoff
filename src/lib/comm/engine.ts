@@ -280,12 +280,30 @@ export function serviceCalc(l: CLayout): { lines: CalcLine[]; totalVA: number; a
 }
 
 // ---------------------------------------------------------------- quantities
+/** Panel feeders and transformer conductors, with a length along the building lines plus a rise and drop at each end. */
+export function feeders(l: CLayout): { name: string; sets: number; hots: number; size: string; ground: string; conduit: string; lengthFt: number }[] {
+  const riser = l.assumptions.ceilingFt + 2, out: ReturnType<typeof feeders> = [];
+  const add = (name: string, a: Pt, b: Pt, amps: number, n: number, bond = false) => { const r = runFor(amps, n); out.push({ name, sets: r.sets, hots: n, size: awg(r.size), ground: awg(bond ? ssbjFor(r.size) : r.egc), conduit: r.conduit, lengthFt: Math.round(man(a, b) + 2 * riser) }); };
+  for (const p of l.panels) { const up = l.panels.find((x) => x.id === p.fedFrom); if (up) add(`${up.name} to ${p.name}`, up.at, p.at, p.mainAmps, 4); }
+  for (const t of l.xfmrs) {
+    const up = l.panels.find((x) => x.id === t.fedFrom), sec = l.panels.find((x) => x.id === t.feeds);
+    if (up) add(`${up.name} to ${t.name}`, up.at, t.at, t.primaryOcp, 3);
+    if (sec) add(`${t.name} to ${sec.name}`, t.at, sec.at, t.secondaryOcp, 4, true);
+  }
+  return out;
+}
+
 export type CQty = { section: string; label: string; qty: number; unit: string };
 export function quantities(l: CLayout): CQty[] {
   const out: CQty[] = [], w = 1 + l.assumptions.wasteFraction, tally = (section: string, unit: string, items: [string, number][]) => { const m = new Map<string, number>(); for (const [k, n] of items) m.set(k, (m.get(k) ?? 0) + n); [...m].sort((x, y) => x[0].localeCompare(y[0], undefined, { numeric: true })).forEach(([label, q]) => out.push({ section, label, qty: Math.round(q), unit })); };
   for (const g of [...new Set(l.devices.map((d) => KINDS[d.kind].group))]) tally(g, "ea", l.devices.filter((d) => KINDS[d.kind].group === g).map((d) => [KINDS[d.kind].label, 1]));
-  tally(l.assumptions.wiring === "mc" ? "Raceway and cable" : "Conduit", "ft", l.circuits.filter((c) => c.lengthFt).map((c) => [c.conduit === "MC cable" ? `MC cable ${c.wire}` : `EMT ${c.conduit}`, c.lengthFt * w]));
-  tally("Wire", "ft", l.circuits.filter((c) => c.lengthFt && c.conduit !== "MC cable").flatMap((c): [string, number][] => { const m = /^(\d)(\S+(?: kcmil)?) \+ 1(\S+(?: kcmil)?) G/.exec(c.wire); return m ? [[`${m[2]} THHN copper`, Number(m[1]) * c.lengthFt * w], [`${m[3]} THHN copper`, c.lengthFt * w]] : []; }));
+  const fd = feeders(l), emt = (size: string) => `EMT ${size}`;
+  tally(l.assumptions.wiring === "mc" ? "Raceway and cable" : "Conduit", "ft", [
+    ...l.circuits.filter((c) => c.lengthFt).map((c): [string, number] => [c.conduit === "MC cable" ? `MC cable ${c.wire}` : emt(c.conduit), c.lengthFt * w]),
+    ...fd.map((f): [string, number] => [emt(f.conduit), f.sets * f.lengthFt * w])]);
+  tally("Wire", "ft", [
+    ...l.circuits.filter((c) => c.lengthFt && c.conduit !== "MC cable").flatMap((c): [string, number][] => { const m = /^(\d)(\S+(?: kcmil)?) \+ 1(\S+(?: kcmil)?) G/.exec(c.wire); return m ? [[`${m[2]} THHN copper`, Number(m[1]) * c.lengthFt * w], [`${m[3]} THHN copper`, c.lengthFt * w]] : []; }),
+    ...fd.flatMap((f): [string, number][] => [[`${f.size} THHN copper`, f.hots * f.sets * f.lengthFt * w], [`${f.ground} THHN copper`, f.sets * f.lengthFt * w]])]);
   tally("Breakers", "ea", l.circuits.map((c) => [`${c.amps} A ${c.poles}-pole, ${c.volts === 277 || c.volts === 480 ? "480Y/277 V" : "208Y/120 V"}`, 1]));
   tally("Gear", "ea", [...l.panels.map((p): [string, number] => [p.role === "main" ? `${p.busAmps} A ${p.system} switchboard` : `${p.busAmps} A ${p.system} panelboard, ${p.spaces} spaces, ${p.mlo ? "main lugs" : "main breaker"}`, 1]), ...l.xfmrs.map((t): [string, number] => [`${t.kva} kVA transformer, 480 V to 208Y/120 V`, 1])]);
   return out;

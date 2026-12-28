@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { PDFDocument } from "pdf-lib";
 import { emptyLetterhead } from "../resi/directorypdf";
-import { applyC, autoPower, looseDevices, newCLayout, phaseOf, quantities, schedule, serviceCalc, supplyOf } from "./engine";
+import { feeders, applyC, autoPower, looseDevices, newCLayout, phaseOf, quantities, schedule, serviceCalc, supplyOf } from "./engine";
 import { KINDS } from "./kinds";
 import { commClassify } from "./names";
 import { oneLineSvg } from "./oneline";
@@ -44,6 +44,13 @@ describe("commercial layout", () => {
   it("lays breakers out on three phases without overlap and close to even", () => {
     const l = make(); expect([1, 2, 3, 4, 5, 6, 7].map(phaseOf)).toEqual(["A", "A", "B", "B", "C", "C", "A"]);
     for (const p of l.panels.filter((q) => q.role !== "main")) { const s = schedule(p, l.circuits); expect(s.slots.filter((x) => x.circuitId).length).toBe(s.used); expect(s.warnings.filter((w) => /spaces/.test(w))).toEqual([]); if (p.name === "LP1") expect(s.imbalancePct).toBeLessThan(35); }
+  });
+  it("counts panel feeders and transformer conductors with the rest of the wire", () => {
+    const h = make(), f = feeders(h), q = quantities(h);
+    expect(f.length).toBe(h.panels.filter((p) => h.panels.some((x) => x.id === p.fedFrom)).length + h.xfmrs.length * 2);
+    for (const x of f) { expect(x.lengthFt).toBeGreaterThan(20); expect(q.some((r) => r.section === "Wire" && r.label === `${x.size} THHN copper`)).toBe(true); expect(q.some((r) => r.label === `EMT ${x.conduit}`)).toBe(true); }
+    const big = f.reduce((a, b) => (b.sets * b.hots * b.lengthFt > a.sets * a.hots * a.lengthFt ? b : a)), row = q.find((r) => r.section === "Wire" && r.label === `${big.size} THHN copper`)!;
+    expect(row.qty).toBeGreaterThanOrEqual(Math.floor(big.sets * big.hots * big.lengthFt));
   });
   it("sizes wire, transformer protection and voltage drop from the tables", () => {
     expect(runFor(20, 2)).toMatchObject({ size: "12", egc: "12" }); expect(runFor(100, 4)).toMatchObject({ size: "3", egc: "8" }); expect(runFor(200, 4)).toMatchObject({ size: "3/0", egc: "6" }); expect(runFor(400, 4)).toMatchObject({ size: "500", sets: 1, egc: "3" }); expect(runFor(800, 4)).toMatchObject({ size: "500", sets: 2 });

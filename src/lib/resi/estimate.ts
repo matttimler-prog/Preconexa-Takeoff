@@ -34,7 +34,7 @@ export function starterUnit(r: Pick<OutRow, "section" | "label">): Unit | null {
   }
   if (r.section === "Breakers") {
     const two = /2-pole/.test(r.label), amps = +(r.label.match(/^(\d+)A/)?.[1] ?? 20);
-    const mat = /AFCI\/GFCI/.test(r.label) ? 58 : /AFCI|GFCI/.test(r.label) ? 46 : two ? (amps >= 50 ? 28 : 18) : 8;
+    const mat = /AFCI\/GFCI/.test(r.label) ? 58 : /AFCI|GFCI/.test(r.label) ? (two ? 110 : 46) : two ? (amps >= 50 ? 28 : 18) : 8;
     return { mat, hrs: two ? 0.3 : 0.2 };
   }
   if (r.section === "Panel" && /meter socket/.test(r.label)) { const amps = +(r.label.match(/^(\d+)/)?.[1] ?? 200); return { mat: amps > 200 ? 450 : amps >= 200 ? 120 : 80, hrs: 2 }; }

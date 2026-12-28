@@ -26,6 +26,14 @@ describe("preconexa export", () => {
     expect(emt.items).toBe(2); expect(emt.quantity).toBeCloseTo(12, 5); expect(emt.unitCost).toBe(3.5);
     expect(emt.extendedCost).toBeCloseTo(42, 5);
   });
+  it("fixed footages and other kinds of row carry no bends or longest run", () => {
+    const x = toPreconexaJson({ ...t, measurements: [
+      { id: "p", layerId: "L", kind: "length", page: 1, label: "MC", pts: [{ x: 0, y: 0 }, { x: 72, y: 0 }] },
+      { id: "q", layerId: "L", kind: "length", page: 1, label: "MC", pts: [{ x: 0, y: 0 }, { x: 5, y: 0 }], qty: 561 },
+      { id: "r", layerId: "L", kind: "count", page: 1, label: "MC", pts: [{ x: 0, y: 0 }] }] }, "x").summary;
+    expect(x.find((r) => r.kind === "length")!.longestRunFt).toBeCloseTo(6, 5);
+    expect(x.find((r) => r.kind === "count")!.longestRunFt).toBeUndefined();
+  });
   it("counts need no scale", () => { expect(j.summary.find((r) => r.label === "Duplex")!.quantity).toBe(3); });
   it("reports uncalibrated pages instead of guessing", () => {
     expect(j.summary.find((r) => r.label === "MC")!.quantity).toBeNull();

@@ -79,8 +79,13 @@ describe("layoutToTakeoff", () => {
     for (const w of o.wire) { const r = rows.find((x) => x.label === w.spec)!; expect(Math.abs((r.qty ?? 0) - (w.planFt + w.allowanceFt + w.wasteFt))).toBeLessThanOrEqual(l.circuits.length + 2); }
   });
   it("breaker counts match the circuits", () => {
-    const rows = summarize(take()).filter((r) => r.layer === "Residential – Panel");
+    const rows = summarize(take()).filter((r) => r.layer === "Residential – Panel" && /pole/.test(r.label));
     expect(rows.reduce((s, r) => s + (r.qty ?? 0), 0)).toBe(l.circuits.length);
+  });
+  it("the panel, meter, service cable and grounding go along with their quantities", () => {
+    const rows = summarize(take()).filter((r) => r.layer === "Residential – Panel"), want = layoutOutputs(l).rows.filter((r) => r.section === "Panel");
+    expect(want.length).toBeGreaterThan(4);
+    for (const w of want) expect(rows.find((r) => r.label === w.label)?.qty, w.label).toBe(w.qty);
   });
   it("a fixed quantity overrides the measured one", () => expect(quantity({ id: "x", layerId: "l", kind: "length", page: 1, label: "w", pts: [{ x: 0, y: 0 }, { x: 1, y: 0 }], qty: 123 }, FPU)).toBe(123));
   it("every generated markup is tagged so a refresh replaces it", () => { expect(t.measurements.every(isResi)).toBe(true); expect(t.layers.every((x) => x.id.startsWith("resi-"))).toBe(true); });

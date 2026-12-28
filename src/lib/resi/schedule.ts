@@ -14,6 +14,7 @@ const FIXTURE_VA: Partial<Record<DeviceKind, number>> = {
 
 export function deviceVA(d: Device, a: Assumptions): number {
   const ld = a.loads;
+  if (d.kind.startsWith("switch")) return 0; // the disposal's switch carries its name, not its load
   switch (d.label) {
     case "Range": return ld.range;
     case "Dryer": return ld.dryer;

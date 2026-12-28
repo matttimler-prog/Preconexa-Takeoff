@@ -12,7 +12,7 @@ export const isResi = (m: { id: string }) => m.id.startsWith(RESI_PREFIX);
 /**
  * Turn the layout into ordinary takeoff markups so the existing "Send to Preconexa" and estimate import carry every quantity:
  * device counts at their positions, one cable run per circuit (traced the way the cable is counted), and fixed-quantity markers for
- * the vertical and waste allowance and the breakers. Anything marked with the resi- prefix is replaced on every refresh.
+ * the vertical and waste allowance, the breakers and the service gear. Anything marked with the resi- prefix is replaced on every refresh.
  * `fpu` is feet per page unit; the layout is in feet.
  */
 export function layoutToTakeoff(l: Layout, page: number, fpu: number): { layers: Layer[]; measurements: Measurement[] } {
@@ -60,6 +60,13 @@ export function layoutToTakeoff(l: Layout, page: number, fpu: number): { layers:
   for (const b of out.breakers) {
     const pts: Pt[] = Array.from({ length: b.qty }, (_, i) => px({ x: panel.x + 2 + (k++ % 6) * 0.6, y: panel.y - 1 + Math.floor(i / 6) * 0.6 }));
     ms.push({ id: id(), layerId: RESI_LAYERS.panel, kind: "count", page, label: b.label, pts, comment: "Breaker from the Residential panel directory." });
+  }
+  // the panel, meter, service cable, grounding and bonding: the same rows the budget prices
+  let g = 0;
+  for (const r of out.rows.filter((x) => x.section === "Panel")) {
+    const at = { x: panel.x - 4, y: panel.y - 3 + g++ * 0.8 }, comment = r.note ?? "From the Residential layout.";
+    if (r.unit === "LF") ms.push({ id: id(), layerId: RESI_LAYERS.panel, kind: "length", shape: "polyline", page, label: r.label, pts: [px(at), px({ x: at.x + 2, y: at.y })], qty: r.qty, hideLabel: true, comment });
+    else ms.push({ id: id(), layerId: RESI_LAYERS.panel, kind: "count", page, label: r.label, pts: Array.from({ length: r.qty }, (_, i) => px({ x: at.x + i * 0.6, y: at.y })), comment });
   }
   return { layers, measurements: ms };
 }
