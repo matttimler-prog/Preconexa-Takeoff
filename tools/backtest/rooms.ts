@@ -1,5 +1,10 @@
 // Back-test the residential room reader headlessly, the way the app runs it (App.tsx detectRooms), on real PDF plan sets.
 //   npx vite-node tools/backtest/rooms.ts -- <plan.pdf> <page> [feetPerPaperInch|auto] [--png out.png] [--json out.json] [--truth truth.json]
+// Replay an AI's saved look at the plan (no AI is called, so every run gives the same result):
+//   npx vite-node tools/backtest/rooms.ts -- <plan.pdf> <page> <feetPerPaperInch> --vision answer.json
+// Get a real answer from the live app: Residential, Rooms, "Save this AI answer for testing". After the rooms are checked there, the file also
+// holds the checked rooms, and they are used as the truth when no --truth is given. Files in fixtures/ marked "hand-written" were made up by a
+// person to exercise the code: a score against them says nothing about how well an AI reads plans.
 // Rendering uses poppler's pdftoppm (gray PGM), so the raster is close to, but not exactly, what pdf.js draws in the browser.
 // A truth file is { "rooms": [{ "name": "Kitchen", "type": "kitchen", "sqft": 120 }] }; it scores rooms found by type and by area.
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -18,10 +23,13 @@ import { fillSwings, findDoors, tidyWalls, toFeet } from "../../src/lib/resi/doo
 import { area } from "../../src/lib/resi/geom";
 import type { Room } from "../../src/lib/resi/types";
 import { looksLikeHouse, scoreRooms, type Truth } from "./roomscore";
+import { readAnswerFile, readWithAi } from "../../src/lib/vision/read";
+import { parseRooms, whyDoubtful } from "../../src/lib/vision/rooms";
+import { jsonFrom } from "../../src/lib/vision/client";
 
 const args = process.argv.slice(2).filter((a) => a !== "--");
 const flag = (k: string) => { const i = args.indexOf(k); if (i < 0) return undefined; const v = args[i + 1]; args.splice(i, 2); return v; };
-const pngOut = flag("--png"), jsonOut = flag("--json"), truthFile = flag("--truth"), areaArg = flag("--area");
+const pngOut = flag("--png"), jsonOut = flag("--json"), truthFile = flag("--truth"), areaArg = flag("--area"), visionFile = flag("--vision");
 const [file, pageArg, scaleArg = "auto"] = args;
 if (!process.env.BT_LIB && (!file || !pageArg)) { console.error("usage: rooms.ts <plan.pdf> <page> [feetPerPaperInch|auto]"); process.exit(2); }
 const pageNo = +pageArg;
@@ -86,17 +94,35 @@ export async function detect(pdfPath: string, pg: number, feetPerPaperInch: numb
   return { rooms: doors.length ? tidyWalls(fillSwings(r.rooms, doors.map((d) => toFeet(d, ft)))) : r.rooms, area: r.area, s: r.s, labels: r.labelled, im: r.im, texts: r.texts, ft, tries: r.tries };
 }
 
+/** The same read with a saved AI answer in place of a live one. */
+export async function detectWithAnswer(pdfPath: string, pg: number, feetPerPaperInch: number, answerText: string) {
+  const a = readAnswerFile(answerText); if (!a) throw new Error("not a saved AI answer");
+  const { geo, boxes, side, width, height } = await readPage(pdfPath, pg), ft = feetPerPaperInch / 72, doors = findDoors(geo.arcs, geo.segs, ft);
+  const seen = parseRooms(jsonFrom(a.text));
+  const r = await readWithAi({ boxes, hints: side, page: { w: width, h: height }, ft, area: a.area, doors, noBands: !!process.env.BT_NOBANDS, render: async (b, s) => renderCrop(pdfPath, pg, b, s) }, seen);
+  if (!r) throw new Error("the plan could not be read");
+  const rooms = doors.length ? tidyWalls(fillSwings(r.rooms, doors.map((d) => toFeet(d, ft)))) : r.rooms;
+  return { rooms, area: r.sheet.area, s: r.sheet.s, labels: r.sheet.labelled, im: r.sheet.im, texts: r.sheet.texts, ft, tries: 1, answer: a, seen, doubts: r.doubts, named: r.named, added: r.added, split: r.split, pictures: r.labels };
+}
+
 async function main() {
   const order = scaleArg === "auto" ? [4, 16 / 3, 8, 8 / 3, 2] : [+scaleArg];
   const forced = areaArg ? (() => { const [a, b, c, d] = areaArg.split(",").map(Number); return { x0: a, y0: b, x1: c, y1: d }; })() : undefined;
   let best: Awaited<ReturnType<typeof detect>> | null = null, used = order[0];
   const t0 = Date.now();
-  for (const f of order) { const r = await detect(file, pageNo, f, forced); used = f; best = r; if (scaleArg !== "auto" || looksLikeHouse(r.rooms)) break; }
+  if (visionFile) used = scaleArg === "auto" ? readAnswerFile(readFileSync(visionFile, "utf8"))!.ft * 72 : +scaleArg;
+  else for (const f of order) { const r = await detect(file, pageNo, f, forced); used = f; best = r; if (scaleArg !== "auto" || looksLikeHouse(r.rooms)) break; }
+  let truth: Truth | null = truthFile ? JSON.parse(readFileSync(truthFile, "utf8")) : null;
+  if (visionFile) {
+    const r = await detectWithAnswer(file, pageNo, used, readFileSync(visionFile, "utf8")); best = r;
+    console.log(`AI answer (${r.answer.source === "app" ? `real, ${r.answer.model ?? "model unknown"}${r.answer.costUsd == null ? "" : `, $${r.answer.costUsd}`}` : "HAND-WRITTEN TEST ANSWER, not an AI reading"}): ${r.seen.length} usable rooms; it named ${r.named}, added ${r.added}, divided ${r.split} open spaces, ${r.pictures.length} label pictures`);
+    for (const x of r.rooms) { const w = whyDoubtful(x, r.rooms, r.doubts); if (w.length) console.log(`  CHECK ${x.name}: ${w.join("; ")}`); }
+    if (!truth && r.answer.confirmed?.length) truth = { rooms: r.answer.confirmed };
+  }
   const rooms = best!.rooms;
   console.log(`${file} p${pageNo} at ${used} ft/in: ${rooms.length} rooms, ${best!.labels} from labels, ${best!.tries} tries, area ${best!.area ? [best!.area.x0, best!.area.y0, best!.area.x1, best!.area.y1].map(Math.round).join(",") : "-"} s=${best!.s.toFixed(2)}, ${Math.round(rooms.reduce((t, r) => t + area(r.poly), 0))} sq ft, ${((Date.now() - t0) / 1000).toFixed(1)}s`);
   for (const r of rooms) console.log(`  ${r.name.padEnd(24)} ${r.type.padEnd(9)} ${Math.round(area(r.poly)).toString().padStart(5)} sf`);
-  if (truthFile) {
-    const truth: Truth = JSON.parse(readFileSync(truthFile, "utf8"));
+  if (truth) {
     const sc = scoreRooms(rooms, truth);
     console.log(`SCORE found ${sc.found}/${sc.total} (${Math.round(sc.recall * 100)}%), area within 15%: ${sc.areaOk}/${sc.found}, extra rooms: ${sc.extra}`);
     for (const m of sc.misses) console.log(`  MISS ${m}`);

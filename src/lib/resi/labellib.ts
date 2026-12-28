@@ -1,3 +1,4 @@
+import { companyKey } from "../vision/company";
 import { blur3, cropImg, findMatchesTpl, inkOf, type Img } from "../automatch";
 import type { Raster } from "../rasterfill";
 import type { RoomType } from "./types";
@@ -87,12 +88,12 @@ export function findLabels(img: Raster, lib: LabelEntry[], s: number, threshold 
 
 export function loadLib(): LabelEntry[] {
   try {
-    const raw = typeof localStorage === "undefined" ? null : localStorage.getItem(KEY);
+    const raw = typeof localStorage === "undefined" ? null : localStorage.getItem(companyKey(KEY));
     const v = raw ? JSON.parse(raw) : [];
     return Array.isArray(v) ? v.filter((e) => e && typeof e.name === "string" && typeof e.data === "string" && e.w > 0 && e.h > 0 && e.s > 0) : [];
   } catch { return []; }
 }
-export function saveLib(l: LabelEntry[]) { try { localStorage.setItem(KEY, JSON.stringify(l)); } catch { /* storage full or private mode */ } }
+export function saveLib(l: LabelEntry[]) { try { localStorage.setItem(companyKey(KEY), JSON.stringify(l)); } catch { /* storage full or private mode */ } }
 
 /** Add what was learned. A look-alike of the same name at the same size is counted instead of stored twice. */
 export function addEntries(lib: LabelEntry[], add: LabelEntry[]): LabelEntry[] {

@@ -46,6 +46,8 @@ export function detectScales(items: string[]): { candidates: ScaleCandidate[]; n
   let m: RegExpExecArray | null;
   while ((m = arch.exec(text))) {
     const paper = num(m[1]), real = Number(m[2]) + (m[3] ? Number(m[3]) / 12 : 0);
+    // a stacked fraction (1 over 4) can come through as just its bottom number: 4" = 1'-0" is no one's scale, so it is a misread, not a scale
+    if (real === 1 && [2, 4, 8, 16, 32].includes(paper) && !m[1].includes("/")) continue;
     if (paper > 0 && real > 0 && paper <= 12) add(real / paper);
   }
   const ratio = /scale\s*[:\-]?\s*1\s*:\s*(\d+(?:\.\d+)?)/gi;

@@ -51,3 +51,8 @@ describe("planScale", () => {
     expect(planScale([{ str: "SCALE: 1/4\" = 1'-0\"", x: 1, y: 1 }])).toBeNull();
   });
 });
+
+it("does not read a stacked fraction's bottom number as the scale", () => {
+  expect(detectScales(["REV:", "1", "4", "\"=1'-0\""]).candidates).toEqual([]);
+  expect(detectScales(["1/4\" = 1'-0\""]).candidates[0]!.feetPerPaperInch).toBe(4); expect(detectScales(["3\" = 1'-0\""]).candidates).toHaveLength(1);
+});

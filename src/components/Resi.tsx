@@ -28,7 +28,9 @@ import { buildMessages, parseReply, previewOps, type AiMessage, type Preview } f
 import { area, pointInPoly } from "../lib/resi/geom";
 import { panelOf } from "../lib/resi/circuits";
 import { unitLayouts } from "../lib/resi/units";
+import { AiLook, useAiLook, type AiPlan } from "./AiLook";
 import { canonicalScale } from "../lib/scaledetect";
+import type { VisionRoom } from "../lib/vision/rooms";
 import { addEntries, exportLib, importLib, loadLib, saveLib } from "../lib/resi/labellib";
 
 type Mode =
@@ -67,10 +69,11 @@ const PALETTE: DeviceKind[] = ["receptacle", "receptacle-gfci", "receptacle-weat
 const CIRCUIT_COLORS = ["#e11d48", "#2563eb", "#16a34a", "#d97706", "#7c3aed", "#0891b2", "#be185d", "#4d7c0f", "#b45309", "#1d4ed8"];
 
 export type ResiArgs = {
+  aiPlan: AiPlan;
   open?: boolean; // the Residential panel is showing: only then do its keys act
   t: Takeoff; apply: (f: (t: Takeoff) => Takeoff) => void; page: number; fpu: number | undefined; zoom: number;
   svgRef: RefObject<SVGSVGElement | null>; tool: string; say: (s: string) => void;
-  detectRooms: (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => Promise<Room[]>; legendCount?: () => Promise<{ rows: { desc: string; legendCount: number | null; hits: { x: number; y: number; score: number }[] }[]; table: { x: number; y: number; w: number; h: number } } | null>; drawings?: () => Promise<{ x0: number; y0: number; x1: number; y1: number }[]>; embedded: boolean; learnLabels: (rooms: Room[]) => number; printedScale: () => Promise<{ text: string; feetPerPaperInch: number } | null>; printedArea?: () => Promise<{ sf: number; text: string } | null>; applyPrintedScale: (c: { text: string; feetPerPaperInch: number }) => void; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
+  detectRooms: (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void; seen?: VisionRoom[]; onDoubts?: (d: Record<string, string[]>) => void }) => Promise<Room[]>; legendCount?: () => Promise<{ rows: { desc: string; legendCount: number | null; hits: { x: number; y: number; score: number }[] }[]; table: { x: number; y: number; w: number; h: number } } | null>; drawings?: () => Promise<{ x0: number; y0: number; x1: number; y1: number }[]>; embedded: boolean; learnLabels: (rooms: Room[]) => number; printedScale: () => Promise<{ text: string; feetPerPaperInch: number } | null>; printedArea?: () => Promise<{ sf: number; text: string } | null>; applyPrintedScale: (c: { text: string; feetPerPaperInch: number }) => void; askAI: (m: AiMessage[]) => Promise<string>; projectName: string;
   /** The devices the designer drew on this sheet as stamps, matched to its symbol legend (null when it has none). */
   drawnSymbols?: () => Promise<DrawnResult | null>;
 };
@@ -270,6 +273,16 @@ export function useResi(a: ResiArgs) {
       return rooms;
     } catch { say("Could not read this page to find rooms."); } finally { setBusy(false); }
   }
+
+  const look = useAiLook({
+    plan: a.aiPlan, page, fpu, open: a.open !== false, embedded: a.embedded, rooms: layout?.rooms ?? null, busy, setBusy, say,
+    box: planBox[page], drawings: a.drawings, detectRooms: a.detectRooms, printedScale: a.printedScale, applyPrintedScale: a.applyPrintedScale, learnLabels: a.learnLabels, looksLikeHouse,
+    onLearned: () => { setLibN(loadLib().length); setTaught((n) => n + 1); },
+    accept: async (rooms, ft) => {
+      if (layout && layout.devices.some((d) => d.edited) && !confirm("Replace the rooms and rebuild the layout? Devices you added, moved or edited will be lost.")) return null;
+      return layoutFor(rooms, ft);
+    },
+  });
 
   async function addRoomAt(ft: Pt) {
     const rooms = await findRooms(false); if (!rooms) return;
@@ -487,6 +500,7 @@ export function useResi(a: ResiArgs) {
         <button className="btn" style={{ height: 22 }} disabled={!libN} onClick={() => { const b = new Blob([exportLib(loadLib())], { type: "application/json" }); const u = URL.createObjectURL(b); const el = document.createElement("a"); el.href = u; el.download = "preconexa-label-library.json"; el.click(); URL.revokeObjectURL(u); }}>Export</button>
         <label className="btn" style={{ height: 22, display: "inline-flex", alignItems: "center" }}>Import<input type="file" accept="application/json" style={{ display: "none" }} onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return; const got = importLib(await f.text()); if (!got) { say("That file is not a label library."); return; } saveLib(addEntries(loadLib(), got)); setLibN(loadLib().length); say(`Imported ${got.length} labels.`); }} /></label>
         <button className="btn" style={{ height: 22 }} disabled={!libN} onClick={() => { if (confirm("Forget every saved label?")) { saveLib([]); setLibN(0); } }}>Forget</button></div>
+      <AiLook look={look} />
       <p className="muted" style={{ margin: "6px 0" }}>Rooms are found where walls close, named from the plan's own text. On a sheet with several drawings or no readable labels, use Set plan area (two corners around the floor plan) first. Doors, exterior doors and counters are guesses until you check them.</p>
       {layout && layout.questions.length > 0 && <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: 4, padding: 6, margin: "6px 0" }}><b>Check these</b>{layout.questions.map((q) => <div key={q.id} style={{ marginTop: 3 }}>• {q.text}</div>)}</div>}
       {layout && layout.rooms.length > 0 && (() => {
@@ -842,7 +856,7 @@ export function useResi(a: ResiArgs) {
 
   const panel: ReactNode = (
     <div style={{ fontSize: 12.5 }}>
-      {layerBar}{Tabs}{modeBar}
+      {look.screen}{layerBar}{Tabs}{modeBar}
       {tab === "rooms" && roomsTab}{tab === "devices" && devicesTab}{tab === "circuits" && circuitsTab}{tab === "service" && serviceTab}{tab === "panel" && panelTab}{tab === "output" && outputTab}{tab === "ask" && askTab}{tab === "setup" && setupTab}
       <p className="muted" style={{ marginTop: 10, borderTop: "1px solid var(--line)", paddingTop: 6 }}>A proposed layout for a licensed electrician to review. Code sections are paraphrased pointers. Check the adopted code edition, local amendments and the utility's rules before building from it.</p>
     </div>

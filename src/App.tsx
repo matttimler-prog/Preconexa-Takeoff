@@ -20,6 +20,11 @@ import type { Room } from "./lib/resi/types";
 import { classifyStamps, legendSamples, type DrawnResult, type LegendRow, type PBox } from "./lib/resi/drawn";
 import { addEntries, encodeEntry, findLabels, loadLib, saveLib } from "./lib/resi/labellib";
 import { loadPrefs } from "./lib/resi/labelmemory";
+import { setCompany } from "./lib/vision/company";
+import { visionStatus } from "./lib/vision/client";
+import { pageKind } from "./lib/vision/pages";
+import { readWithAi } from "./lib/vision/read";
+import type { AiLabel, AiText, VisionRoom } from "./lib/vision/rooms";
 import type { AiMessage } from "./lib/resi/aiops";
 import { MenuBar } from "./components/MenuBar";
 import type { Menu } from "./components/MenuBar";
@@ -2362,16 +2367,20 @@ export function App() {
   };
   const printedAreaOnSheet = async () => { try { return printedArea((await pageBoxes(page)).map((b) => b.str)); } catch { return null; } };
   const applyPrintedScale = (c: { text: string; feetPerPaperInch: number }) => apply((x) => setScale(x, [page], presetFeetPerUnit(c.feetPerPaperInch), `set to the printed scale "${c.text}"`));
-  const lastSheet = useRef<{ im: { w: number; h: number; data: Uint8ClampedArray }; texts: { str: string; x: number; y: number; w: number; h: number }[]; s: number; x0: number; y0: number; ft: number } | null>(null);
+  const lastSheet = useRef<{ im: { w: number; h: number; data: Uint8ClampedArray }; texts: { str: string; x: number; y: number; w: number; h: number }[]; s: number; x0: number; y0: number; ft: number; labels?: AiLabel[]; page?: number; area?: { x0: number; y0: number; x1: number; y1: number } } | null>(null);
   /** Save a picture of each confirmed room's label into the label library, so later plans find it without reading characters or an AI. */
   const learnLabels = (rooms: Room[]): number => {
     const L = lastSheet.current; if (!L) return 0;
     const isWord = (t: string) => /^(treads?|risers?|rises|runs|stairs?|primary|master|guest|dog|great|family|dining|living|mud|pantry|powder|room|walk|in|dinette|nook|bonus|loft|den|car|cov\.?|bath)$/i.test(t) || /^#\d{1,2}$/.test(t) || !!classify(t);
     const add: ReturnType<typeof encodeEntry>[] = [];
     for (const r of rooms) {
+      if (/^(new )?room( \d+)?$/i.test(r.name.trim())) continue; // no real name to teach
       const poly = r.poly.map((p) => ({ x: (p.x / L.ft - L.x0) * L.s, y: (p.y / L.ft - L.y0) * L.s }));
       const inPoly = (x: number, y: number) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i]!, b = poly[j]!; if ((a.y > y) !== (b.y > y) && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) c = !c; } return c; };
       const bits = L.texts.filter((t) => inPoly(t.x, t.y) && isWord(t.str.replace(/[^A-Za-z/.#0-9-]/g, "").replace(/^([A-Za-z/.-]+)\d*$/, "$1")));
+      // lettering an AI look pointed out: kept as a picture under the name the person confirmed, so the next plan needs no AI for it
+      const seen = bits.length ? undefined : L.labels?.find((l) => inPoly(l.at.x, l.at.y));
+      if (seen) { add.push(encodeEntry(L.im, { x: seen.box.x - 3, y: seen.box.y - 3, w: seen.box.w + 6, h: seen.box.h + 6 }, L.s, r.name, r.type)); continue; }
       if (!bits.length) continue;
       const tall = Math.max(...bits.map((b) => b.h)); const use = bits.filter((b) => b.h >= tall * 0.6); // the big lettering is the label; small notes are not
       const x0 = Math.min(...use.map((b) => b.x - b.w / 2)) - 3, y0 = Math.min(...use.map((b) => b.y - b.h / 2)) - 3;
@@ -2434,7 +2443,7 @@ export function App() {
     });
     return { rows, table: bx };
   };
-  const detectRooms = async (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void }) => {
+  const detectRooms = async (o?: { ft?: number; ocr?: boolean; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus?: (m: string) => void; seen?: VisionRoom[]; onDoubts?: (d: Record<string, string[]>) => void }) => {
     // Walk the room labels first: they say where the floor plan is on a busy sheet (a detail drawing at another scale sits beside it) and
     // where each room starts. The plan area is then redrawn at a sharp scale so thin lines and heavy walls can be told apart. The same steps
     // run in the back-test (tools/backtest/rooms.ts), so what is measured there is what runs here.
@@ -2462,7 +2471,7 @@ export function App() {
         if (hits.length && !said) o?.onStatus?.(`Found ${hits.length} labels from your saved library.`);
       }
       // Some plans draw their lettering as lines, so the page has no text to read. Read the picture instead when asked, or when too few room names came from real text.
-      if ((o?.ocr || roomSeeds(texts).length < 3) && canvas) {
+      if (!o?.seen && (o?.ocr || roomSeeds(texts).length < 3) && canvas) {
         if (!said) o?.onStatus?.("Reading the drawn labels. This can take a minute…");
         try {
           // twice: as drawn, then with the drawn lines erased (about 0.2 in and longer), which finds underlined names
@@ -2499,10 +2508,14 @@ export function App() {
       const leaders = findLeaders(g.segs, 10, 160, 14, g.arcs);
       if (leaders.length) anchor = (c, hw, hh, push) => tipFor(leaders, c, hw, hh, push);
     } catch { /* no vector lines to read: names stay where they are */ }
-    const read = await readSheet({ boxes, hints: sideCache.current.get(page), page: { w: base.width, h: base.height }, ft, area: o?.area, prefs: loadPrefs(), render, extra, locate, anchor, doors });
+    const base2 = { boxes, hints: sideCache.current.get(page), page: { w: base.width, h: base.height }, ft, prefs: loadPrefs(), render, extra, anchor, doors };
+    // names from an AI look go to the same wall reader; it still sets every room's shape
+    const ai = o?.seen && o.area ? await readWithAi({ ...base2, area: o.area }, o.seen) : null;
+    if (ai) o?.onDoubts?.(ai.doubts);
+    const read = ai ? { ...ai.sheet, rooms: ai.rooms } : await readSheet({ boxes, hints: sideCache.current.get(page), page: { w: base.width, h: base.height }, ft, area: o?.area, prefs: loadPrefs(), render, extra, locate, anchor, doors });
     if (read) {
       if (read.tries > 1) o?.onStatus?.("A room label sat near the edge of the plan area, so I widened the area and read it again.");
-      lastSheet.current = { im: { w: read.im.w, h: read.im.h, data: new Uint8ClampedArray(read.im.data) }, texts: read.texts.map((t) => ({ str: t.str, x: t.x, y: t.y, w: t.w ?? 0, h: t.h ?? 0 })), s: read.s, x0: read.area.x0, y0: read.area.y0, ft };
+      lastSheet.current = { im: { w: read.im.w, h: read.im.h, data: new Uint8ClampedArray(read.im.data) }, texts: (read.texts as AiText[]).filter((t) => !t.ai).map((t) => ({ str: t.str, x: t.x, y: t.y, w: t.w ?? 0, h: t.h ?? 0 })), s: read.s, x0: read.area.x0, y0: read.area.y0, ft, labels: ai?.labels, page, area: read.area };
       return await withDrawnDoors(p, read.rooms, ft, o?.onStatus);
     }
     o?.onStatus?.("No room labels found on this sheet, so the whole page is being used. For better results, use Set plan area around the floor plan and tick the drawn-labels box.");
@@ -2554,7 +2567,25 @@ export function App() {
     }
     return classifyStamps(stamps, rows, (b) => { const c = crops.get(b); return c ? { a: c.a, w: c.w, h: c.h } : { a: new Float32Array(0), w: 0, h: 0 }; });
   };
-  const resi = useResi({ open: rightTab === "resi", t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, drawings: pageDrawings, legendCount, embedded: !!parentOrigin(window, window, document.referrer), askAI, learnLabels, printedScale, printedArea: printedAreaOnSheet, applyPrintedScale, projectName: fileName.replace(/\.pdf$/i, ""), drawnSymbols });
+  /** A picture of part of the page (page units), longest side `side` pixels, as a JPEG small enough to send. */
+  const planPicture = async (b: { x0: number; y0: number; x1: number; y1: number }, side: number) => {
+    const p = await doc!.getPage(page), s = Math.min(4, side / Math.max(b.x1 - b.x0, b.y1 - b.y0)), c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round((b.x1 - b.x0) * s)); c.height = Math.max(1, Math.round((b.y1 - b.y0) * s));
+    const cx = c.getContext("2d"); if (!cx) throw new Error("no canvas"); cx.fillStyle = "#fff"; cx.fillRect(0, 0, c.width, c.height);
+    await p.render({ canvasContext: cx, viewport: p.getViewport({ scale: s }), transform: [1, 0, 0, 1, -b.x0 * s, -b.y0 * s] }).promise;
+    let url = ""; for (const q of [0.85, 0.7, 0.5]) { url = c.toDataURL("image/jpeg", q); if (url.length < 1_900_000) break; }
+    return { url, w: c.width, h: c.height, s };
+  };
+  /** Pages whose titles say floor plan. Reads text only; costs nothing. */
+  const planPages = async () => {
+    if (!doc) return []; const out: { page: number; title: string }[] = [];
+    for (let i = 1; i <= Math.min(doc.numPages, 200); i++) { try { const k = pageKind(await pageBoxes(i)); if (k.kind === "plan") out.push({ page: i, title: k.title ?? "" }); } catch { /* no text on this page */ } }
+    return out;
+  };
+  const [learned, setLearned] = useState(0); // bumps when what was learned on this device switches to another company's
+  useEffect(() => { let dead = false; void visionStatus().then((v) => { if (!dead && v.company && setCompany(v.company)) setLearned((n) => n + 1); }); return () => { dead = true; }; }, []);
+  const aiPlan = { file: fileKey, project: jobLink?.id ?? fileName, learned, goPage, planPicture, planPages, titles: async () => pageKind(await pageBoxes(page)), pageSize: async () => { const v = (await doc!.getPage(page)).getViewport({ scale: 1 }); return { w: v.width, h: v.height }; }, lastArea: () => (lastSheet.current?.page === page ? lastSheet.current.area ?? null : null) };
+  const resi = useResi({ aiPlan, open: rightTab === "resi", t, apply, page, fpu, zoom, svgRef: svg, tool, say, detectRooms, drawings: pageDrawings, legendCount, embedded: !!parentOrigin(window, window, document.referrer), askAI, learnLabels, printedScale, printedArea: printedAreaOnSheet, applyPrintedScale, projectName: fileName.replace(/\.pdf$/i, ""), drawnSymbols });
 
   /** Rooms on a commercial sheet: the plan area is drawn in color (colored equipment is not wall) and read by wall thickness. A sheet with no text is read by OCR first. */
   const readCommercial = async (o: { ft: number; area?: { x0: number; y0: number; x1: number; y1: number }; onStatus: (s: string) => void }) => {

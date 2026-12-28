@@ -1,0 +1,18 @@
+{
+ "kind": "preconexa-vision-answer",
+ "v": 1,
+ "source": "hand-written",
+ "file": "ranch-main-floor.pdf",
+ "page": 4,
+ "area": {
+  "x0": 240,
+  "y0": 740,
+  "x1": 1420,
+  "y1": 1500
+ },
+ "ft": 0.05555555555555555,
+ "model": null,
+ "costUsd": null,
+ "at": "2026-12-28T00:00:00Z",
+ "text": "{\"rooms\": [{\"name\": \"BEDROOM 2\", \"type\": \"bedroom\", \"outline\": [[136, 103], [320, 103], [320, 411], [136, 411]], \"label\": [203, 246, 250, 267], \"sure\": 95}, {\"name\": \"CLOSET\", \"type\": \"closet\", \"outline\": [[327, 103], [360, 103], [360, 315], [327, 315]], \"label\": null, \"sure\": 50}, {\"name\": \"W/C\", \"type\": \"halfbath\", \"outline\": [[365, 103], [460, 103], [460, 177], [365, 177]], \"label\": [409, 108, 425, 129], \"sure\": 80}, {\"name\": \"LAUNDRY\", \"type\": \"laundry\", \"outline\": [[464, 103], [615, 103], [615, 315], [464, 315]], \"label\": [507, 182, 544, 203], \"sure\": 92}, {\"name\": \"KITCHEN\", \"type\": \"kitchen\", \"outline\": [[624, 103], [946, 103], [946, 387], [624, 387]], \"label\": [766, 184, 801, 204], \"sure\": 94}, {\"name\": \"GREAT ROOM\", \"type\": \"living\", \"outline\": [[624, 404], [946, 404], [946, 790], [624, 790]], \"label\": [753, 583, 806, 604], \"sure\": 93}, {\"name\": \"PRIMARY BEDROOM\", \"type\": \"bedroom\", \"outline\": [[136, 422], [380, 422], [380, 790], [136, 790]], \"label\": [309, 546, 349, 585], \"sure\": 95}, {\"name\": \"W.I.C.\", \"type\": \"closet\", \"outline\": [[387, 425], [553, 425], [553, 577], [387, 577]], \"label\": [471, 490, 492, 509], \"sure\": 88}, {\"name\": \"PRIMARY BATH\", \"type\": \"bath\", \"outline\": [[387, 587], [553, 587], [553, 790], [387, 790]], \"label\": [446, 685, 503, 706], \"sure\": 92}, {\"name\": \"STAIRS\", \"type\": \"stairs\", \"outline\": [[560, 463], [611, 463], [611, 645], [560, 645]], \"label\": null, \"sure\": 75}, {\"name\": \"CLOSET\", \"type\": \"closet\", \"outline\": [[560, 659], [611, 659], [611, 787], [560, 787]], \"label\": null, \"sure\": 48}]}"
+}
