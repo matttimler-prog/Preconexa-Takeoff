@@ -1,6 +1,11 @@
 import { TOOLS, keyLabel } from "./tools";
 /** View + input logic with no DOM dependencies, so it can be tested. */
-export type WheelMode = "zoom" | "page";
+export type WheelMode = "zoom" | "page" | "scroll";
+export const WHEEL_WORD: Record<WheelMode, string> = { zoom: "Zoom", page: "Pages", scroll: "Scroll" };
+export const nextWheel = (m: WheelMode): WheelMode => (m === "zoom" ? "page" : m === "page" ? "scroll" : "zoom");
+/** What the wheel does on the sheet, kept on this device. "down" zooms in when you roll down, the way a page moves; "up" is the CAD way. */
+export type WheelPrefs = { mode: WheelMode; zoomIn: "down" | "up" };
+export const wheelPrefs = (v: unknown): WheelPrefs => { const o = (v && typeof v === "object" ? v : {}) as Partial<WheelPrefs>; return { mode: o.mode === "page" || o.mode === "scroll" ? o.mode : "zoom", zoomIn: o.zoomIn === "up" ? "up" : "down" }; };
 export type WheelAction = { type: "zoom"; factor: number } | { type: "page"; dir: 1 | -1 } | { type: "scroll" };
 export type WheelEvt = { deltaY: number; ctrlKey: boolean; altKey: boolean; shiftKey: boolean };
 
@@ -12,13 +17,15 @@ export const zoomFactorFromDelta = (deltaY: number) => Math.exp(-Math.max(-300, 
 
 /**
  * Wheel mapping.
- *  zoom mode: wheel zooms at the cursor; Alt/Shift+wheel scroll.
+ *  zoom mode: wheel zooms at the cursor, in the direction the person picked; Alt/Shift+wheel scroll.
+ *  scroll mode: wheel moves the sheet exactly like a page.
  *  page mode: wheel changes pages; Ctrl+wheel zooms (also what trackpad pinch sends); Alt/Shift+wheel scroll.
- * Ctrl+wheel always zooms so trackpad pinch works in both modes.
+ * Ctrl+wheel always zooms, never flipped, so a trackpad pinch opens and closes the right way in every mode.
  */
-export function resolveWheel(mode: WheelMode, e: WheelEvt): WheelAction {
-  if (e.altKey || e.shiftKey) return { type: "scroll" };
-  if (e.ctrlKey || mode === "zoom") return { type: "zoom", factor: zoomFactorFromDelta(e.deltaY) };
+export function resolveWheel(mode: WheelMode, e: WheelEvt, zoomIn: WheelPrefs["zoomIn"] = "up"): WheelAction {
+  if (e.ctrlKey) return { type: "zoom", factor: zoomFactorFromDelta(e.deltaY) };
+  if (e.altKey || e.shiftKey || mode === "scroll") return { type: "scroll" };
+  if (mode === "zoom") return { type: "zoom", factor: zoomFactorFromDelta(zoomIn === "down" ? -e.deltaY : e.deltaY) };
   return { type: "page", dir: e.deltaY > 0 ? 1 : -1 };
 }
 
@@ -109,7 +116,7 @@ export function commandForKey(e: KeyEvt): Command | null {
 }
 
 export const SHORTCUT_HELP: [string, string][] = [
-  ["Wheel", "Zoom at cursor (or change page in page mode)"], ["W", "Toggle wheel: zoom / page"], ["Ctrl+Wheel", "Always zoom"],
+  ["Wheel", "Zoom at cursor, change pages or scroll the sheet"], ["W", "Switch the wheel: zoom / pages / scroll"], ["Ctrl+Wheel", "Always zoom"],
   ["Alt/Shift+Wheel", "Scroll"], ["Space+drag / middle drag", "Pan"], ["V", "Select"], ["Shift+V", "Pan tool"], ["Ctrl+K", "Search every command"],
   ...TOOLS.map((t): [string, string] => [`${keyLabel(t.key)}${t.alias ? ` or ${t.alias}` : ""}`.replace(/^ or /, ""), t.label]).filter(([k]) => k !== ""),
   ["Shift+Alt+K", "Calibrate scale"], ["S", "Snap on / off"], ["Shift+S", "Capture symbol from print"], ["Ctrl+L", "Lock / unlock selected"], ["Shift+E", "Eraser"], ["Ctrl+C / X / V", "Copy / cut / paste markups"], ["Ctrl+A", "Select all on this page"], ["Ctrl+G / Ctrl+Shift+G", "Group / ungroup"], ["Ctrl+F", "Search the drawing text"], ["Ctrl+S", "Save takeoff"], ["Shift+click, drag a box", "Select several markups"], ["Ctrl+D", "Duplicate selected"], ["Right-click", "Markup options"], ["Shift", "Hold to constrain 0/45/90°"],

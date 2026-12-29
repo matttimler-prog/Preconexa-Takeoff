@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TOOLS } from "./tools";
-import { clampZoom, commandForKey, fitWidthZoom, resolveWheel, stepAccumulator, zoomAt, MAX_ZOOM, MIN_ZOOM } from "./nav";
+import { clampZoom, commandForKey, fitWidthZoom, nextWheel, resolveWheel, wheelPrefs, stepAccumulator, zoomAt, MAX_ZOOM, MIN_ZOOM } from "./nav";
 
 const w = (o: Partial<{ deltaY: number; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) => ({ deltaY: 100, ctrlKey: false, altKey: false, shiftKey: false, ...o });
 const key = (k: string, o: Partial<{ shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean }> = {}) => ({ key: k, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, ...o });
@@ -17,6 +17,13 @@ describe("wheel", () => {
     expect(resolveWheel("page", w({ ctrlKey: true })).type).toBe("zoom");
     expect(resolveWheel("zoom", w({ altKey: true })).type).toBe("scroll");
   });
+  it("rolling down zooms in by default, and the CAD way is one setting away", () => {
+    const f = (d: number, z: "up" | "down") => (resolveWheel("zoom", w({ deltaY: d }), z) as { factor: number }).factor;
+    expect(wheelPrefs(null)).toEqual({ mode: "zoom", zoomIn: "down" }); expect(wheelPrefs({ mode: "junk", zoomIn: "up" })).toEqual({ mode: "zoom", zoomIn: "up" });
+    expect(f(100, "down")).toBeGreaterThan(1); expect(f(-100, "down")).toBeLessThan(1); expect(f(100, "up")).toBeLessThan(1);
+  });
+  it("a trackpad pinch is never flipped", () => { for (const z of ["up", "down"] as const) for (const m of ["zoom", "page", "scroll"] as const) expect((resolveWheel(m, w({ deltaY: -10, ctrlKey: true }), z) as { factor: number }).factor).toBeGreaterThan(1); });
+  it("scroll mode moves the sheet, and W goes round all three", () => { expect(resolveWheel("scroll", w()).type).toBe("scroll"); expect(nextWheel(nextWheel(nextWheel("zoom")))).toBe("zoom"); });
   it("accumulator flips one page per threshold", () => {
     let r = stepAccumulator(0, 30); expect(r.step).toBe(0);
     r = stepAccumulator(r.acc, 40); expect(r.step).toBe(1); expect(r.acc).toBe(0);

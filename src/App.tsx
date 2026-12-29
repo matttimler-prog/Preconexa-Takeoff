@@ -35,7 +35,7 @@ import type { Menu } from "./components/MenuBar";
 import { Thumbs } from "./components/Thumbs";
 import { SCALE_PRESETS, calibrate, dist, parseArchScale, parseDistance, presetFeetPerUnit } from "./lib/measure";
 import type { Pt } from "./lib/measure";
-import { Command, SHORTCUT_HELP, View, WheelMode, commandForKey, fitWidthZoom, resolveWheel, stepAccumulator, zoomAt } from "./lib/nav";
+import { Command, SHORTCUT_HELP, View, WHEEL_WORD, WheelPrefs, commandForKey, fitWidthZoom, nextWheel, resolveWheel, wheelPrefs, stepAccumulator, zoomAt } from "./lib/nav";
 import { constrainAngle } from "./lib/snap";
 import { ContextMenu } from "./components/ContextMenu";
 import type { CtxItem } from "./components/ContextMenu";
@@ -179,7 +179,8 @@ export function App() {
   const [page, setPage] = useState(1);
   const [zoom, setZoom] = useState(1);
   const [pageSize, setPageSize] = useState({ w: 612, h: 792 });
-  const [wheelMode, setWheelMode] = useState<WheelMode>("zoom");
+  const [wheel, setWheelRaw] = useState<WheelPrefs>(() => wheelPrefs(store.get("preconexa.wheel.v1"))), wheelMode = wheel.mode;
+  const setWheel = (v: Partial<WheelPrefs>) => setWheelRaw((o) => { const n = { ...o, ...v }; store.set("preconexa.wheel.v1", n); return n; });
   const [tool, setTool] = useState<Tool>("select");
   const [preset, setPreset] = useState<ToolPreset | null>(null);
   const [draft, setDraft] = useState<Pt[]>([]);
@@ -1766,7 +1767,7 @@ export function App() {
       case "zoom:in": zoomBy(1.25); break;
       case "zoom:out": zoomBy(0.8); break;
       case "zoom:fit": if (scroller.current) { const z = fitWidthZoom(scroller.current.clientWidth, pageSize.w); anchor.current = { zoom: z, scrollLeft: 0, scrollTop: 0 }; setZoom(z); } break;
-      case "wheel:toggle": setWheelMode((m) => (m === "zoom" ? "page" : "zoom")); break;
+      case "wheel:toggle": setWheel({ mode: nextWheel(wheelMode) }); break;
       case "undo": setHist(undoH); break;
       case "redo": setHist(redoH); break;
       case "delete": if (selIds.length) removeIds(selIds); break;
@@ -1831,9 +1832,9 @@ export function App() {
   useEffect(() => {
     const s = scroller.current; if (!s) return;
     const onWheel = (e: WheelEvent) => {
-      const a = resolveWheel(wheelMode, e);
+      const a = resolveWheel(wheelMode, e, wheel.zoomIn);
       e.preventDefault();
-      if (a.type === "scroll") { if (e.shiftKey) s.scrollLeft += e.deltaY || e.deltaX; else s.scrollTop += e.deltaY; return; }
+      if (a.type === "scroll") { const k = e.deltaMode === 1 ? 16 : 1; if (e.shiftKey) s.scrollLeft += (e.deltaY || e.deltaX) * k; else { s.scrollTop += e.deltaY * k; s.scrollLeft += e.deltaX * k; } return; }
       if (a.type === "zoom") { const r = s.getBoundingClientRect(); zoomBy(a.factor, e.clientX - r.left, e.clientY - r.top); return; }
       const r = stepAccumulator(wheelAcc.current, e.deltaY); wheelAcc.current = r.acc;
       if (r.step) goPage(page + r.step);
@@ -1991,7 +1992,8 @@ export function App() {
       { label: "Lock / unlock selected", shortcut: "Ctrl+L", disabled: !selected, onClick: () => run("lock:toggle") }, { label: "Delete selected", shortcut: "Del", disabled: !selected, onClick: () => run("delete") } ] },
     { label: "View", items: [
       { label: "Zoom in", shortcut: "+", onClick: () => run("zoom:in") }, { label: "Zoom out", shortcut: "-", onClick: () => run("zoom:out") }, { label: "Fit width", shortcut: "Ctrl+0", onClick: () => run("zoom:fit") },
-      { sep: true, label: "" }, { label: "Mouse wheel zooms", checked: wheelMode === "zoom", onClick: () => setWheelMode("zoom") }, { label: "Mouse wheel changes pages", checked: wheelMode === "page", shortcut: "W", onClick: () => setWheelMode("page") },
+      { sep: true, label: "" }, { label: "Mouse wheel zooms", checked: wheelMode === "zoom", onClick: () => setWheel({ mode: "zoom" }) }, { label: "Mouse wheel changes pages", checked: wheelMode === "page", shortcut: "W", onClick: () => setWheel({ mode: "page" }) }, { label: "Mouse wheel scrolls the sheet", checked: wheelMode === "scroll", onClick: () => setWheel({ mode: "scroll" }) },
+      { label: "Rolling down zooms in", checked: wheel.zoomIn === "down", onClick: () => setWheel({ zoomIn: "down" }) }, { label: "Rolling up zooms in (AutoCAD style)", checked: wheel.zoomIn === "up", onClick: () => setWheel({ zoomIn: "up" }) },
       { sep: true, label: "" }, { label: "Snap to edges and centers", shortcut: "S", checked: snapOn, onClick: () => run("snap:toggle") },
       { label: "Snap to endpoints", checked: snapOpts.end, onClick: () => setSnapOpts({ ...snapOpts, end: !snapOpts.end }) }, { label: "Snap to centers", checked: snapOpts.center, onClick: () => setSnapOpts({ ...snapOpts, center: !snapOpts.center }) },
       { label: "Snap to midpoints", checked: snapOpts.mid, onClick: () => setSnapOpts({ ...snapOpts, mid: !snapOpts.mid }) }, { label: "Snap to edges", checked: snapOpts.edge, onClick: () => setSnapOpts({ ...snapOpts, edge: !snapOpts.edge }) },
@@ -2044,7 +2046,7 @@ export function App() {
     { id: "spc", label: "Show Spaces totals", run: () => setRightTab("spaces") }, { id: "cost", label: "Enter unit costs (Measurements panel)", run: () => setRightTab("qty") },
     { id: "arr", label: "Array the selected markup", run: () => run("array") }, { id: "dup", label: "Duplicate selected", hint: "Ctrl+D", run: () => run("duplicate") },
     { id: "lock", label: "Lock or unlock selected", hint: "Ctrl+L", run: () => run("lock:toggle") }, { id: "del", label: "Delete selected", hint: "Del", run: () => run("delete") },
-    { id: "snap", label: "Snap on / off", hint: "S", run: () => run("snap:toggle") }, { id: "wheel", label: "Mouse wheel: zoom or change pages", hint: "W", run: () => run("wheel:toggle") },
+    { id: "snap", label: "Snap on / off", hint: "S", run: () => run("snap:toggle") }, { id: "wheel", label: "Mouse wheel: zoom, change pages or scroll", hint: "W", run: () => run("wheel:toggle") },
     { id: "fit", label: "Fit page width", hint: "Ctrl+0", run: () => run("zoom:fit") }, { id: "zi", label: "Zoom in", hint: "+", run: () => run("zoom:in") }, { id: "zo", label: "Zoom out", hint: "-", run: () => run("zoom:out") },
     { id: "undo", label: "Undo", hint: "Ctrl+Z", run: () => run("undo") }, { id: "redo", label: "Redo", hint: "Ctrl+Y", run: () => run("redo") },
     { id: "open", label: "Open a PDF", run: () => fileIn.current?.click() }, { id: "save", label: "Save takeoff (JSON)", hint: "Ctrl+S", run: () => run("save") },
@@ -2718,7 +2720,7 @@ export function App() {
         </div>
         <div className="tb-group">
           {tb("snap", snapOn ? "Snap is ON: points jump to ends, centers, midpoints and edges (S to turn off)" : "Snap is OFF (S to turn on)", () => run("snap:toggle"), snapOn, false, snapOn ? "Snap" : "Snap off")}
-          {tb("wheel", "Mouse wheel: " + (wheelMode === "zoom" ? "zooms" : "changes pages") + " (W to switch)", () => run("wheel:toggle"), wheelMode === "page", false, wheelMode === "zoom" ? "Zoom" : "Pages")}
+          {tb("wheel", "Mouse wheel: " + ({ zoom: "zooms", page: "changes pages", scroll: "scrolls the sheet" }[wheelMode]) + " (W to switch)", () => run("wheel:toggle"), wheelMode !== "zoom", false, WHEEL_WORD[wheelMode])}
         </div>
         <input ref={fileIn} type="file" multiple accept="application/pdf,.pdf,image/png,image/jpeg,image/webp,image/gif,image/bmp" style={{ display: "none" }} onChange={(e) => { const fs = Array.from(e.target.files ?? []); e.target.value = ""; if (fs.length) void openFiles(fs); }} />
         <input ref={imgIn} type="file" accept="image/png,image/jpeg,image/webp,image/gif" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void placeImage(f); }} />
@@ -2931,7 +2933,7 @@ export function App() {
         <span>{msg ? <b>{msg}</b> : <>{hintFor(tool)}{preset ? <b> · {preset.name}</b> : null}</>}</span><span className="sp" />
         <span>Scale: <b>{doc ? scaleLabel : "–"}</b></span>
         <span>Snap: <b>{snapLabel}</b></span>
-        {!simple && <span>Wheel: <b>{wheelMode === "zoom" ? "zoom" : "pages"}</b></span>}
+        {!simple && <span>Wheel: <b>{WHEEL_WORD[wheelMode].toLowerCase()}</b></span>}
         <span>Layer: <b>{layerOf(activeLayer)?.name ?? "–"}</b></span>
         <span>Page <b>{doc ? `${page} / ${pageCount}` : "–"}</b></span><span><b>{Math.round(zoom * 100)}%</b></span>
       </div>
