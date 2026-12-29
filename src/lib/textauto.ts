@@ -4,7 +4,9 @@ import type { TBox } from "./textboxes";
 /** Sheets that explain symbols instead of showing the building: legends, schedules, abbreviations. Their tags are not on the plan. */
 export const looksLikeScheduleSheet = (boxes: TBox[]): boolean => {
   const txt = boxes.map((b) => b.str).join(" ").toUpperCase();
-  return /FIXTURE SCHEDULE|ELECTRICAL LEGEND|SYMBOL LEGEND|ABBREVIATIONS|LIGHTING SCHEDULE|PANEL SCHEDULE/.test(txt);
+  if (!/FIXTURE SCHEDULE|ELECTRICAL LEGEND|SYMBOL LEGEND|ABBREVIATIONS|LIGHTING SCHEDULE|PANEL SCHEDULE/.test(txt)) return false;
+  // Small jobs put the legend on the plan itself. A plan is drawn to scale and says so; those sheets still get counted (a sheet of details does not), less the legend's own samples.
+  return !((/\bPLANS?\b/.test(txt) || !/\bDETAILS?\b/.test(txt)) && /\d\s*\/\s*\d+\s*["”″]\s*=\s*1\s*['’′]|\b1\s*["”″]\s*=\s*\d+\s*['’′]/.test(txt));
 };
 
 const isTag = (s: string) => /^[A-Z][A-Z0-9]{0,4}(?:[-.][A-Z0-9]{1,3})?$/.test(s);

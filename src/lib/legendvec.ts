@@ -277,7 +277,8 @@ export function settleOverlaps<K>(found: Map<K, VecHit[]>, sizes: Map<K, number>
   const kept: { k: K; h: VecHit }[] = [];
   for (const e of all) {
     const r = 0.6 * Math.min(sizes.get(e.k) ?? 4, 8);
-    if (kept.some((q) => Math.hypot(q.h.x - e.h.x, q.h.y - e.h.y) < Math.max(r, 0.6 * Math.min(sizes.get(q.k) ?? 4, 8)))) continue;
+    // a lone letter (S) beside a small symbol that is drawn with that letter off to one side (S3) is part of it
+    if (kept.some((q) => { const z = sizes.get(q.k) ?? 4; return Math.hypot(q.h.x - e.h.x, q.h.y - e.h.y) < Math.max(r, q.k !== e.k && z <= 24 && (sizes.get(e.k) ?? 4) < 4 ? z : 0.6 * Math.min(z, 8)); })) continue;
     kept.push(e);
   }
   const out = new Map<K, VecHit[]>([...found.keys()].map((k) => [k, []]));

@@ -20,6 +20,8 @@ describe("text auto count", () => {
   it("spots legend and schedule sheets", () => {
     expect(looksLikeScheduleSheet([b("ELECTRICAL LEGEND", 0, 0)])).toBe(true);
     expect(looksLikeScheduleSheet([b("FIRST FLOOR PLAN", 0, 0)])).toBe(false);
+    expect(looksLikeScheduleSheet([b("SYMBOL LEGEND", 0, 0), b("SCALE: 1/4\" = 1'-0\"", 0, 20)])).toBe(false);
+    expect(looksLikeScheduleSheet([b("SYMBOL LEGEND", 0, 0), b("MOUNTING DETAILS", 0, 9), b("SCALE: 1/4\" = 1'-0\"", 0, 20)])).toBe(true);
   });
 });
 

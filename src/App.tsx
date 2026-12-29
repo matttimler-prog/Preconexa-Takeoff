@@ -2775,9 +2775,9 @@ export function App() {
                 <span><b>{on}</b> found{shown.length !== on ? ` (${shown.length - on} excluded)` : ""}</span>
                 <label>Sensitivity <input type="range" min={0.5} max={0.95} step={0.01} value={auto.thr} onChange={(e) => setAuto({ ...auto, thr: Number(e.target.value) })} style={{ verticalAlign: "middle" }} /> {auto.thr.toFixed(2)}</label>
                 <label><input type="checkbox" checked={auto.rot} disabled={busy} onChange={(e) => { const r = autoRef.current; if (r) void runAutoCount(r.box, e.target.checked); }} /> rotated copies</label>
-                <button className="btn" disabled={busy || !on} onClick={() => void acceptAuto(false)}>Count these</button>
-                <button className="btn" disabled={busy || !on || pageCount < 2} onClick={() => void acceptAuto(true)}>Count on all pages</button>
-                <button className="btn" onClick={() => { setAuto(null); autoRef.current = null; }}>Cancel</button>
+                <button className="btn" style={{ color: "#111827" }} disabled={busy || !on} onClick={() => void acceptAuto(false)}>Count these</button>
+                <button className="btn" style={{ color: "#111827" }} disabled={busy || !on || pageCount < 2} onClick={() => void acceptAuto(true)}>Count on all pages</button>
+                <button className="btn" style={{ color: "#111827" }} onClick={() => { setAuto(null); autoRef.current = null; }}>Cancel</button>
               </div>;
             })()}
             {tool === "count" && doc && (() => {

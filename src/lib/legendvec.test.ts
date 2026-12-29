@@ -85,3 +85,11 @@ describe("polygon circles and drawing size", () => {
     expect(hs.map((h) => Math.round(h.x / 10) * 10).sort()).toEqual([300, 400]); // the third has no J
   });
 });
+
+describe("a switch letter with a number beside it", () => {
+  it("is not also counted as the plain switch", () => {
+    const h = (x: number, weight: number) => ({ x, y: 0, score: 1, weight });
+    const out = settleOverlaps(new Map([["S", [h(0, 6), h(100, 6)]], ["S3", [h(8.7, 24)]]]), new Map([["S", 2], ["S3", 11.7]]));
+    expect(out.get("S")!.map((q) => q.x)).toEqual([100]); expect(out.get("S3")).toHaveLength(1);
+  });
+});
