@@ -1,0 +1,6 @@
+.hw-dot { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px #cbd5e1; cursor: pointer; padding: 0; }
+.hw-dot.on { box-shadow: 0 0 0 3px #2563eb; }
+.hw-type { position: absolute; width: 186px; font-size: 16px; padding: 4px 6px; border: 2px solid #2563eb; border-radius: 4px; background: #fff; }
+.hw .sk-view { overflow: hidden; }
+@media (pointer: coarse) { .hw-dot { width: 34px; height: 34px; margin: 0 2px; } }
+@media (max-width: 760px) { .hw .sk-view { height: 56dvh; } .hw .cad-name { width: 110px; min-width: 60px; flex: 0 1 auto; } .hw .sk-head b { display: none; } }

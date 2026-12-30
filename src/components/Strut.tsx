@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Measurement, Takeoff } from "../lib/takeoff";
 import { costKey, ensureLayer, scaleFor, shapeOf } from "../lib/takeoff";
 import type { Pt } from "../lib/measure";
@@ -7,11 +7,14 @@ import { along, ANCHOR_LABEL, CHANNEL, check, costOf, CTYPES, describe, elevatio
 import { STRUT_NOTE, strutPdf } from "../lib/strutpdf";
 import { loadLetterhead } from "../lib/resi/directorypdf";
 import { STARTERS } from "../lib/strutbuild";
+import { strutFromText, STRUT_TRY } from "../lib/struttext";
+import { strutFromDrawing, type Stroke } from "../lib/strutdraw";
+import SayBox from "./SayBox";
 
 const Builder = lazy(() => import("./StrutBuilder"));
 
-type Args = { t: Takeoff; apply: (f: (t: Takeoff) => Takeoff) => void; page: number; pageSize: { w: number; h: number }; fpu: number | undefined; zoom: number; open: boolean; say: (s: string) => void; selIds: string[]; projectName: string };
-type Mode = { k: "none" } | { k: "route"; pts: Pt[] } | { k: "one"; deg: number };
+type Args = { t: Takeoff; apply: (f: (t: Takeoff) => Takeoff) => void; page: number; pageSize: { w: number; h: number }; fpu: number | undefined; zoom: number; open: boolean; say: (s: string) => void; selIds: string[]; projectName: string; /** Opens a finished sheet in its own tab. */ openSheet: (name: string, bytes: Uint8Array, fpi: number, list: StrutAssembly[]) => void; /** Opens the drafting tool with these in the drawing. */ openCad: (list: StrutAssembly[]) => void };
+type Mode = { k: "none" } | { k: "route"; pts: Pt[] } | { k: "one"; deg: number } | { k: "draw"; segs: [Pt, Pt][]; from: Pt | null };
 const solo = (a: StrutAssembly) => a.kind === "frame" || a.kind === "build"; // stands on its own; not spaced along a run
 const COLOR = "#0f766e", RATE = 85;
 const save = (name: string, data: BlobPart, type: string) => { const u = URL.createObjectURL(new Blob([data], { type })), el = document.createElement("a"); el.href = u; el.download = name; el.click(); setTimeout(() => URL.revokeObjectURL(u), 60000); };
@@ -49,6 +52,26 @@ export function useStrut(o: Args) {
     const costs = { ...(x.costs ?? {}) }; if (p.name !== undefined && costKey(a.name) !== costKey(n.name) && costs[costKey(a.name)] !== undefined) { costs[costKey(n.name)] = costs[costKey(a.name)]!; delete costs[costKey(a.name)]; }
     return { ...x, costs, strut: { ...x.strut, assemblies: (x.strut?.assemblies ?? []).map((q) => (q.id === a.id ? n : q)) }, measurements: x.measurements.map((m) => { if (m.strutId !== a.id) return m; const ft = scaleFor(x, m); return { ...m, label: n.name, ...(ft ? { symbol: symbol(n, ft) } : {}) }; }) }; }); };
   const add = (kind: Kind, starter?: string) => { let n = 1; while (list.some((x) => x.name.startsWith(`S${n} `) || x.name === `S${n}`)) n++; const st = STARTERS.find((q) => q.key === starter), s = { ...newAssembly(newId("strut"), `S${n} ${st ? st.label : KIND_LABEL[kind]}`, kind), ...(st ? { build: st.make() } : {}) }; setData((l) => [...l, s]); setSel(s.id); if (kind === "build") setBuilding(true); };
+  const freeName = (what: string) => { let n = 1; while (list.some((x) => x.name.startsWith(`S${n} `) || x.name === `S${n}`)) n++; return `S${n} ${what}`; };
+  const put = (s: StrutAssembly) => { setData((l) => [...l, s]); setSel(s.id); };
+  /** Typed words to an assembly. */
+  const make = (text: string) => {
+    const r = strutFromText(text, newId("strut"), "S"); if ("error" in r) return { ok: false, msg: r.error }; const s = { ...r.a, name: freeName(r.a.kind === "build" ? "Stand" : KIND_LABEL[r.a.kind]) }; put(s); setMode({ k: "none" }); void show(s);
+    return { ok: true, msg: `Made ${s.name}. ${describe(s)}.${r.assumed.length ? ` You didn't say, so: ${r.assumed.join(", ")}. Change any of it below.` : ""}${r.unused.length ? ` Not used: ${r.unused.join(", ")}.` : ""}` };
+  };
+  /** Lines on the sheet, at the sheet's scale, to a stand or rack. */
+  const fromStrokes = (l: Stroke[], over?: Pt[]) => {
+    const r = strutFromDrawing(l); if (!r) { say("Those lines are too small or too short to be strut at this sheet's scale. Check the scale, or draw them bigger."); return false; }
+    const s: StrutAssembly = { ...newAssembly(newId("strut"), freeName(r.posts ? "Drawn stand" : "Drawn rack"), "build"), build: r.build }; put(s); void show(s, over);
+    const n = (c: number, w: string) => (c ? [`${c} ${w}${c === 1 ? "" : w.endsWith("x") ? "es" : "s"}`] : []); say(`Made ${s.name}: ${[...n(r.posts, "post"), ...n(r.rails, "rail"), ...n(r.boxes, "box")].join(", ")}. Lengths are on the right, with the cut list.${r.skipped ? ` ${r.skipped} short or slanted line${r.skipped === 1 ? " was" : "s were"} left out.` : ""}`); return true;
+  };
+  const real = (p: Pt, ft: number): Pt => ({ x: p.x * ft * 12, y: -p.y * ft * 12 });
+  const marks = t.measurements.filter((m) => o.selIds.includes(m.id) && m.page === page && !m.strutId && !m.strutPic && m.kind !== "count" && m.pts.length > 1 && ["line", "polyline", "pen", "rect", "polygon", "arrow", "dimension"].includes(shapeOf(m)));
+  const useMarks = () => {
+    if (!fpu) { say("Set this sheet's scale first, so the lengths are right."); return; }
+    fromStrokes(marks.map((m): Stroke => { const ft = scaleFor(t, m) ?? fpu, q = m.pts.map((p) => real(p, ft)), box = shapeOf(m) === "rect"; if (box && q.length === 2) { const [c, d] = q as [Pt, Pt]; return { closed: true, name: m.text, pts: [c, { x: d.x, y: c.y }, d, { x: c.x, y: d.y }] }; } return { pts: q, closed: shapeOf(m) === "polygon", name: m.text }; }));
+  };
+  const finishDraw = () => { if (mode.k !== "draw" || !fpu) return; if (!mode.segs.length) { setMode({ k: "none" }); return; } const segs = mode.segs; if (fromStrokes(segs.map((q) => ({ pts: q.map((p) => real(p, fpu)) })), segs.flat())) setMode({ k: "none" }); };
   const copy = () => { if (!a) return; let n = 1; while (list.some((x) => x.name.startsWith(`S${n} `) || x.name === `S${n}`)) n++; const s = { ...a, id: newId("strut"), name: `S${n} ${KIND_LABEL[a.kind]}` }; setData((l) => [...l, s]); setSel(s.id); };
   const remove = () => { if (!a) return; const n = supportsOf(t, a.id).length; if (n && !confirm(`Delete ${a.name} and its ${n} support${n > 1 ? "s" : ""} on the prints?`)) return; apply((x) => ({ ...x, strut: { ...x.strut, assemblies: (x.strut?.assemblies ?? []).filter((q) => q.id !== a.id) }, measurements: x.measurements.filter((m) => m.strutId !== a.id) })); setSel(null); };
 
@@ -63,6 +86,7 @@ export function useStrut(o: Args) {
   const onPlanClick = (p: Pt) => {
     if (mode.k === "route") { const q = mode.pts, last = q[q.length - 1]; if (last && Math.hypot(p.x - last.x, p.y - last.y) < 6 / zoom) { finishRoute(); return; } setMode({ k: "route", pts: [...q, p] }); }
     else if (mode.k === "one") place([{ at: p, deg: mode.deg }]);
+    else if (mode.k === "draw") { const f = mode.from; if (!f) { setMode({ ...mode, from: p }); return; } const dx = Math.abs(p.x - f.x), dy = Math.abs(p.y - f.y); if (Math.hypot(dx, dy) < 6 / zoom) { setMode({ ...mode, from: null }); return; } const q = dy < dx * 0.27 ? { x: p.x, y: f.y } : dx < dy * 0.27 ? { x: f.x, y: p.y } : p; setMode({ k: "draw", segs: [...mode.segs, [f, q]], from: null }); }
   };
   useEffect(() => {
     if (mode.k === "none") return;
@@ -70,11 +94,13 @@ export function useStrut(o: Args) {
       const el = e.target as HTMLElement | null; if (el && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return;
       if (e.key === "Escape") { e.stopImmediatePropagation(); setMode({ k: "none" }); } else if (e.key === "Enter" && mode.k === "route") { e.preventDefault(); e.stopImmediatePropagation(); finishRoute(); }
       else if (e.key === "Backspace" && mode.k === "route" && mode.pts.length) { e.preventDefault(); e.stopImmediatePropagation(); setMode({ k: "route", pts: mode.pts.slice(0, -1) }); }
+      else if (e.key === "Enter" && mode.k === "draw") { e.preventDefault(); e.stopImmediatePropagation(); finishDraw(); }
+      else if (e.key === "Backspace" && mode.k === "draw") { e.preventDefault(); e.stopImmediatePropagation(); setMode({ k: "draw", segs: mode.from ? mode.segs : mode.segs.slice(0, -1), from: null }); }
       else if ((e.key === "[" || e.key === "]") && mode.k === "one") { e.preventDefault(); e.stopImmediatePropagation(); setMode({ k: "one", deg: (mode.deg + 90) % 180 }); }
     };
     window.addEventListener("keydown", h, true); return () => window.removeEventListener("keydown", h, true);
   });
-  const start = (m: Mode) => { if (!fpu) { say("Set this sheet's scale first, so the spacing is right."); return; } setMode(m); say(m.k === "route" ? "Click along the route the conduits take. Click the last point twice, or press Enter, to finish." : "Click each place this goes. Press [ or ] to turn it."); };
+  const start = (m: Mode) => { if (!fpu) { say("Set this sheet's scale first, so the spacing is right."); return; } setMode(m); say(m.k === "draw" ? "Click each end of a strut. Draw the uprights and the crossbars. Press Finish when it looks right." : m.k === "route" ? "Click along the route the conduits take. Click the last point twice, or press Enter, to finish." : "Click each place this goes. Press [ or ] to turn it."); };
 
   /** The dimensioned front view as a picture. */
   const picture = async (q: StrutAssembly) => {
@@ -84,6 +110,16 @@ export function useStrut(o: Args) {
     g.fillStyle = "#0f172a"; g.textAlign = "center"; g.font = "bold 30px Arial"; g.fillText(q.name, px / 2, py + 28, px - 30); g.font = "22px Arial"; g.fillText(`${describe(q)}${solo(q) ? "" : `, ${q.spacingFt} ft max`}`, px / 2, py + 58, px - 30); g.strokeStyle = "#334155"; g.lineWidth = 3; g.strokeRect(1, 1, px - 2, py + bar - 2);
     return { url: c.toDataURL("image/png"), ratio: (py + bar) / px };
   };
+  /** On a strut sheet, what you make shows up on the sheet at true size: over your lines, or in the next open space. */
+  const own = /^Strut sheet /.test(o.projectName);
+  const show = async (q: StrutAssembly, over?: Pt[]) => {
+    if (!own || !fpu) return; const e = elevation(q), w = e.w / 12 / fpu; let p: { url: string; ratio: number }; try { p = await picture(q); } catch { return; }
+    apply((x) => { const pics = x.measurements.filter((m) => m.page === page && m.pts.length).map((m) => { const X = m.pts.map((k) => k.x), Y = m.pts.map((k) => k.y); return { x0: Math.min(...X), y0: Math.min(...Y), x1: Math.max(...X), y1: Math.max(...Y) }; }), h = w * p.ratio, M = 48, W = o.pageSize.w - M, H = o.pageSize.h - 88, hit = (X: number, Y: number) => pics.some((m) => X < m.x1 + 10 && X + w > m.x0 - 10 && Y < m.y1 + 10 && Y + h > m.y0 - 10);
+      let at: Pt | null = over?.length ? { x: Math.min(...over.map((k) => k.x)) + e.x0 / 12 / fpu, y: Math.min(...over.map((k) => k.y)) } : null; if (!at) for (let Y = M; Y + h <= H && !at; Y += 18) for (let X = M; X + w <= W; X += 18) if (!hit(X, Y)) { at = { x: X, y: Y }; break; } at ??= { x: M + 14 * pics.length, y: M + 14 * pics.length };
+      const r = ensureLayer(x, "Strut details", COLOR); return { ...r.takeoff, measurements: [...r.takeoff.measurements, { id: newId("m"), layerId: r.layerId, kind: "markup", shape: "image", page, label: `${q.name} detail`, pts: [at, { x: at.x + w, y: at.y + h }], image: p.url, strutPic: q.id } as Measurement] }; });
+  };
+  // a sheet that arrives with strut from the handwriting pad shows it straight away
+  const shown = useRef(""); useEffect(() => { if (!own || !fpu || shown.current === o.projectName || !o.pageSize.w) return; shown.current = o.projectName; if (list.length === 1 && !t.measurements.length) void show(list[0]!); }, [o.projectName, fpu, list.length, o.pageSize.w]); // eslint-disable-line react-hooks/exhaustive-deps
   const stamp = async () => {
     if (!a) return; setBusy(true);
     try {
@@ -100,18 +136,27 @@ export function useStrut(o: Args) {
   };
   const pdf = async () => { setBusy(true); try { save(`${o.projectName || "takeoff"} strut details.pdf`, (await strutPdf(t, { letterhead: loadLetterhead(), project: o.projectName, stockFt: stock, all: true })) as BlobPart, "application/pdf"); } catch { say("Couldn't build the PDF."); } finally { setBusy(false); } };
 
+  const fmtD = (n: number) => fmtIn(n);
+  const sheet = async (l: StrutAssembly[], how: "tab" | "pdf") => { setBusy(true); try { const { strutPlot } = await import("../lib/strutsheet"), nm = l.length === 1 ? l[0]!.name : "Strut details", r = await strutPlot(l, { title: nm, fmt: fmtD, head: loadLetterhead() }); if (how === "tab") o.openSheet(`${nm} ${new Date().toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).replace(/[^\w ]+/g, " ").replace(/ +/g, " ")}.pdf`, r.bytes, r.fpi, l); else { save(`${nm}.pdf`, r.bytes as BlobPart, "application/pdf"); say(`Saved ${nm} as a drawing sheet, ${r.sheet}, to scale.`); } } catch (e) { say(e instanceof Error && /strut|sheet/i.test(e.message) ? e.message : "Couldn't make the sheet."); } finally { setBusy(false); } };
+  const cad = async (l: StrutAssembly[], how: "dwg" | "dxf") => { setBusy(true); try { const { strutDrawing } = await import("../lib/strutsheet"), d = strutDrawing(l), nm = l.length === 1 ? l[0]!.name : "Strut details"; if (how === "dxf") save(`${nm}.dxf`, (await import("../lib/cad/dxf")).writeDxf(d, fmtD), "application/dxf"); else save(`${nm}.dwg`, (await import("../lib/cad/dwg")).writeDwg(d, fmtD) as BlobPart, "image/vnd.dwg"); say(`Saved ${nm} for CAD at full size, in inches.`); } catch { say("Couldn't write the CAD file."); } finally { setBusy(false); } };
+
   const order = useMemo(() => (o.open ? orderFor(t, stock) : null), [o.open, t, stock]), placed = order?.rows.some((r) => r.count > 0);
   const chk = a ? check(a) : null, cost = a ? costOf(a, RATE) : null, parts = a ? partsOf(a) : null, inEstimate = a ? t.costs?.[costKey(a.name)] : undefined;
   const setTier = (i: number, f: (p: Pipe[]) => Pipe[]) => a && patch({ tiers: a.tiers.map((x, k) => (k === i ? f(x) : x)) });
   const field = (label: string, body: ReactNode) => <div className="field" style={{ gridTemplateColumns: "104px 1fr" }}><label>{label}</label><span style={{ display: "flex", gap: 4, alignItems: "center", flexWrap: "wrap" }}>{body}</span></div>;
 
+  const drawing = mode.k === "draw", outs = (l: StrutAssembly[]) => <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "4px 0" }}><button className="btn on" disabled={busy} onClick={() => void sheet(l, "tab")}>Open as its own sheet</button><button className="btn" disabled={busy} onClick={() => void sheet(l, "pdf")}>Save the sheet (PDF)</button><button className="btn" disabled={busy} onClick={() => o.openCad(l)}>Open in Drafting</button><button className="btn" disabled={busy} onClick={() => void cad(l, "dwg")}>Save DWG</button><button className="btn" disabled={busy} onClick={() => void cad(l, "dxf")}>Save DXF</button></div>;
   const panel = (
     <div>
+      <SayBox key={o.projectName} label="Say what you need" placeholder={STRUT_TRY[0]!} examples={list.length ? undefined : STRUT_TRY} onSay={make} button="Build it" note="Free, no AI used" />
+      <div className="saybox" style={{ background: "#f0fdfa", borderColor: "#99f6e4" }}><b>Or draw it</b>
+        {drawing ? <><p>{mode.k === "draw" && mode.from ? "Now click the other end." : `Click each end of a strut. ${mode.k === "draw" && mode.segs.length ? `${mode.segs.length} drawn.` : "Uprights become posts, level ones become rails."}`}</p><div className="saybox-row"><button className="btn on" disabled={mode.k !== "draw" || !mode.segs.length} onClick={finishDraw}>Finish</button><button className="btn" disabled={mode.k !== "draw" || (!mode.segs.length && !mode.from)} onClick={() => mode.k === "draw" && setMode({ k: "draw", segs: mode.from ? mode.segs : mode.segs.slice(0, -1), from: null })}>Take back one</button><button className="btn" onClick={() => setMode({ k: "none" })}>Cancel</button></div></>
+          : <><div className="saybox-row"><button className="btn on" onClick={() => start({ k: "draw", segs: [], from: null })}>Draw strut here</button><button className="btn" disabled={!marks.length} onClick={useMarks}>{marks.length ? `Make ${marks.length} selected mark${marks.length === 1 ? "" : "s"} strut` : "Make selected marks strut"}</button></div><p className="muted">Or use any Mark up tool: draw lines, boxes or freehand, select them, then press Make selected marks strut. A box becomes the gear it holds.</p></>}</div>
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
         <select aria-label="Add an assembly" value="" onChange={(e) => { const v = e.target.value; if (v.startsWith("b:")) add("build", v.slice(2)); else if (v) add(v as Kind); }}><option value="">+ Add an assembly…</option><optgroup label="Conduit supports, sized for you">{(Object.keys(KIND_LABEL) as Kind[]).filter((k) => k !== "build").map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}</optgroup><optgroup label="Build a stand: drag and stretch">{STARTERS.map((q) => <option key={q.key} value={`b:${q.key}`}>{q.label}</option>)}</optgroup></select>
         {list.length > 0 && <select aria-label="Assembly" value={a?.id ?? ""} onChange={(e) => setSel(e.target.value)} style={{ flex: 1, minWidth: 120 }}>{list.map((x) => <option key={x.id} value={x.id}>{x.name} ({supportsOf(t, x.id).length})</option>)}</select>}
       </div>
-      {!a && <p className="muted">Design a trapeze, wall rack, floor stand or equipment frame once. Then draw the route and the supports are spaced, counted and turned into a cut list. For boxes and disconnects, start from a ready-made stand and stretch it to fit.</p>}
+      {!a && <p className="muted">Or pick one from the list above. Design it once. Then draw the route and the supports are spaced, counted and turned into a cut list. For boxes and disconnects, start from a ready-made stand and stretch it to fit.</p>}
       {a && chk && cost && parts && <>
         <div style={{ border: "1px solid var(--line)", borderRadius: 4, margin: "8px 0", padding: 4 }}><Elevation a={a} /></div>
         {a.kind === "build" && <button className="btn on" style={{ marginBottom: 6 }} onClick={() => setBuilding(true)}>Open the builder</button>}
@@ -158,6 +203,8 @@ export function useStrut(o: Args) {
         <div className="muted">{supportsOf(t, a.id).length} placed on this set.{solo(a) ? "" : " Supports go within 3 ft of each end and turn. Add your own at boxes and fittings."}</div>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "8px 0" }}><button className="btn" disabled={busy} onClick={() => void stamp()}>Put the detail on this sheet</button>{pics.length > 0 && <button className="btn" disabled={busy} onClick={() => void redraw()}>Redraw the details</button>}<button className="btn" onClick={copy}>Copy assembly</button><button className="btn" onClick={remove}>Delete assembly</button></div>
 
+        <b>Make a sheet or a CAD drawing</b>{outs([a])}{list.length > 1 && <details style={{ margin: "4px 0 10px" }}><summary>All {list.length} on one sheet</summary>{outs(list)}</details>}
+
         <b>Price for one</b>
         {field("Material $", <Num label="Material price for one" width={80} value={cost.material} min={0} max={100000} step={0.01} onChange={(n) => { if (n !== cost.material) patch({ material: n }); }} />)}
         {field("Labor hours", <Num label="Labor hours for one" width={80} value={cost.hours} min={0} max={100} step={0.05} onChange={(n) => { if (n !== cost.hours) patch({ hours: n }); }} />)}
@@ -185,6 +232,14 @@ export function useStrut(o: Args) {
       <polyline points={mode.pts.map((p) => `${p.x},${p.y}`).join(" ")} fill="none" stroke={COLOR} strokeWidth={2} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />
       {mode.pts.map((p, i) => <circle key={i} cx={p.x} cy={p.y} r={4 / k} fill="#fff" stroke={COLOR} strokeWidth={2} vectorEffect="non-scaling-stroke" />)}
       {ghost.map((s, i) => { const r = ((s.deg + 90) * Math.PI) / 180, w = Math.max(half, 6 / k), dx = Math.cos(r) * w, dy = Math.sin(r) * w; return <line key={i} x1={s.at.x - dx} y1={s.at.y - dy} x2={s.at.x + dx} y2={s.at.y + dy} stroke={COLOR} strokeWidth={4} vectorEffect="non-scaling-stroke" />; })}
+    </g>) : o.open && mode.k === "draw" ? (
+    <g style={{ pointerEvents: "none" }}>
+      {mode.segs.map(([p, q], i) => <line key={i} x1={p.x} y1={p.y} x2={q.x} y2={q.y} stroke={COLOR} strokeWidth={5} strokeLinecap="round" vectorEffect="non-scaling-stroke" />)}
+      {fpu && mode.segs.map(([p, q], i) => <text key={`t${i}`} x={(p.x + q.x) / 2 + 6 / k} y={(p.y + q.y) / 2 - 6 / k} fontSize={13 / k} fill={COLOR} stroke="#fff" strokeWidth={3 / k} paintOrder="stroke">{fmtIn(Math.round(Math.hypot(q.x - p.x, q.y - p.y) * fpu * 12))}</text>)}
+      {mode.from && <circle cx={mode.from.x} cy={mode.from.y} r={5 / k} fill="#fff" stroke={COLOR} strokeWidth={2} vectorEffect="non-scaling-stroke" />}
     </g>) : null;
-  return { panel, overlay, active: o.open && mode.k !== "none", onPlanClick };
+  /** What the next click does, for the strip above the sheet, and how to end it. */
+  const doing = !o.open || mode.k === "none" ? null : mode.k === "draw" ? (mode.from ? "Now tap the other end." : mode.segs.length ? `${mode.segs.length} drawn. Tap each end of the next one, or press Done.` : "Tap each end of a strut.") : mode.k === "route" ? "Tap along the route, then press Done." : "Tap where each one goes.";
+  const done = () => { if (mode.k === "draw" && mode.segs.length) { finishDraw(); return; } if (mode.k === "route") finishRoute(); setMode({ k: "none" }); };
+  return { doing, done, panel, overlay, active: o.open && mode.k !== "none", onPlanClick };
 }

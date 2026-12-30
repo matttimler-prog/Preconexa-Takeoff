@@ -27,6 +27,8 @@ import { DEVICE_LABEL, layoutOutputs, outputsCsv } from "../lib/resi/output";
 import { applyToTakeoff, isResi } from "../lib/resi/takeoffmap";
 import { buildMessages, parseReply, previewOps, type AiMessage, type Preview } from "../lib/resi/aiops";
 import { area, pointInPoly } from "../lib/resi/geom";
+import { sayText, spotsIn, type Thing } from "../lib/saytext";
+import SayBox from "./SayBox";
 import { panelOf } from "../lib/resi/circuits";
 import { unitLayouts } from "../lib/resi/units";
 import { AiLook, useAiLook, type AiPlan } from "./AiLook";
@@ -49,6 +51,7 @@ const LIGHTS: DeviceKind[] = ["light", "light-recessed", "light-exterior"];
  * Switch legs for the lighting groups: in each room the light switch runs to its nearest fixture and on through the rest of the room's
  * fixtures (nearest next), and a ceiling fan's switch runs to its fan. A drawing aid: the estimate counts devices and cable, not these.
  */
+const SAY: Partial<Record<DeviceKind, string[]>> = { receptacle: ["receptacle", "outlet", "duplex", "plug"], "receptacle-gfci": ["gfci", "gfi", "gfci outlet", "gfci receptacle"], "receptacle-240": ["240v receptacle", "240 volt receptacle", "240 outlet", "dryer outlet", "range outlet"], "receptacle-weatherproof": ["weatherproof receptacle", "outdoor outlet", "outside outlet"], "receptacle-dedicated": ["dedicated receptacle", "dedicated outlet"], switch: ["switch", "light switch"], "switch-3way": ["three way switch", "3 way switch", "3 way"], "switch-dimmer": ["dimmer", "dimmer switch"], light: ["light", "ceiling light", "light fixture"], "light-recessed": ["recessed light", "can light", "can", "wafer light", "downlight"], "light-exterior": ["exterior light", "outside light", "outdoor light", "coach light"], "fan-exhaust": ["exhaust fan", "bath fan"], "fan-ceiling": ["ceiling fan", "fan"], smoke: ["smoke detector", "smoke alarm", "smoke"], "smoke-co": ["smoke co", "combo detector", "smoke and co detector"], co: ["co detector", "carbon monoxide detector"], junction: ["junction box", "j box"], data: ["data outlet", "data jack", "network jack"], tv: ["tv", "tv outlet", "cable outlet"], thermostat: ["thermostat"], doorbell: ["doorbell"], disconnect: ["disconnect"] };
 export function switchLegs(layout: Layout): { a: Pt; b: Pt }[] {
   const out: { a: Pt; b: Pt }[] = [];
   const near = (p: Pt, list: { at: Pt }[]) => list.reduce((b, x) => (!b || dist(x.at, p) < dist(b.at, p) ? x : b), null as { at: Pt } | null);
@@ -794,6 +797,18 @@ export function useResi(a: ResiArgs) {
     </div>
   );
 
+  /** Typed changes with fixed rules. What they can't read goes to the AI chat when it's connected. */
+  const things: Thing[] = DEVICE_KINDS.map((k) => ({ key: k, wall: isWallKind(k), names: [DEVICE_LABEL[k], ...(SAY[k] ?? [])] }));
+  const tell = (text: string) => {
+    if (!layout) return { ok: false, msg: "Find the rooms first." }; const r = sayText(text, things, layout.rooms, null);
+    if ("error" in r) { if (a.embedded && /didn't find a device/.test(r.error)) { setTab("ask"); setDraft(text); return { ok: false, msg: "That one needs the AI helper. It's ready in the Ask tab. Press Send there." }; } return { ok: false, msg: r.error }; }
+    const ops: Op[] = [], did: string[] = [], put: { [room: string]: Pt[] } = {}; for (const s of r) {
+      if (s.do === "rename") { ops.push({ op: "updateRoom", roomId: s.room, patch: { name: s.to } }); did.push(`renamed it ${s.to}`); continue; } const th = things.find((x) => x.key === s.key)!; let n = 0;
+      for (const id of s.rooms) { const room = layout.rooms.find((x) => x.id === id)!, here = layout.devices.filter((d) => d.roomId === id); if (s.do === "remove") { const l = here.filter((d) => d.kind === s.key).slice(0, s.n ?? undefined); l.forEach((d) => ops.push({ op: "deleteDevice", id: d.id })); n += l.length; continue; } const near = here.filter((d) => isWallKind(d.kind) === th.wall).map((d) => d.at); const got = spotsIn(room, s.n, th.wall, [...near, ...(put[id] ?? [])]); (put[id] ??= []).push(...got.map((g) => g.at)); got.forEach((g) => ops.push({ op: "addDevice", kind: s.key as DeviceKind, at: g.at, roomId: id, ...(g.rot === undefined ? {} : { rot: g.rot }) })); n += got.length; }
+      did.push(`${s.do === "add" ? "added" : "removed"} ${n} ${DEVICE_LABEL[s.key as DeviceKind].toLowerCase()}${n === 1 ? "" : "s"}`);
+    }
+    if (!ops.length) return { ok: false, msg: "There was nothing like that to change." }; run(ops); const m = did.join(", "); return { ok: true, msg: `${m.charAt(0).toUpperCase()}${m.slice(1)}. Drag any of them to move it. Ctrl+Z takes it back.` };
+  };
   async function send() {
     const text = draft.trim(); if (!text || !layout || busy) return;
     setDraft(""); setBusy(true); setProposal(null);
@@ -857,7 +872,7 @@ export function useResi(a: ResiArgs) {
 
   const panel: ReactNode = (
     <div style={{ fontSize: 12.5 }}>
-      {look.screen}{layerBar}{Tabs}{modeBar}
+      {look.screen}{layout && tab !== "ask" && <SayBox rows={1} label="Type a change" placeholder="Add 4 receptacles in the kitchen" onSay={tell} button="Do it" />}{layerBar}{Tabs}{modeBar}
       {tab === "rooms" && roomsTab}{tab === "devices" && devicesTab}{tab === "circuits" && circuitsTab}{tab === "service" && serviceTab}{tab === "panel" && panelTab}{tab === "output" && outputTab}{tab === "ask" && askTab}{tab === "setup" && setupTab}
       <p className="muted" style={{ marginTop: 10, borderTop: "1px solid var(--line)", paddingTop: 6 }}>A proposed layout for a licensed electrician to review. Code sections are paraphrased pointers. Check the adopted code edition, local amendments and the utility's rules before building from it.</p>
     </div>

@@ -8,8 +8,12 @@ import type { IconName } from "./components/Icons";
 import { useResi } from "./components/Resi";
 import { useComm } from "./components/Comm";
 import { loadLetterhead } from "./lib/resi/directorypdf";
-import { cleanAssemblies } from "./lib/strut";
+import { cleanAssemblies, newAssembly } from "./lib/strut";
+import { strutFromDrawing } from "./lib/strutdraw";
 import { useStrut } from "./components/Strut";
+import type { StrutAssembly } from "./lib/strut";
+import type { SketchSource } from "./components/Sketch";
+import { newId as strutId } from "./lib/toolchest";
 import { readCommRooms } from "./lib/comm/read";
 import { commArea, commScale } from "./lib/comm/sheet";
 import { mountsOnWall, turn, wallPlace } from "./lib/markwall";
@@ -102,6 +106,7 @@ import { Measurement, Takeoff, UNITS, MAX_LAYER_DEPTH, layerDepth, layerDescenda
 import { forTrade, tradeChest, tradeFrom } from "./lib/tradetools";
 import { ToolChest, ToolPreset, addTool, defaultChest, newId, upgradeChest } from "./lib/toolchest";
 const SketchTool = lazy(() => import("./components/Sketch"));
+const Handwrite = lazy(() => import("./components/Handwrite"));
 const CadTool = lazy(() => import("./components/Cad"));
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -1789,7 +1794,7 @@ export function App() {
       case "autotakeoff": setRightTab("autotk"); break;
       case "resi": setRightTab("resi"); break;
       case "comm": setRightTab("comm"); break;
-      case "strut": setRightTab("strut"); break;
+      case "strut": if (doc) setRightTab("strut"); else void strutSheet(); break;
       case "import:annots": void importAnnots(); break;
       case "export:preconexa": exportPreconexa(); break;
       case "export:preconexa-file": exportPreconexaFile(); break;
@@ -1962,7 +1967,7 @@ export function App() {
       { label: "Auto takeoff: legend symbols, circuits, runs and specs…", disabled: !doc, onClick: () => run("autotakeoff") },
       { label: "Residential layout: rooms, devices, circuits, panel…", disabled: !doc, onClick: () => run("resi") },
       { label: "Commercial layout: rooms, devices, three-phase panels, transformers…", disabled: !doc, onClick: () => run("comm") },
-      { label: "Strut: trapezes, racks, and stands you build…", disabled: !doc, onClick: () => run("strut") },
+      { label: "Strut: trapezes, racks, and stands you build…", onClick: () => run("strut") },
       { label: "Auto-count tags from the sheet text…", disabled: !doc || busy, onClick: () => run("autotags") },
       { label: "Count round symbols on this sheet", disabled: !doc || busy, onClick: () => run("roundsyms") },
       { label: "Read the one-line on this sheet (breakers, feeders, loads)", disabled: !doc || busy, onClick: () => run("oneline") },
@@ -2641,7 +2646,19 @@ export function App() {
     return readCommRooms(eraseBoxes({ w: im.width, h: im.height, data: im.data }, rects), near.map((w, i) => ({ str: w.str, x: rects[i].x + rects[i].w / 2, y: rects[i].y + rects[i].h / 2, w: rects[i].w, h: rects[i].h })), o.ft / s, { x: b.x0 * o.ft, y: b.y0 * o.ft });
   };
   const comm = useComm({ open: rightTab === "comm", t, apply, page, fpu, zoom, svgRef: svg, tool, say, projectName: fileName.replace(/\.pdf$/i, ""), readRooms: readCommercial, printedScale, applyPrintedScale });
-  const strut = useStrut({ t, apply, page, pageSize, fpu, zoom, open: rightTab === "strut", say, selIds, projectName: fileName.replace(/\.pdf$/i, "") });
+  const [cadStart, setCadStart] = useState<StrutAssembly[] | null>(null), [handOpen, setHandOpen] = useState(false), [handPlan, setHandPlan] = useState<SketchSource | null>(null);
+  useEffect(() => { if (!sketchOpen) setHandPlan(null); }, [sketchOpen]); useEffect(() => { if (!cadOpen) setCadStart(null); }, [cadOpen]);
+  const stampNow = () => new Date().toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).replace(/[^\w ]+/g, " ").replace(/ +/g, " ");
+  /** Opens a sheet this tool just made, in its own tab, with its scale set and any strut on the list. */
+  const openMade = async (name: string, bytes: Uint8Array, fpi: number, list: StrutAssembly[], note: string) => {
+    const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer; void savePdf(keyFor(name, bytes.length), bytes.slice()).then((ok) => { if (ok) void askToKeep(); });
+    await openBytes(name, bytes.length, ab, { takeoff: { ...empty(), feetPerUnit: fpi ? { 1: presetFeetPerUnit(fpi) } : {}, ...(list.length ? { strut: { assemblies: list } } : {}) }, job: null }); setSketchOpen(false); setCadOpen(false); setHandOpen(false); say(note);
+  };
+  /** Strut with nothing open gets a clean sheet of its own to work on. */
+  const strutSheet = async (list: StrutAssembly[] = []) => { try { const [{ blankStrutSheet }, { loadLetterhead: head }] = await Promise.all([import("./lib/strutsheet"), import("./lib/resi/directorypdf")]); await openMade(`Strut sheet ${stampNow()}.pdf`, await blankStrutSheet(head()), 1, list, list.length ? `${list[0]!.name} is ready on the right, with its cut list.` : "Here's a blank strut sheet. Type what you need on the right, or draw on the grid. Each square is 6 inches."); setRightTab("strut"); if (simple) setStep("build"); } catch { say("Couldn't start a strut sheet. Try again."); } };
+  const strut = useStrut({ openSheet: (n, b, f, l) => void openMade(n, b, f, l, "This is the strut sheet, to scale. Mark it up, save it as a PDF, or send it."), openCad: (l) => { setCadStart(l); setCadOpen(true); }, t, apply, page, pageSize, fpu, zoom, open: rightTab === "strut", say, selIds, projectName: fileName.replace(/\.pdf$/i, "") });
+
+  const tapping = !!strut.doing; useEffect(() => { if (tapping && window.innerWidth <= 760) { const h = setTimeout(() => run("zoom:fit" as Command), 60); return () => clearTimeout(h); } }, [tapping]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const rightTitle = rightTab === "strut" ? "Strut assemblies" : rightTab === "props" ? "Properties" : rightTab === "qty" ? "Measurements" : rightTab === "markups" ? "Markups list" : rightTab === "counts" ? "Counts" : rightTab === "spaces" ? "Spaces" : rightTab === "compare" ? "Overlay sheets" : rightTab === "pipe" ? "Pipe footage" : rightTab === "autotk" ? "Auto takeoff" : rightTab === "resi" ? "Residential layout" : rightTab === "comm" ? "Commercial layout" : "Keyboard shortcuts";
 
@@ -2656,7 +2673,7 @@ export function App() {
     { id: "measure", label: "Measure", main: [T("length", "Straight run"), T("polylength", "Run with bends"), T("rectarea", "Box area"), T("area", "Any shape area"), T("dynfill", "Click a room"), R("calc", "Totals", "qty", "Every measurement, added up"), R("pipe", "Pipe footage", "pipe")],
       more: [T("perimeter"), T("space", "Name a room or zone"), T("ellipsearea", "Round area"), T("volume"), T("cutout", "Cut a hole in an area"), T("cutoutrect", "Cut a box out of an area"), T("cutoutellipse", "Cut a circle out of an area"), T("diameter"), T("radius"), T("radius3"), T("angle"), C("dimension", "Label runs with IDs and lengths", "idlabels")] },
     { id: "layout", label: "Layout", main: [R("house", "House", "resi", "Rooms, devices, circuits and the panel"), R("building", "Commercial", "comm", "Rooms, devices, three-phase panels, transformers, one-line"), C("list", "Read panel schedules", "panels"), C("polyline", "Read the one-line", "oneline"), R("space", "Room totals", "spaces")] },
-    { id: "build", label: "Build", main: [R("strut", "Strut", "strut", "Trapezes, racks and stands, with loads and a cut list"), { icon: "sketchrect", label: "Drafting (CAD)", tip: "Draw, and open or save CAD files", go: () => setCadOpen(true) }, { icon: "pen", label: "Hand drawing to plan", tip: "Turn a sketch or photo into a scaled plan", go: () => setSketchOpen(true) }] },
+    { id: "build", label: "Build", main: [{ ...R("strut", "Strut", "strut", "Type it, draw it or pick it: trapezes, racks and stands, with loads and a cut list"), off: false, go: () => (doc ? toggle(rightTab, "strut", setRightTab) : void strutSheet()) }, { icon: "sketchrect", label: "Drafting (CAD)", tip: "Draw, and open or save CAD files", go: () => setCadOpen(true) }, { icon: "pen", label: "Write by hand", tip: "Write or draw with your finger or a pen, then save it as a PDF", go: () => setHandOpen(true) }, { icon: "sketchellipse", label: "Sketch to plan", tip: "Turn a photo, a hand drawing or a typed list of rooms into a scaled plan", go: () => setSketchOpen(true) }] },
     { id: "markup", label: "Mark up", main: [T("text", "Text"), T("callout", "Note with arrow"), T("arrow"), T("cloud"), T("highlight"), T("rect", "Box"), T("pen", "Draw freehand"), T("stamp"), T("image", "Picture"), { icon: "eraser", label: "Eraser", on: tool === "eraser", off: !doc, go: () => run("tool:eraser") }],
       more: [...["line", "polyline", "arc", "ellipse", "polygon", "cloudplus", "dimension", "note", "typewriter", "link", "snapshot", "cover", "hltext", "underline", "strike", "squiggly", "sketchrect", "sketchellipse"].map((id) => T(id)), { icon: "array", label: "Repeat the selected markup", off: !selected, go: () => run("array") }, R("list", "List of markups", "markups")] },
     { id: "finish", label: "Finish", main: [C("upload", "Send to Preconexa", "export:preconexa", "Counts and footage go to an estimate"), C("export", "Save marked-up PDF", "export:pdf"), { icon: "download", label: "Totals (spreadsheet)", off: !doc, go: () => download("takeoff-summary.csv", summaryCsv(t)) }, R("list", "List of markups", "markups"), C("save", "Save a copy", "save", "Saves this takeoff as a file. It also saves in this browser as you work.")],
@@ -2680,6 +2697,7 @@ export function App() {
       </div>}
       {simple && <><StepBar steps={steps} step={step} setStep={setStep} needsPrint={!doc} />
         {doc && tool === "stamp" ? <div className="step-guide quiet"><span>Pick a stamp, then click where it goes.</span><select className="btn" value={stampId} aria-label="Which stamp" onChange={(e) => setStampId(e.target.value)}>{STAMPS.map((x) => <option key={x.id} value={x.id}>{x.text}</option>)}<option value={CUSTOM_STAMP}>Custom text…</option></select><label><input type="checkbox" checked={stampDated} onChange={(e) => setStampDated(e.target.checked)} /> add date</label><button className="btn primary" onClick={() => run("tool:select")}>Done</button></div>
+          : doc && strut.doing ? <Guide quiet text={strut.doing} action={{ label: "Done", go: strut.done }} />
           : doc && (resi.doing || comm.doing) ? <Guide quiet text={(resi.doing ?? comm.doing)!} action={{ label: "Done", go: () => { resi.cancel(); comm.cancel(); } }} />
           : doc && tool !== "select" && tool !== "pan" ? <Guide quiet text={`${preset ? preset.name : TOOL_BY_ID[tool]?.label ?? "Set the scale"}: ${hintFor(tool)}`} action={{ label: "Done", go: () => { if (draft.length) finish(); run("tool:select"); } }} />
           : doc && !fpu ? <Guide text="This sheet has no scale yet. Set it before you measure." action={{ label: "Pick a scale", go: () => setRightTab("qty") }} />
@@ -2791,7 +2809,7 @@ export function App() {
               onAuxClick={(e) => e.preventDefault()} onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
               style={{ position: "absolute", inset: 0, overflow: "auto", background: "#c9d1dc", cursor: cursorStyle, touchAction: "none" }}>
               {!doc && <div className="begin"><h3>What do you want to do?</h3>
-                <div className="begin-cards">{([["open", "Take off a print", "Open PDFs or pictures. Count, measure and lay out devices.", () => fileIn.current?.click()], ["pen", "Start from a hand drawing", "Turn a sketch or a photo into a plan at scale.", () => setSketchOpen(true)], ["sketchrect", "Draw it yourself", "A CAD drawing you can save for AutoCAD.", () => setCadOpen(true)]] as [IconName, string, string, () => void][]).map(([ic, h, d, go]) => <button key={h} type="button" onClick={go}><Icon name={ic} size={26} /><b>{h}</b><span>{d}</span></button>)}</div>
+                <div className="begin-cards">{([["open", "Take off a print", "Open PDFs or pictures. Count, measure and lay out devices.", () => fileIn.current?.click()], ["pen", "Start from a sketch or a list", "Turn a photo, a hand drawing or typed room sizes into a plan at scale.", () => setSketchOpen(true)], ["sketchellipse", "Write or draw by hand", "Use your finger or a pen. It becomes a PDF, a plan or strut.", () => setHandOpen(true)], ["strut", "Build strut", "Type it or draw it. Racks, stands and trapezes, with a cut list.", () => void strutSheet()], ["sketchrect", "Draw it yourself", "A CAD drawing you can save for AutoCAD.", () => setCadOpen(true)]] as [IconName, string, string, () => void][]).map(([ic, h, d, go]) => <button key={h} type="button" onClick={go}><Icon name={ic} size={26} /><b>{h}</b><span>{d}</span></button>)}</div>
                 <p className="muted">You can also drop files onto this window. Each one opens in its own tab.</p>
                 <input ref={restoreIn} type="file" accept=".zip" style={{ display: "none" }} onChange={(e) => { void restoreFrom(e.target.files?.[0]); e.target.value = ""; }} />
                 {recent.length > 0 && <div style={{ marginTop: 18 }}>
@@ -2897,7 +2915,7 @@ export function App() {
         </div>
 
         {rightTab && (
-          <div className="side right">
+          <div className={`side right${strut.doing ? " away" : ""}`}>
             <div className="side-head">{rightTitle}<button className="tbtn" title="Close panel" onClick={() => setRightTab(null)}><Icon name="close" size={16} /></button></div>
             <div className="side-body">
               {rightTab === "props" && (selIds.length > 1 ? multiPanel : propsPanel)}
@@ -2937,9 +2955,11 @@ export function App() {
         <span>Layer: <b>{layerOf(activeLayer)?.name ?? "–"}</b></span>
         <span>Page <b>{doc ? `${page} / ${pageCount}` : "–"}</b></span><span><b>{Math.round(zoom * 100)}%</b></span>
       </div>
-      {cadOpen && <Suspense fallback={null}><CadTool strut={t.strut?.assemblies ?? []} onClose={() => setCadOpen(false)} underlay={doc ? async () => (fpu ? { url: (await planPicture({ x0: 0, y0: 0, x1: pageSize.w, y1: pageSize.h }, 3600)).url, w: pageSize.w * fpu * 12, h: pageSize.h * fpu * 12, page: `Page ${page} of ${fileName}` } : null) : null} onOpen={(n, b, f) => void openSketchPlan(n, b, f, undefined)} /></Suspense>}
-      {sketchOpen && <Suspense fallback={null}><SketchTool onClose={() => setSketchOpen(false)} current={doc ? () => pageForSketch(doc, page, fileName) : null} onOpen={(n, b, f, r) => void openSketchPlan(n, b, f, r)}
+      {cadOpen && <Suspense fallback={null}><CadTool strut={t.strut?.assemblies ?? []} start={cadStart ?? undefined} onStrut={doc ? (s) => apply((x) => ({ ...x, strut: { ...(x.strut ?? {}), assemblies: [...(x.strut?.assemblies ?? []), s] } })) : undefined} onClose={() => { setCadOpen(false); setCadStart(null); }} underlay={doc ? async () => (fpu ? { url: (await planPicture({ x0: 0, y0: 0, x1: pageSize.w, y1: pageSize.h }, 3600)).url, w: pageSize.w * fpu * 12, h: pageSize.h * fpu * 12, page: `Page ${page} of ${fileName}` } : null) : null} onOpen={(n, b, f) => void openSketchPlan(n, b, f, undefined)} /></Suspense>}
+      {sketchOpen && <Suspense fallback={null}><SketchTool key={handPlan ? "hand" : "file"} first={handPlan} onWrite={() => { setSketchOpen(false); setHandPlan(null); setHandOpen(true); }} onClose={() => { setSketchOpen(false); setHandPlan(null); }} current={doc ? () => pageForSketch(doc, page, fileName) : null} onOpen={(n, b, f, r) => void openSketchPlan(n, b, f, r)}
         renderPdf={async (f, n) => { const d = await pdfjs.getDocument({ data: await f.arrayBuffer() }).promise; return { src: await pageForSketch(d, n, f.name), pages: d.numPages }; }} /></Suspense>}
+      {handOpen && <Suspense fallback={null}><Handwrite onClose={() => setHandOpen(false)} onOpen={(n, b, f) => void openMade(n, b, f, [], f ? "Your drawing is a sheet now, with its scale set. Mark it up or measure it like any print." : "Your drawing is a sheet now. Set a scale if you want to measure on it.")} onPlan={(s) => { setHandPlan(s); setHandOpen(false); setSketchOpen(true); }}
+        onStrut={(l) => { const r = strutFromDrawing(l); if (!r) return false; const s: StrutAssembly = { ...newAssembly(strutId("strut"), r.posts ? "S1 Drawn stand" : "S1 Drawn rack", "build"), build: r.build }; void strutSheet([s]); return true; }} /></Suspense>}
       {arrayOpen && <ArrayDialog feetPerUnit={fpu} onApply={doArray} onClose={() => setArrayOpen(false)} />}
       {palette && <CommandPalette items={paletteItems} onClose={() => setPalette(false)} />}
       {ctx && <ContextMenu x={ctx.x} y={ctx.y} items={ctx.items} onClose={() => setCtx(null)} />}

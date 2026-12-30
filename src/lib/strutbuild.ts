@@ -90,6 +90,8 @@ export const removePiece = (b: Build, pid: string): Build => (b.boxes.some((g) =
 
 const blank = (o: Partial<Build> = {}): Build => ({ posts: [], rails: [], boxes: [], base: "floor", auto: true, single: false, joint: "bolt", braces: false, clearIn: 120, ...o });
 const row = (names: string[], top: number, o: Partial<Build> = {}): Build => { let x = 0; const boxes = names.map((nm): Gear => { const g = GEAR.find((q) => q.name === nm)!, q = { ...g, id: id(), x, y: top - g.h }; x += g.w + 4; return q; }); return fit(blank({ boxes, ...o })); };
+/** Boxes side by side, tops lined up, with the strut fitted around them. */
+export const standFor = (gear: { name: string; w: number; h: number; lb: number }[], top: number, o: Partial<Build> = {}): Build => { let x = 0; const boxes = gear.map((g): Gear => { const q = { ...g, id: id(), x, y: Math.max(0, top - g.h) }; x += g.w + 4; return q; }); return fit(blank({ boxes, ...o })); };
 export const STARTERS: { key: string; label: string; make: () => Build }[] = [
   { key: "stand", label: "Box stand, two posts", make: () => row(["24 x 24 box"], 60) },
   { key: "one", label: "Disconnect on one post", make: () => row(["60 A disconnect"], 60, { single: true, joint: "fitting" }) },

@@ -16,7 +16,10 @@ import { area, centerOf, dist } from "../lib/resi/geom";
 import { normDeg, wallSnap } from "../lib/resi/snap";
 import { loadLetterhead } from "../lib/resi/directorypdf";
 import type { Room } from "../lib/resi/types";
+import { sayText, spotsIn, type Thing } from "../lib/saytext";
+import SayBox from "./SayBox";
 
+const SAY_C: Partial<Record<CKind, string[]>> = { troffer24: ["troffer", "2x4", "2x4 light", "2x4 troffer", "light fixture", "light"], troffer22: ["2x2", "2x2 light", "2x2 troffer"], downlight: ["downlight", "can light", "recessed light"], strip: ["strip light", "strip fixture"], highbay: ["high bay", "high bay light"], pendant: ["pendant"], sconce: ["sconce"], wallpack: ["wall pack"], polelight: ["pole light", "site light"], emunit: ["emergency light", "battery unit", "bug eye"], duplex: ["receptacle", "outlet", "duplex", "duplex outlet", "plug"], gfci: ["gfci", "gfi", "gfci outlet"], quad: ["quad", "quad receptacle", "quad outlet", "double duplex"], ig: ["ig receptacle"], wp: ["weatherproof receptacle", "wp receptacle", "outdoor receptacle"], twist: ["twist lock"], r208: ["208v receptacle", "208 volt receptacle"], sw: ["switch", "light switch"], sw3: ["three way switch", "3 way"], sw4: ["four way switch", "4 way"], swdim: ["dimmer"], occ: ["occupancy sensor", "motion sensor"], exfan: ["exhaust fan"], disc: ["disconnect"], jbox: ["j box", "junction box"], hornstrobe: ["horn strobe"], pullsta: ["pull station"], data: ["data outlet", "data drop", "data jack"], voice: ["voice data", "phone"], wap: ["access point", "wap", "wifi"], camera: ["camera"], reader: ["card reader"], tv: ["tv"], rack: ["data rack"] };
 type Box = { x0: number; y0: number; x1: number; y1: number };
 export type CommArgs = {
   t: Takeoff; apply: (f: (t: Takeoff) => Takeoff) => void; page: number; fpu: number | undefined; zoom: number; svgRef: RefObject<SVGSVGElement | null>; tool: string; open: boolean; say: (s: string) => void; projectName: string;
@@ -253,7 +256,20 @@ export function useComm(a: CommArgs) {
       <button className="btn" style={{ marginTop: 10 }} onClick={() => { if (confirm("Remove the commercial layout from this page?")) apply((x) => { const c = { ...(x.comm ?? {}) }; delete c[page]; return { ...x, comm: c, measurements: x.measurements.filter((m) => !m.id.startsWith(`comm-${page}-`)) }; }); }}>Remove this layout</button></div>; };
 
 
+  const things: Thing[] = (Object.keys(KINDS) as CKind[]).filter((k) => !isGear(k)).map((k) => ({ key: k, wall: !!KINDS[k].wall, names: [KINDS[k].label.replace(/[()]/g, ""), ...(SAY_C[k] ?? [])] }));
+  /** Typed changes, done as one step so one Undo takes them back. */
+  const tell = (text: string) => {
+    if (!layout) return { ok: false, msg: "Find the rooms first." }; const r = sayText(text, things, layout.rooms, selRoom); if ("error" in r) return { ok: false, msg: r.error };
+    let l = layout; const did: string[] = [], step = (op: COp) => { const x = applyC(l, op); if (!x.error) l = x.layout; return !x.error; };
+    for (const s of r) {
+      if (s.do === "rename") { if (step({ op: "setRooms", rooms: l.rooms.map((x) => (x.id === s.room ? { ...x, name: s.to } : x)), regen: false })) did.push(`renamed it ${s.to}`); continue; } const wall = !!KINDS[s.key as CKind].wall; let n = 0;
+      for (const id of s.rooms) { const room = l.rooms.find((x) => x.id === id)!, here = l.devices.filter((d) => d.roomId === id); if (s.do === "remove") { for (const d of here.filter((x) => x.kind === s.key).slice(0, s.n ?? undefined)) if (step({ op: "deleteDevice", id: d.id })) n++; continue; } for (const g of spotsIn(R(room), s.n, wall, here.filter((d) => !!KINDS[d.kind].wall === wall).map((d) => d.at))) if (step({ op: "addDevice", kind: s.key as CKind, at: g.at, roomId: id, rot: g.rot })) n++; }
+      if (n) did.push(`${s.do === "add" ? "added" : "removed"} ${n} ${KINDS[s.key as CKind].label}${n === 1 ? "" : "s"}`);
+    }
+    if (l === layout || !did.length) return { ok: false, msg: "There was nothing like that to change." }; setLayout(l); const m = did.join(", "); return { ok: true, msg: `${m.charAt(0).toUpperCase()}${m.slice(1)}. Drag any of them to move it. Ctrl+Z takes it back.` };
+  };
   const panel = <div>
+    {layout && <SayBox rows={1} label="Type a change" placeholder="Add 6 2x4 troffers in the break room" onSay={tell} button="Do it" />}
     <div style={{ display: "flex", flexWrap: "wrap", gap: 3, marginBottom: 8 }}>{([["rooms", "Rooms"], ["devices", "Devices"], ["circuits", "Circuits"], ["panels", "Panels"], ["oneline", "One-line"], ["qty", "Quantities"], ["setup", "Settings"]] as [Tab, string][]).map(([k, n]) => <button key={k} className={`tbtn${tab === k ? " on" : ""}`} style={{ height: 26, padding: "0 8px" }} onClick={() => { setTab(k); setMode({ k: "none" }); }}>{n}</button>)}</div>
     {layout && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", fontSize: 12, margin: "0 0 8px", padding: "4px 6px", background: "#f1f5f9", borderRadius: 4 }}><b>Show</b>{([["rooms", "Rooms"], ["lighting", "Lighting"], ["power", "Power"], ["low", "Fire alarm and data"]] as const).map(([k, n]) => <label key={k}><input type="checkbox" checked={layers[k]} onChange={(e) => setLayers({ ...layers, [k]: e.target.checked })} /> {n}</label>)}<select value={layers.wires} title="Circuit runs" onChange={(e) => setLayers({ ...layers, wires: e.target.value as "all" })}><option value="selected">Selected circuit's wiring</option><option value="all">All wiring</option><option value="none">No wiring</option></select></div>}
     {modeBar}{{ rooms: roomsTab, devices: devicesTab, circuits: circuitsTab, panels: panelsTab, oneline: onelineTab, qty: qtyTab, setup: setupTab }[tab]()}
