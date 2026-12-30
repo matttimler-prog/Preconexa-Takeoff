@@ -6,6 +6,24 @@ export type Rect = { x: number; y: number; w: number; h: number };
 /** A text run's box. rot is set (radians) for a run set at a slant, whose box is only its axis-aligned bounds. */
 export type TBox = Rect & { str: string; rot?: number };
 
+/** Puts a word back together when kerning split it ("BA" "T" "H", "BED" "ROOM"): level letters that touch, same size, same line, one after
+ *  the other. Only letters join letters, so counts, tags and dimensions keep the pieces they were drawn in. */
+export function joinLetters(items: TextItem[]): TextItem[] {
+  const out: TextItem[] = [], letters = /^[A-Za-z]+$/;
+  for (const it of items) {
+    const p = out[out.length - 1], a = p?.transform, b = it.transform;
+    if (p && a?.length === 6 && b?.length === 6 && letters.test(p.str) && letters.test(it.str) && Math.abs(a[1]) < 1e-3 && Math.abs(b[1]) < 1e-3 && a[0] > 0 && b[0] > 0) {
+      const fs = Math.abs(a[3]), gap = b[4] - (a[4] + p.width);
+      if (Math.abs(b[3] - a[3]) < fs * 0.02 && Math.abs(b[5] - a[5]) < fs * 0.02 && gap > -fs * 0.25 && gap < fs * 0.08) {
+        out[out.length - 1] = { ...p, str: p.str + it.str, width: b[4] + it.width - a[4] };
+        continue;
+      }
+    }
+    out.push(it);
+  }
+  return out;
+}
+
 /** Boxes (page units, y down) for each text run, using the viewport transform at scale 1. Rotated or vertical text is skipped. */
 export function textBoxes(items: TextItem[], vt: number[]): TBox[] {
   const out: TBox[] = [], sx = Math.hypot(vt[0], vt[1]);

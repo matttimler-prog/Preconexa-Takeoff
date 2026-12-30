@@ -54,7 +54,7 @@ import type { PaletteItem } from "./components/CommandPalette";
 import { TOOLS, TOOL_BY_ID, keyLabel, toolForPreset } from "./lib/tools";
 import type { ToolDef } from "./lib/tools";
 import { RECTLIKE, TEXTLIKE, circleOf, isClosed, labelAnchor, outline, textBox, textBoxOf } from "./lib/shapes";
-import { sideTextBoxes, tiltedTextBoxes, boxesInRect, findUrls, lineRects, parseLinkTarget, safeUrl, searchBoxes, textBoxes } from "./lib/textboxes";
+import { joinLetters, sideTextBoxes, tiltedTextBoxes, boxesInRect, findUrls, lineRects, parseLinkTarget, safeUrl, searchBoxes, textBoxes } from "./lib/textboxes";
 import type { Rect, TBox, TextItem } from "./lib/textboxes";
 import { CUSTOM_STAMP, STAMPS, stampText, stampWithDate } from "./lib/stamps";
 import { regionPolygon } from "./lib/rasterfill";
@@ -449,7 +449,7 @@ export function App() {
         try {
           const p = await doc.getPage(pg), vp = p.getViewport({ scale: 1 }), tc = await p.getTextContent();
           const items = tc.items.filter((i) => "str" in i) as unknown as TextItem[];
-          const r = readTitleBlock(textBoxes(items, vp.transform as number[]), { w: vp.width, h: vp.height });
+          const r = readTitleBlock(textBoxes(joinLetters(items), vp.transform as number[]), { w: vp.width, h: vp.height });
           tb = tb ? mergeTitleBlocks(tb, r) : r;
           if (tb.project && tb.jobNumber && tb.address) break;
         } catch { /* no text layer */ }
@@ -640,7 +640,7 @@ export function App() {
     const p = await doc!.getPage(pg), tc = await p.getTextContent();
     const items = tc.items.filter((i) => "str" in i) as unknown as TextItem[];
     const vt = p.getViewport({ scale: 1 }).transform as number[];
-    const b = textBoxes(items, vt);
+    const b = textBoxes(joinLetters(items), vt);
     sideCache.current.set(pg, sideTextBoxes(items, vt)); tiltCache.current.set(pg, tiltedTextBoxes(items, vt));
     boxCache.current.set(pg, b); return b;
   };
