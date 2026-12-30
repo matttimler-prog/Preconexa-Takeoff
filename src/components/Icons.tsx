@@ -1,6 +1,6 @@
 export type IconName =
   | "open" | "save" | "undo" | "redo" | "select" | "pan" | "length" | "polylength" | "area" | "count" | "calibrate" | "capture"
-  | "strut" | "house" | "building" | "zoomIn" | "zoomOut" | "fit" | "prev" | "next" | "wheel" | "pages" | "toolchest" | "layers" | "props" | "calc" | "list"
+  | "sun" | "bolt" | "strut" | "house" | "building" | "zoomIn" | "zoomOut" | "fit" | "prev" | "next" | "wheel" | "pages" | "toolchest" | "layers" | "props" | "calc" | "list"
   | "keys" | "trash" | "download" | "upload" | "chevron" | "plus" | "eye" | "close" | "snap" | "lock"
   | "line" | "arrow" | "arc" | "polyline" | "dimension" | "callout" | "rect" | "ellipse" | "polygon" | "cloud" | "cloudplus" | "text" | "note" | "pen" | "highlight" | "perimeter" | "rectarea" | "ellipsearea" | "volume" | "cutout" | "cutoutrect" | "cutoutellipse" | "diameter" | "radius" | "radius3" | "angle" | "array" | "search" | "cover" | "space" | "legend" | "snapshot" | "compare" | "autocount" | "stamp" | "typewriter" | "link" | "image" | "underline" | "strike" | "squiggly" | "hltext" | "sketchrect" | "sketchellipse" | "viewport" | "dynfill" | "eraser" | "bookmark" | "searchdoc" | "group" | "export" | "pipe";
 
@@ -9,6 +9,8 @@ export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   const p = (d: string) => <path d={d} />;
   let body: JSX.Element;
   switch (name) {
+    case "sun": body = <><circle cx="12" cy="12" r="4" />{p("M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4")}</>; break;
+    case "bolt": body = p("M13 3L5 14h6l-1 7 8-11h-6z"); break;
     case "open": body = p("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"); break;
     case "save": body = <>{p("M5 3h11l3 3v15H5z")}{p("M8 3v6h7V3")}{p("M8 21v-7h8v7")}</>; break;
     case "undo": body = <>{p("M9 14L4 9l5-5")}{p("M4 9h10a6 6 0 0 1 0 12h-4")}</>; break;

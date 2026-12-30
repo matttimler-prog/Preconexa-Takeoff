@@ -43,7 +43,7 @@ export type Measurement = {
   /** Degrees clockwise a count symbol is turned. */
   rot?: number;
 };
-export type Takeoff = { /** Strut assemblies designed for this set. */ strut?: StrutData; resi?: ResiLayout; comm?: Record<number, CLayout>; layers: Layer[]; measurements: Measurement[]; feetPerUnit: Record<number, number>; scaleNote?: Record<number, string>; bookmarks?: { id: string; name: string; page: number }[]; costs?: Record<string, number> };
+export type Takeoff = { /** Strut assemblies designed for this set. */ strut?: StrutData; /** Lighting calculations and the arc flash study. */ photo?: import("./photo/project").Photo; arc?: import("./arc/study").Study; resi?: ResiLayout; comm?: Record<number, CLayout>; layers: Layer[]; measurements: Measurement[]; feetPerUnit: Record<number, number>; scaleNote?: Record<number, string>; bookmarks?: { id: string; name: string; page: number }[]; costs?: Record<string, number> };
 
 /**
  * Quantity in the kind's unit (LF, SF, CF, EA, degrees). Null if the page is not calibrated.
