@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PDFDocument } from "pdf-lib";
-import { boxOf, cleanDrawing, dimParts, newDrawing, xform, extents, type Arc, type Drawing, type Ent, type Line, type PLine } from "./model";
+import { boxOf, cleanDrawing, dimParts, dimText, shapes, newDrawing, xform, extents, type Arc, type Drawing, type Ent, type Line, type PLine } from "./model";
 import { crossings, distTo, extend, fillet, offset, pick, pickBox, snapAt, trim } from "./edit";
 import { DxfError, readDxf, writeDxf } from "./dxf";
 import { explodeIns } from "./edit2";
@@ -47,6 +47,10 @@ describe("changes, picking and snaps", () => {
   it("picks near a line and boxes both ways", () => { const a = line(0, 0, 10, 0), b = circle(20, 0, 3); expect(pick([a, b], { x: 5, y: 0.4 }, 0.5)).toBe(a); expect(pick([a, b], { x: 20, y: 0 }, 0.5)).toBeNull(); expect(distTo(b, { x: 25, y: 0 })).toBeCloseTo(2, 6); expect(pickBox([a, b], { x: 5, y: -5 }, { x: 30, y: 5 })).toEqual([b]); expect(pickBox([a, b], { x: 30, y: 5 }, { x: 5, y: -5 })).toEqual([a, b]); });
   it("snaps to ends, middles, crossings, centers and square points", () => {
     const e = [line(0, 0, 10, 0), line(5, -5, 5, 8), circle(20, 0, 3)]; expect(snapAt(e, { x: 0.2, y: 0.2 }, 0.6)).toMatchObject({ kind: "end", p: { x: 0, y: 0 } }); expect(snapAt(e, { x: 5.2, y: 0.1 }, 0.6)!.kind).toBe("cross"); expect(snapAt(e, { x: 20.1, y: 2.9 }, 0.5)!.kind).toBe("quad"); expect(snapAt([e[0]!], { x: 3.1, y: 0.1 }, 0.5, { x: 3, y: 9 })).toMatchObject({ kind: "perp", p: { x: 3, y: 0 } }); expect(snapAt(e, { x: 50, y: 50 }, 1)).toBeNull();
+  });
+  it("squares the end marks to the dimension line, and keeps lettering in proportion", () => {
+    for (const [a, b, at, dir] of [[{ x: 0, y: 0 }, { x: 30, y: 0 }, { x: 0, y: 10 }, "h"], [{ x: 0, y: 0 }, { x: 0, y: 30 }, { x: 10, y: 0 }, "v"], [{ x: 0, y: 0 }, { x: 30, y: 40 }, { x: 0, y: 20 }, "al"]] as const) { const p = shapes({ id: "d", layer: "0", t: "dim", a, b, at, dir, h: 2 } as Ent, String).filter((s) => s.k === "path") as { pts: { x: number; y: number }[] }[], main = p[p.length - 1]!, mx = main.pts[1]!.x - main.pts[0]!.x, my = main.pts[1]!.y - main.pts[0]!.y; for (const s of p.slice(0, -1)) expect(Math.abs((s.pts[1]!.x - s.pts[0]!.x) * mx + (s.pts[1]!.y - s.pts[0]!.y) * my)).toBeLessThan(1e-6); }
+    const small = [{ ...circle(0, 0, 2.5) }, { ...circle(5, -1, 1.75) }] as Ent[]; expect(dimText(small, { x: 2.5, y: 0 }, { x: 3.25, y: 0 }, 6)).toBeLessThan(0.5); expect(dimText([{ ...line(0, 0, 240, 0) }] as Ent[], { x: 0, y: 0 }, { x: 3, y: 0 }, 6)).toBe(6);
   });
   it("measures straight across, up, and along", () => { const d = { a: { x: 0, y: 0 }, b: { x: 30, y: 40 }, at: { x: 0, y: -10 } }; expect(dimParts({ ...d, dir: "h" }).value).toBe(30); expect(dimParts({ ...d, dir: "v" }).value).toBe(40); expect(dimParts({ ...d, dir: "al" }).value).toBe(50); });
 });

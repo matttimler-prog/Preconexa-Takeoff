@@ -58,6 +58,8 @@ export const norm = (d: number) => ((d % 360) + 360) % 360;
 export const sweep = (a: { a0: number; a1: number }) => norm(a.a1 - a.a0) || 360;
 export const onArc = (a: { a0: number; a1: number }, d: number, tol = 1e-7) => { const v = norm(d - a.a0); return v <= sweep(a) + tol || v >= 360 - tol; };
 
+/** Lettering for a new dimension: the height set for the drawing, but never out of proportion to a small drawing. */
+export function dimText(ents: Ent[], a: Pt, b: Pt, set: number): number { const x = extents(ents.filter((e) => e.t !== "dim" && e.t !== "text" && e.t !== "leader")), size = Math.max(dist(a, b), x ? Math.max(x.x1 - x.x0, x.y1 - x.y0) : 0); return size > 0 ? Math.min(set, size / 24) : set; }
 /** A dimension's drawn parts: two extension lines, the dimension line, and what it reads. */
 export function dimParts(d: Pick<Dim, "a" | "b" | "at" | "dir">): { p: Pt; q: Pt; value: number; mid: Pt; rot: number } {
   if (d.dir === "h") { const p = { x: d.a.x, y: d.at.y }, q = { x: d.b.x, y: d.at.y }; return { p, q, value: Math.abs(q.x - p.x), mid: lerp(p, q, 0.5), rot: 0 }; }
@@ -95,8 +97,8 @@ export function shapes(e: Ent, fmt: (n: number) => string): Shape[] {
     case "arc": return [{ k: "arc", c: e.c, r: e.r, a0: e.a0, a1: e.a1 }];
     case "text": return e.s.split("\n").map((s, i) => ({ k: "text" as const, at: add(e.at, polar({ x: 0, y: 0 }, i * e.h * 1.5, e.rot - 90)), s, h: e.h, rot: e.rot }));
     case "dim": {
-      const d = dimParts(e), out: Shape[] = [], tick = e.h * 0.5, r = (d.rot * Math.PI) / 180;
-      for (const [o, p] of [[e.a, d.p], [e.b, d.q]] as const) { const L = dist(o, p); if (L > e.h * 0.4) out.push({ k: "path", pts: [lerp(o, p, (e.h * 0.4) / L), lerp(o, p, 1 + (e.h * 0.5) / L)], closed: false }); out.push({ k: "path", pts: [polar(p, tick, d.rot + 45), polar(p, tick, d.rot + 225)], closed: false }); }
+      const d = dimParts(e), out: Shape[] = [], tick = Math.min(e.h * 0.5, Math.max(d.value, e.h * 0.4) * 0.5), r = (d.rot * Math.PI) / 180;
+      for (const [o, p] of [[e.a, d.p], [e.b, d.q]] as const) { const L = dist(o, p); if (L > e.h * 0.4) out.push({ k: "path", pts: [lerp(o, p, (e.h * 0.4) / L), lerp(o, p, 1 + (e.h * 0.5) / L)], closed: false }); out.push({ k: "path", pts: [polar(p, tick, d.rot + 90), polar(p, tick, d.rot + 270)], closed: false }); }
       return [...out, { k: "path", pts: [d.p, d.q], closed: false }, { k: "text", at: { x: d.mid.x - Math.sin(r) * e.h * 0.9, y: d.mid.y + Math.cos(r) * e.h * 0.9 }, s: fmt(d.value), h: e.h, rot: d.rot, mid: true }];
     }
     case "hatch": return e.pat === "SOLID" ? [{ k: "fill", loops: e.loops }] : keep(e, () => hatchLines(e.loops, e.pat, e.sc, e.ang).map(([a, b]) => ({ k: "path", pts: [a, b], closed: false, lt: "" })));
